@@ -40,16 +40,18 @@ reason.
 A take is CLEAN when the sweep was heard, nothing clipped, the
 peak stayed under -1 dBFS, and the median of its margin over
 its own noise floor is at least 10 dB (a take with no recorded
-floor is held to 40 dB of broadband SNR instead). The others
-are FLAGGED, CLIPPED or SILENT. They stay in the archive --
-chronology is sacred -- and nothing is measured with them:
-they enter neither the average nor the spread, count toward no
-band, and no term of the score reads them. The fit, the export
-and the measurement window leave them out alike; the reasons
-name them while a channel is short of three clean takes. The
-measurement window also leaves an odd take -- one that
-disagrees with the others -- out of its clean count; the court
-does not.
+floor is held to 40 dB of broadband SNR instead) -- and when it
+stands with the others: with three or more, a take that strays
+from the rest by more than the spread limit over a third of an
+octave, where the rest agree among themselves, is another state
+of the device (a seal, a leakage compensation switched between
+takes) and DIFFERING. The others are FLAGGED, CLIPPED, SILENT
+or DIFFERING. They stay in the archive -- chronology is sacred
+-- and nothing is measured with them: they enter neither the
+average nor the spread, count toward no band, and no term of
+the score reads them. The fit, the export and the measurement
+window leave them out alike; the reasons name them while a
+channel is short of three clean takes.
 
 ## Part II -- the arithmetic
 

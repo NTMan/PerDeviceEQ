@@ -182,6 +182,25 @@ def test_a_silent_take_takes_no_band_away():
     assert any("1 silent, left out" in r for r in ch["reasons"])
 
 
+def test_a_take_that_differs_is_not_judged_with_the_others():
+    """Three takes that agree and a fourth with 3.9 dB below 300 Hz:
+    the report took all four, the bass in at a score of 100, while
+    the mean there leaned 1.35 dB toward the fourth. Its count, its
+    coverage and its noise are the three's now; with only two beside
+    it, the reason names it."""
+    shelf = np.where(FREQS < 300.0, 3.9, 0.0)
+    takes = _clean_trio() + [_take("FL3", "FL", shelf)]
+    rep = trust.assess({"measurement": _meas(takes)}, now=NOW)
+    ch = rep["channels"]["FL"]
+    assert ch["n_takes"] == 4 and ch["n_clean"] == 3
+    assert ch["n_differing"] == 1 and ch["score"] == 100
+    rep = trust.assess({"measurement": _meas(takes[:2] + takes[3:])},
+                       now=NOW)
+    ch = rep["channels"]["FL"]
+    assert ch["n_clean"] == 2 and ch["n_differing"] == 1
+    assert any("(1 differing, left out)" in r for r in ch["reasons"])
+
+
 def test_age_decays_gently():
     old = (datetime.fromisoformat(T0)
            - timedelta(days=400)).isoformat(timespec="seconds")

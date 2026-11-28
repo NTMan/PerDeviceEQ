@@ -17,6 +17,7 @@ Hand edits are respected: a fit marked `edited` refuses to be thrown
 away unless the caller says so explicitly (the GUI turns that into a
 confirmation dialog).
 """
+import hashlib
 import math
 from datetime import datetime, timezone
 
@@ -25,7 +26,7 @@ import numpy as np
 from . import fit_peq
 from . import measure_core as mc
 from .measure_build import FIT_ALGO, fit_fingerprint
-from .measure_session import canvas_rec, counts, gain_comp_factors
+from .measure_session import canvas_rec, gain_comp_factors, judge
 from .profiles import playback_sha256
 
 
@@ -36,6 +37,59 @@ class RefitError(RuntimeError):
 def _utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
+
+
+# THE CANVAS'S VERDICT, KEPT BY WHAT IT READS. Which takes count is a
+# function of the takes alone (measure_session.judge), and the profile
+# view asks it of one canvas again and again -- the curves, the trust
+# report, the takes a fit should cover, staleness, after every edit's
+# save -- while the judge of a take that differs reads each take
+# against the others, a millisecond or two a take. Kept by everything
+# the judge reads, so a canvas changed in place is judged again.
+_VERDICTS = {}
+_VERDICTS_KEPT = 8
+
+
+def _verdict_key(takes, ppo):
+    h = hashlib.sha1(repr(ppo).encode())
+    for t in takes:
+        h.update(repr((t.get("id"), t.get("channel"), t.get("clipped"),
+                       t.get("peak_dbfs"), t.get("snr_db"),
+                       t.get("soft_vol"))).encode())
+        for k in ("mag_db_uncal", "thd_noise_db"):
+            v = t.get(k)
+            h.update(np.asarray([] if v is None else v, float).tobytes())
+            h.update(b"|")
+    return h.digest()
+
+
+def counted_takes(measurement):
+    """{channel: [take, ...]}: the canvas takes that count
+    (measure_session.judge), each channel judged among its own takes
+    on the canvas grid, in canvas order; a channel none of whose
+    takes counts maps to []."""
+    m = measurement or {}
+    takes = m.get("takes") or []
+    ppo = int((m.get("grid") or {}).get("ppo", mc.GRID_PPO))
+    key = _verdict_key(takes, ppo)
+    ids = _VERDICTS.get(key)
+    if ids is None:
+        by_ch = {}
+        for t in takes:
+            by_ch.setdefault(t.get("channel"), []).append(t)
+        ids = set()
+        for ch_takes in by_ch.values():
+            counted, _odd = judge([canvas_rec(t) for t in ch_takes], ppo)
+            ids |= {r.id for r in counted}
+        if len(_VERDICTS) >= _VERDICTS_KEPT:
+            _VERDICTS.pop(next(iter(_VERDICTS)))
+        _VERDICTS[key] = ids
+    out = {}
+    for t in takes:
+        out.setdefault(t.get("channel"), [])
+        if t.get("id") in ids:
+            out[t.get("channel")].append(t)
+    return out
 
 
 def channel_results(measurement, take_ids=None, smoothing=6):
@@ -56,11 +110,11 @@ def channel_results(measurement, take_ids=None, smoothing=6):
 
     take_ids, when given, restricts the fit to those takes (unknown
     ids are an error); default is every take on the canvas that
-    counts (measure_session.counts: the clean ones), the takes the
-    live session averages. A channel with none is refused rather
-    than dropped: a fit without it would play the profile with one
-    channel uncorrected, and the trust score would judge what is
-    left as the whole."""
+    counts (counted_takes: the clean ones that stand with the
+    others), the takes the live session averages. A channel with
+    none is refused rather than dropped: a fit without it would play
+    the profile with one channel uncorrected, and the trust score
+    would judge what is left as the whole."""
     grid = measurement.get("grid") or {}
     ppo = int(grid.get("ppo", mc.GRID_PPO))
     freqs = mc.log_grid(float(grid.get("f_lo", mc.GRID_F_LO)),
@@ -74,12 +128,13 @@ def channel_results(measurement, take_ids=None, smoothing=6):
             raise RefitError("unknown take id(s): %s"
                              % ", ".join(sorted(missing)))
     else:
-        sel = [t for t in all_takes if counts(canvas_rec(t))]
-        none = sorted({str(t.get("channel")) for t in all_takes}
-                      - {str(t.get("channel")) for t in sel})
+        counted = counted_takes(measurement)
+        none = sorted(str(ch) for ch, ts in counted.items() if not ts)
         if none:
             raise RefitError("no clean take to fit on %s"
                              % ", ".join(none))
+        keep = {t.get("id") for ts in counted.values() for t in ts}
+        sel = [t for t in all_takes if t.get("id") in keep]
     if not sel:
         raise RefitError("the canvas has no takes to fit")
 
@@ -242,28 +297,28 @@ def refit_profile(prof, bands=None, f_lo=None, f_hi=None,
 
 def fit_take_ids(measurement):
     """The ids of the canvas takes a fit is made of when none are
-    named: the ones that count (measure_session.counts). What a fit
-    "does not cover" is judged against these -- a take left out by
-    the rule is not one the fit missed."""
-    return {t.get("id") for t in (measurement or {}).get("takes") or []
-            if counts(canvas_rec(t))}
+    named: the ones that count (counted_takes). What a fit "does not
+    cover" is judged against these -- a take left out by the rule is
+    not one the fit missed."""
+    return {t.get("id") for ts in counted_takes(measurement).values()
+            for t in ts}
 
 
 def fit_is_stale(prof):
     """True when the stored fit's fingerprint no longer matches the
     canvas it claims to come from (takes removed or reweighed, cal
     swapped, parameters edited), or when it consumed a take that does
-    not count (measure_session.counts): a fit made from a clipped or
-    flagged take before they stopped counting, or from one a judge
-    reads differently since, is a fit to redo -- as one made by an
-    older solver is. A profile missing either block is never 'stale'
-    -- there is nothing to compare."""
+    not count (counted_takes): a fit made from a clipped, flagged or
+    differing take before such takes stopped counting, or from one a
+    judge reads differently since, is a fit to redo -- as one made by
+    an older solver is. A profile missing either block is never
+    'stale' -- there is nothing to compare."""
     m, fit = prof.get("measurement"), prof.get("fit")
     if not m or not fit or not fit.get("inputs_sha256"):
         return False
     used = set(fit.get("takes") or [])
-    if any(t.get("id") in used and not counts(canvas_rec(t))
-           for t in m.get("takes") or []):
+    held = {t.get("id") for t in m.get("takes") or []}
+    if (used & held) - fit_take_ids(m):
         return True
     return (fit_fingerprint(m, fit.get("takes") or [],
                             fit.get("params") or {})

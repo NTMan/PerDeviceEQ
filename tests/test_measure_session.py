@@ -857,6 +857,7 @@ def test_a_deaf_take_widens_nothing(monkeypatch):
     good2 = Rec("b", [1.0, 1.0, 1.0], 55.0)
     deaf = Rec("c", [-200.0, -200.0, -200.0], float("-inf"))
     ses = ms.MeasureSession.__new__(ms.MeasureSession)
+    ses._judgements = {}
     ses._takes = {0: [(good1, None), (good2, None), (deaf, None)]}
     ses._comp_factors = lambda entries: None
     mean, spread = ses.average_and_spread(0)
@@ -1005,6 +1006,7 @@ def test_a_clipped_take_vouches_for_no_one():
 def _bare_session(entries, freqs):
     ses = ms.MeasureSession.__new__(ms.MeasureSession)
     ses._takes = entries
+    ses._judgements = {}
     ses.freqs = freqs
     return ses
 
@@ -1092,6 +1094,51 @@ def test_a_curve_reads_the_same_as_an_array_and_as_a_list():
         {"mag_db": np.where(np.isfinite(mag), mag, np.nan),
          "floor_db": np.where(np.isfinite(floor), floor, np.nan)}, n)
     assert np.array_equal(as_list, as_array, equal_nan=True)
+
+
+def _liberty(freqs, levels):
+    """Takes of one channel, flat but for a 3.9 dB shelf below 300 Hz
+    on those whose level says so: his Liberty's leakage compensation
+    switched on between takes."""
+    f = np.asarray(freqs, float)
+    shelf = np.where(f < 300.0, 3.9, 0.0)
+    rng = np.random.default_rng(7)
+    out = []
+    for i, up in enumerate(levels):
+        r = _rec(i + 1, rng.normal(0.0, 0.03, len(f)) + (shelf if up else 0.0),
+                 freqs)
+        r.thd_noise_db = np.full(len(f), -70.0)
+        out.append(r)
+    return out
+
+
+def test_a_take_that_differs_counts_for_nothing():
+    """It was left out of the three clean takes and kept in the mean:
+    three that agree and a fourth in another state read 3/3 clean,
+    the fit ran, and the mean below 300 Hz leaned 1.35 dB toward the
+    fourth. A take that is not counted clean is not counted at all;
+    the verdict is the session's, kept until the takes change."""
+    freqs = mc.log_grid()
+    f = np.asarray(freqs, float)
+    three = _liberty(freqs, [0, 0, 0])
+    ses = _bare_session({0: [(r, None) for r in three]}, freqs)
+    alone = ses.average_and_spread(0)
+    fourth = _liberty(freqs, [0, 0, 0, 1])[3]
+    ses._takes[0].append((fourth, None))
+    mean, spread = ses.average_and_spread(0)
+    assert abs(float(np.median(mean[f < 250.0]))) < 0.05
+    assert np.allclose(mean, alone[0]) and np.allclose(spread, alone[1])
+    counted, odd = ses.judged(0)
+    assert [r.id for r in counted] == [1, 2, 3] and list(odd) == [4]
+    # the takes changed, the verdict follows: a fifth like the three
+    # counts, and with the fourth deleted no one stands apart
+    fifth = _liberty(freqs, [0, 0, 0, 0, 0])[4]
+    fifth.id = 5
+    ses._takes[0].append((fifth, None))
+    assert [r.id for r in ses.judged(0)[0]] == [1, 2, 3, 5]
+    ses.discard(0, 4)
+    counted, odd = ses.judged(0)
+    assert [r.id for r in counted] == [1, 2, 3, 5] and odd == {}
 
 
 def test_low_snr_is_read_per_bin_where_the_take_carries_its_floor():

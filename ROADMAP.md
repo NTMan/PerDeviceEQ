@@ -107,9 +107,10 @@ listener, headroom that never lies.
   - A drag of a band is one undo step, however long the hand rests
     in it.
   - Only clean takes are measured with: a silent, clipped or flagged
-    take stays on the canvas, shown and deletable, and goes into no
-    mean, spread or count -- in the window, the fit, the export and
-    the trust score alike.
+    take, or one that differs from the others where they agree, stays
+    on the canvas, shown and deletable, and goes into no mean, spread
+    or count -- in the window, the fit, the export and the trust score
+    alike.
 - A reference profile and a comparison of desktop speakers (iLoud Micro
   Monitor, NUX AXON 3, Adam D3V) with and without the sub. Waiting on a
   place for the sub: a room notch of about 20 dB at 40-41 Hz.

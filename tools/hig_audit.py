@@ -259,6 +259,7 @@ class _FixtureRec:
         self.repaired = 0
         self.wav_path = None
         self.created_utc = "2026-07-26T00:00:00"
+        self.soft_vol = None
         self.freq_hz = np.geomspace(20.0, 20000.0, 64)
         self.mag_db = ((np.arange(64) % 16) - 8) * 0.3 + i
 
@@ -290,6 +291,13 @@ class _FixtureSession:
 
     def spread_db(self, _ch):
         return None
+
+    def judged(self, ch):
+        # the real verdict over the fixture's takes: the page asks
+        # which ones count and which stand apart, as it asks the
+        # session it draws in the field
+        from perdeviceeq import measure_session as ms
+        return ms.judge(self.takes_of(ch))
 
 
 def _stop_name(w):

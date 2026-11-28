@@ -1583,8 +1583,10 @@ def test_the_card_draws_no_mean_of_takes_that_do_not_count():
     """The card drew a flagged take as the channel's mean while no
     clean one was there: a mean the fit would never be made of. Only
     the takes that count make the card's mean, as they make the
-    session's -- with none there is no mean to draw, and a clean take
-    beside a flagged one is the mean alone."""
+    session's -- the session's own verdict -- so with none there is
+    no mean to draw, a clean take beside a flagged one is the mean
+    alone, and three that agree beside one in another state are the
+    mean without it."""
     import re
     import types
     import numpy as np
@@ -1615,11 +1617,24 @@ def test_the_card_draws_no_mean_of_takes_that_do_not_count():
             setattr(r, k, v)
         return r
 
+    def face(takes):
+        f.session = types.SimpleNamespace(
+            comp_shift_db=lambda ch: None, spread_db=lambda ch: None,
+            judged=lambda ch: ms.judge(takes))
+        return f._face_curves(0, takes)
+
     hot = rec(1, 6.0, peak_dbfs=-0.5)
     assert ms.take_quality(hot) == ms.TAKE_FLAGGED
-    f.session = types.SimpleNamespace(comp_shift_db=lambda ch: None,
-                                      spread_db=lambda ch: None)
-    assert f._face_curves(0, [hot]) is None
-    _freqs, curves, _band = f._face_curves(0, [hot, rec(2, 0.0)])
+    assert face([hot]) is None
+    _freqs, curves, _band = face([hot, rec(2, 0.0)])
     assert curves[0].name == "FL mean"
     assert np.allclose(curves[0].values, 0.0)
+    f_ = np.asarray(freqs)
+    floor = np.full(n, -70.0)
+    shelf = np.where(f_ < 300.0, 3.9, 0.0)
+    apart = [rec(i, 0.0, thd_noise_db=floor) for i in (3, 4, 5)]
+    apart.append(rec(6, 0.0, thd_noise_db=floor))
+    apart[3].mag_db = apart[3].mag_db + shelf
+    _freqs, curves, _band = face(apart)
+    assert np.allclose(curves[0].values, 0.0)
+    assert list(ms.judge(apart)[1]) == [6]

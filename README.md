@@ -260,10 +260,10 @@ measured on the same bench starts at step 4.
    not clean goes into no mean, spread or fit, and stays on the list until
    you delete it. With three or more takes, one that differs from the
    others by more than 3 dB over a third of an octave, where the others
-   agree, turns amber and the takes card says where. Re-seat the device
-   between takes: the take-to-take spread is what tells the fit which
-   frequencies to trust. Every take is saved the moment it completes, and
-   the trash can on a take removes it.
+   agree, turns amber and is not clean either; the takes card says where.
+   Re-seat the device between takes: the take-to-take spread is what
+   tells the fit which frequencies to trust. Every take is saved the
+   moment it completes, and the trash can on a take removes it.
 
 The card above the takes shows the channel's mean response with the
 spread band; the **EQ range** handles below it follow the trustworthy

@@ -198,6 +198,54 @@ def test_a_fit_made_of_a_take_that_does_not_count_is_stale():
     assert not refit.fit_is_stale(out)
 
 
+def _three_and_one(shelf_db=3.9):
+    """Three takes that agree and a fourth with a shelf below 300 Hz:
+    another state of the device, as his Liberty's leakage
+    compensation made one."""
+    rng = np.random.default_rng(11)
+    shelf = np.where(FREQS < 300.0, shelf_db, 0.0)
+    takes = []
+    for i in range(4):
+        mag = rng.normal(0.0, 0.03, N) + (shelf if i == 3 else 0.0)
+        t = _take("t%d" % i, "FL", mag)
+        t["thd_noise_db"] = [-70.0] * N
+        takes.append(t)
+    return takes
+
+
+def test_a_take_that_differs_is_not_fitted():
+    """The window left it out of the three clean takes and the fit
+    took it in: the mean below 300 Hz leaned toward it. The canvas
+    judges it as the session does -- not counted, not fitted, and a
+    fit made of it is stale. The verdict is kept by what it reads: a
+    take changed in place is judged again."""
+    takes = _three_and_one()
+    m = _meas(takes)
+    res, used = refit.channel_results(m)
+    ref, _ = refit.channel_results(_meas(takes[:3]))
+    assert used == ["t0", "t1", "t2"]
+    assert np.allclose(res["FL"]["data"]["mag_db_raw"],
+                       ref["FL"]["data"]["mag_db_raw"])
+    assert {k: [t["id"] for t in ts]
+            for k, ts in refit.counted_takes(m).items()} == {
+        "FL": ["t0", "t1", "t2"]}
+    assert refit.fit_take_ids(m) == {"t0", "t1", "t2"}
+    params = {"bands": 6, "f_lo": 20.0, "f_hi": 12000.0,
+              "max_boost": 6.0, "smoothing": 6, "mono": False}
+    prof = {"id": "p", "name": "P", "measurement": m,
+            "fit": {"params": params, "takes": ["t0", "t1", "t2", "t3"],
+                    "inputs_sha256": measure_build.fit_fingerprint(
+                        m, ["t0", "t1", "t2", "t3"], params)}}
+    assert refit.fit_is_stale(prof)
+    prof["fit"]["takes"] = ["t0", "t1", "t2"]
+    prof["fit"]["inputs_sha256"] = measure_build.fit_fingerprint(
+        m, ["t0", "t1", "t2"], params)
+    assert not refit.fit_is_stale(prof)
+    # the fourth put back into the state of the three, in place
+    takes[3]["mag_db_uncal"] = list(takes[0]["mag_db_uncal"])
+    assert refit.fit_take_ids(m) == {"t0", "t1", "t2", "t3"}
+
+
 def _bumpy(f0, gain):
     x = np.log(FREQS / f0)
     return gain * np.exp(-(x * x) / 0.08)

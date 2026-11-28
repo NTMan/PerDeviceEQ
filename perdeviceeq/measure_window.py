@@ -2201,36 +2201,21 @@ class MeasureWindow(Adw.Window):
 
     def _odd_takes(self, ch):
         """{take id: bands} for the takes that stand apart from this
-        channel's others -- ms.odd_takes over the session's takes,
-        aligned onto the quietest recorded gain as the mean is."""
+        channel's others: the session's own verdict (ms.judge), the
+        one its mean and the fit are made by. The window judged
+        them itself, and the mean took them in all the same."""
         if self.session is None:
             return {}
-        takes = self.session.takes_of(ch)
-        sh = self.session.comp_shift_db(ch)
-        shifts = ({r.id: v for r, v in zip(takes, sh)}
-                  if sh is not None else {})
-        # THE TAKES' OWN GRID, from the profile, as every other reader
-        # of a curve on this page takes it. The session's config was
-        # asked first, and the session a page is drawn against is not
-        # always a live one: the HIG audit draws this window over a
-        # fixture session that has takes and no config, and the page
-        # went down on the first count of clean takes.
-        grid = (((self.parent.store.get(self.edit_pid) or {})
-                 .get("measurement") or {}).get("grid") or {}
-                if self.edit_pid else {})
-        return ms.odd_takes(takes, shifts,
-                            int(grid.get("ppo") or mc.GRID_PPO))
+        return self.session.judged(ch)[1]
 
     def _clean_count(self, ch):
         """Takes that are clean on their own AND stand with the
-        others: a take in another state of the device is not one of
-        the three, however clean its own numbers."""
+        others -- the takes that count: a take in another state of
+        the device is not one of the three, however clean its own
+        numbers, and nothing is measured with it."""
         if self.session is None:
             return 0
-        odd = self._odd_takes(ch)
-        return sum(1 for r in self.session.takes_of(ch)
-                   if ms.take_quality(r) == ms.TAKE_CLEAN
-                   and r.id not in odd)
+        return len(self.session.judged(ch)[0])
 
     def _refresh_cal_manage(self):
         """The Manage row states the canvas's cal reality --
@@ -2404,13 +2389,14 @@ class MeasureWindow(Adw.Window):
         if shifts is not None:
             by_id = {r.id: s for r, s
                      in zip(self.session.takes_of(ch), shifts)}
-        # ONLY A TAKE THAT COUNTS JOINS THE MEAN (ms.counts), as in
-        # the session's: a silent, clipped or flagged one does not,
-        # not even when nothing better exists -- a flagged take was
-        # drawn as the channel's mean while no clean one was there,
-        # a mean the fit would never be made of. Then there is no
-        # mean, and the takes below show themselves.
-        base = [r for r in takes if ms.counts(r)]
+        # ONLY A TAKE THAT COUNTS JOINS THE MEAN (the session's
+        # verdict), as in the session's own: a silent, clipped,
+        # flagged or differing one does not, not even when nothing
+        # better exists -- a flagged take was drawn as the channel's
+        # mean while no clean one was there, a mean the fit would
+        # never be made of. Then there is no mean, and the takes
+        # below show themselves.
+        base = self.session.judged(ch)[0]
         if not base:
             return None
         mean = sum(r.mag_db + by_id.get(r.id, 0.0)
@@ -2473,8 +2459,7 @@ class MeasureWindow(Adw.Window):
             "the reading sits on this rig's own noise floor: the "
             "device is below the number, by how much the rig "
             "cannot say.")
-        takes = self.session.takes_of(ch) if self.session else []
-        base = [r for r in takes if ms.counts(r)]
+        base = self.session.judged(ch)[0] if self.session else []
         if not base:
             return ""
         conf = measure_build.mean_confession(base)

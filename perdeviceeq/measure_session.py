@@ -7,10 +7,11 @@ released around every sweep -- our own profile bypassed on the target
 sink, foreign streams muted -- and take(channel) for one physical
 sweep, returning a structured TakeOutcome: the analyzed curve plus the
 running per-frequency spread across the channel's takes that count
-(counts(): the clean ones), the GUI's live fan. discard() drops a bad
-take, set_level() names the level its sweeps play at, finalize(channel)
-writes one result.json per channel (fit_peq --left/--right takes it
-from there). No printing, no prompts.
+(judge(): the clean ones that stand with the others), the GUI's live
+fan. discard() drops a bad take, set_level() names the level its
+sweeps play at, finalize(channel) writes one result.json per channel
+(fit_peq --left/--right takes it from there). No printing, no
+prompts.
 
 It stands on sweep_io, which moves one sweep and knows nothing about
 takes, profiles or searches. THE TWO SEARCHES ARE SIBLINGS ON THAT
@@ -365,33 +366,18 @@ def take_quality(rec):
     return TAKE_CLEAN
 
 
-def counts(rec):
-    """Does this take go into its channel's mean, its spread and the
-    number of takes their statistics are paid by? Only a clean one.
-
-    A take judged anything else -- silent, clipped, flagged -- stays
-    where it is, shown and deletable, and nothing is measured with
-    it. Only the silence used to be left out, and only by the live
-    session: a clipped take or a flagged one entered the mean and the
-    spread and counted toward the two takes a band needs, so two
-    clipped takes certified a band; on the profile's canvas -- what
-    the fit, the export and the trust score are built from -- not
-    even a silent take was left out. His rule: none of them counts.
-    None of the twenty profiles he keeps holds one, and that is how
-    it should be."""
-    return take_quality(rec) == TAKE_CLEAN
-
-
 def canvas_rec(t):
-    """A canvas take as the judges above read a take: the stored
-    fields under the record's names, the magnitude the uncalibrated
-    one, as the record's own is. The canvas is judged by the same
-    take_quality as the live session."""
+    """A canvas take as the judges here read a take: the stored fields
+    under the record's names, the magnitude the uncalibrated one, as
+    the record's own is. The canvas is judged by the same take_quality
+    and odd_takes as the live session."""
     return SimpleNamespace(
+        id=t.get("id"),
         clipped=t.get("clipped"),
         peak_dbfs=(t.get("peak_dbfs")
                    if t.get("peak_dbfs") is not None else -200.0),
         snr_db=t.get("snr_db"),
+        soft_vol=t.get("soft_vol"),
         mag_db=t.get("mag_db_uncal"),
         thd_noise_db=t.get("thd_noise_db"))
 
@@ -432,10 +418,10 @@ def odd_takes(takes, shifts=None, ppo=mc.GRID_PPO, thresh=SPREAD_MAX_DB):
 
     With two takes there is no consensus and no one is named: nothing
     says which is right until a third arrives. The consensus is made
-    of the takes that count (counts()): a clipped take that wandered
-    with a clean one used to vouch for it.
+    of the clean takes: a clipped take that wandered with a clean one
+    used to vouch for it.
     """
-    recs = [r for r in takes if counts(r)]
+    recs = [r for r in takes if take_quality(r) == TAKE_CLEAN]
     if len(recs) < 3:
         return {}
     shift = shifts or {}
@@ -464,6 +450,49 @@ def odd_takes(takes, shifts=None, ppo=mc.GRID_PPO, thresh=SPREAD_MAX_DB):
         if bands:
             out[r.id] = bands
     return out
+
+
+def judge(recs, ppo=mc.GRID_PPO):
+    """(counted, odd) for one channel's takes. `counted`: the takes
+    that go into the channel's mean, its spread and the count their
+    statistics are paid by, in the order given. `odd`: odd_takes'
+    {take id: bands} for the clean takes that stand apart.
+
+    A TAKE COUNTS WHEN IT IS CLEAN AND STANDS WITH THE OTHERS. Any
+    other -- silent, clipped, flagged, or clean and apart from the
+    others where they agree -- stays where it is, shown and deletable,
+    and nothing is measured with it. Only the silence used to be left
+    out, and only by the live session: a clipped take or a flagged one
+    entered the mean and the spread and counted toward the two takes
+    a band needs, so two clipped takes certified a band; on the
+    profile's canvas -- what the fit, the export and the trust score
+    are built from -- not even a silent take was left out. His rule:
+    none of them counts. None of the twenty profiles he keeps holds
+    one, and that is how it should be.
+
+    THE TAKE APART WAS NOT ONE OF THE THREE CLEAN TAKES AND STAYED IN
+    THE MEAN. Three that agree and a fourth in another state of the
+    device -- his Liberty's leakage compensation, 3.9 dB below 300 Hz
+    -- read 3/3 clean, the fit ran, the trust report took the bass
+    in at a score of 100, and the mean stood 1.35 dB off the state of
+    the three there: a power average leans to the louder state, and a
+    mean of two states is a curve the device plays in neither. His
+    rule again: a take not counted clean is not counted at all. The
+    argument three takes have among themselves is settled by the
+    three clean takes the fit waits for -- a take apart loses only
+    to three that agree, an even split names no one, and its spread
+    is the band's to judge. He deletes such a take and measures
+    again; it stays on the canvas only to be studied.
+
+    Judged among the clean takes, level moves aligned as the mean
+    aligns them (gain_comp_factors over their recorded gains; with
+    one unknown, the raw curves), on the grid's own `ppo`."""
+    clean = [r for r in recs if take_quality(r) == TAKE_CLEAN]
+    f = gain_comp_factors([r.soft_vol for r in clean])
+    shifts = ({r.id: 20.0 * math.log10(k) for r, k in zip(clean, f)}
+              if f is not None else None)
+    odd = odd_takes(clean, shifts, ppo)
+    return [r for r in clean if r.id not in odd], odd
 
 
 @dataclass
@@ -586,6 +615,7 @@ class MeasureSession:
         self._headroom = {}                 # ch key -> the map's rungs
         self._take_seq = 0                  # take%02d numbers, never reused
         self._takes = {}                    # channel -> [(record, samples)]
+        self._judgements = {}   # channel -> (records, judge() of them)
 
     def _resolve(self, dump):
         """Consult the live graph: identities, layout, volume,
@@ -1046,11 +1076,30 @@ class MeasureSession:
         return [20.0 * math.log10(ref / g) if g is not None else 0.0
                 for g in (_gain(rec.soft_vol) for rec, _ in entries)]
 
+    def judged(self, channel):
+        """judge() over the channel's takes, on the session's grid
+        (log_grid()'s, the grid of every take it holds): the records
+        that count, and {take id: bands} of the clean ones that stand
+        apart. Kept until the channel's takes change -- the mean, the
+        trust bound, the spread driver and the window ask it many
+        times a refresh, and the odd-take judge reads every take
+        against the others."""
+        recs = [rec for rec, _ in self._takes.get(channel, [])]
+        kept = self._judgements.get(channel)
+        if kept is None or len(kept[0]) != len(recs) \
+                or any(a is not b for a, b in zip(kept[0], recs)):
+            kept = (recs, judge(recs))
+            self._judgements[channel] = kept
+        return kept[1]
+
     def _counted(self, channel, exclude_id=None):
-        """The channel's entries that count (counts()), oldest first."""
+        """The channel's entries that count (judged()), oldest first,
+        `exclude_id` left out of them. A take left out is not judged
+        again: the others stand with each other as they did."""
+        ids = {rec.id for rec in self.judged(channel)[0]}
         return [e for e in self._takes.get(channel, [])
-                if (exclude_id is None or e[0].id != exclude_id)
-                and counts(e[0])]
+                if e[0].id in ids
+                and (exclude_id is None or e[0].id != exclude_id)]
 
     def average_and_spread(self, channel, exclude_id=None):
         """Mean curve + take-to-take spread of the channel's takes that
@@ -1063,7 +1112,7 @@ class MeasureSession:
         result will average. (None, None) while no take counts; spread
         is None until two do.
 
-        Only a take that counts is in this arithmetic (counts()). The
+        Only a take that counts is in this arithmetic (judged()). The
         others still exist, are still shown and can still be deleted
         by hand. A capture that heard NOTHING was the first left out:
         averaging it dragged the mean two hundred decibels away from
