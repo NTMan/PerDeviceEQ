@@ -71,6 +71,29 @@ FMIN_PLOT, FMAX_PLOT = 20.0, 20000.0
 FACE_H, ROW_H = 300, 200
 LADDER_ROW_H = 26      # one shelf per record on the passport canvas
 LADDER_RULE_H = 24     # the rule above the search's rows, and its words
+# THE PASSPORT'S VERDICT AS AN ICON beside its words, in libadwaita's
+# status colours: the icon names the problem the walk found. Red when
+# it is critical -- the rig stopped following (a knee, the very thing
+# the fader keeps the takes under), or a hand stopped the walk;
+# yellow when it is not -- the capture ran out or the rungs did, and
+# linearity above that is left undiagnosed; green for the answer a
+# passport is for: the volume reached 100% and the rig still
+# followed, linear at any volume. The words carry the meaning
+# whatever the colour.
+LADDER_ICONS = {
+    "knee": ("audio-speakers-symbolic", "error"),
+    "asked": ("media-playback-stop-symbolic", "error"),
+    "capture": ("audio-input-microphone-symbolic", "warning"),
+    "rungs": ("dialog-warning-symbolic", "warning"),
+    "knob": ("audio-speakers-symbolic", "success"),
+}
+# what ended a walk that found no knee, after "linear at least to N%"
+LADDER_ENDS = {
+    "capture": " -- the capture ran out first",
+    "knob": " -- the volume reached 100% first",
+    "rungs": " -- the walk used all its rungs first",
+    "asked": " -- the walk was stopped",
+}
 # The level button with no row chosen: the search, then the map. It
 # said "probe sweeps only" from when a press ran the search alone.
 RELEVEL_TIP = ("Measure the playback level now: the search, then the "
@@ -970,11 +993,18 @@ class MeasureWindow(Adw.Window):
         trow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.ladder_title = Gtk.Label(xalign=0.0)
         self.ladder_title.add_css_class("heading")
+        # the verdict's icon says what the words say: nothing of its
+        # own for a screen reader to read out
+        self.ladder_icon = Gtk.Image(
+            accessible_role=Gtk.AccessibleRole.PRESENTATION)
+        self.ladder_icon.set_visible(False)
+        self._ladder_mark = None        # the LADDER_ICONS key it shows
         self.ladder_word = Gtk.Label(xalign=0.0)
         self.ladder_word.add_css_class("dim-label")
         self.ladder_word.add_css_class("caption")
         self.ladder_word.set_hexpand(True)
         trow.append(self.ladder_title)
+        trow.append(self.ladder_icon)
         trow.append(self.ladder_word)
         box.append(trow)
         self.ladder_area = Gtk.DrawingArea()
@@ -999,9 +1029,7 @@ class MeasureWindow(Adw.Window):
         rows = self._ladder_rows()
         area.set_content_height(LADDER_ROW_H * max(4, len(rows) + 1) + 60)
         area.queue_draw()
-        if self.ch_keys:
-            self.ladder_title.set_text(self.ch_keys[self._selected_ch])
-            self.ladder_word.set_text(self._ladder_word_for(self._map_rungs()))
+        self._show_ladder_heading()
         return False
 
     def _ladder_announce(self, level, what):
@@ -1113,15 +1141,8 @@ class MeasureWindow(Adw.Window):
         pw_ = max(1, w - ml - mr)
         cr.set_font_size(10)
         # THE VERDICT IS WRITTEN WHEN THE RECORD IS READ, here, not at
-        # a refresh that may run before the profile is bound; set only
-        # when it changes, so the relayout does not chase its own tail
-        if self.ch_keys and 0 <= self._selected_ch < len(self.ch_keys):
-            word = self._ladder_word_for(self._map_rungs())
-            if self.ladder_word.get_text() != word:
-                self.ladder_word.set_text(word)
-            name = self.ch_keys[self._selected_ch]
-            if self.ladder_title.get_text() != name:
-                self.ladder_title.set_text(name)
+        # a refresh that may run before the profile is bound
+        self._show_ladder_heading()
         if not rows:
             cr.set_source_rgba(0.5, 0.5, 0.5, 0.85)
             cr.move_to(ml, mt + 24)
@@ -1235,10 +1256,38 @@ class MeasureWindow(Adw.Window):
             cr.show_text(txt)
         self._ladder_geom = (rows, rule_y)
 
-    def _ladder_word_for(self, rungs):
+    def _show_ladder_heading(self):
+        """The channel, the verdict and its icon, each set only when it
+        changes: the draw calls this, and a set text relayouts the
+        card -- a relayout must not chase its own tail."""
+        if not (self.ch_keys and 0 <= self._selected_ch < len(self.ch_keys)):
+            return
+        name = self.ch_keys[self._selected_ch]
+        if self.ladder_title.get_text() != name:
+            self.ladder_title.set_text(name)
+        word, mark = self._ladder_verdict(self._map_rungs())
+        if self.ladder_word.get_text() != word:
+            self.ladder_word.set_text(word)
+        # BY THE VERDICT, NOT BY THE ICON'S NAME: a knee and a volume
+        # that reached 100% share the loudspeaker and differ by colour
+        if self._ladder_mark != mark:
+            self._ladder_mark = mark
+            for t in ("error", "success", "warning"):
+                self.ladder_icon.remove_css_class(t)
+            if mark:
+                icon, tone = LADDER_ICONS[mark]
+                self.ladder_icon.set_from_icon_name(icon)
+                self.ladder_icon.add_css_class(tone)
+            else:
+                self.ladder_icon.clear()
+            self.ladder_icon.set_visible(mark is not None)
+
+    def _ladder_verdict(self, rungs):
         """The one sentence the passport is for: where linearity ends,
         or how far it is guaranteed when the end was not reached, and
-        what ended the walk then.
+        what ended the walk then. (words, mark): mark is a LADDER_ICONS
+        key -- "knee", or what ended a walk that found none -- or None
+        while no end is written.
 
         The walk writes what stopped it on its loudest rung
         (level_run.map_state), and the sentence used to blame the
@@ -1247,22 +1296,21 @@ class MeasureWindow(Adw.Window):
         written before the walk wrote its end gets no reason: what is
         not known is not claimed."""
         if len(rungs) < 2:
-            return ""
+            return "", None
         ppo = ((((self.parent.store.get(self.edit_pid) or {})
                  .get("measurement", {}).get("grid") or {}).get("ppo"))
                if self.edit_pid else None)
         knee = level_run.knee_of(rungs, ppo=ppo)
         if knee is not None:
-            return "knee at %d%%" % round(100 * knee)
+            return "knee at %d%%" % round(100 * knee), "knee"
         top = level_run.linear_top(rungs, ppo=ppo)
         if top is None:
-            return ""
-        end = {"capture": " -- the capture ran out first",
-               "knob": " -- the volume reached 100% first",
-               "rungs": " -- the walk used all its rungs first",
-               "asked": " -- the walk was stopped"}.get(
-                   level_run.map_state(rungs)[1], "")
-        return "linear at least to %d%%%s" % (round(100 * top), end)
+            return "", None
+        end = level_run.map_state(rungs)[1]
+        if end not in LADDER_ENDS:
+            end = None
+        words = "linear at least to %d%%" % round(100 * top)
+        return words + (LADDER_ENDS[end] if end else ""), end
 
     def _ladder_first(self):
         """How many slots the search holds: the last probe's step."""

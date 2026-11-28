@@ -932,7 +932,8 @@ def test_the_base_rung_has_to_be_heard_itself():
 MAP_METHODS = ("_map_rungs", "_arm_walk", "_map_steps", "_ladder_probes",
                "_ladder_rows", "_draw_ladder", "_ladder_record",
                "_ladder_first", "_ladder_k", "_pick_rung", "_pick_step",
-               "_on_ladder_pick", "_ladder_word_for", "_wrapped",
+               "_on_ladder_pick", "_ladder_verdict",
+               "_show_ladder_heading", "_wrapped",
                "_walk_here", "_sync_level_fader")
 
 
@@ -946,6 +947,7 @@ def map_fake():
     the window died on the first redraw. Nothing exercised the
     drawing at all.
     """
+    import ast
     import math
     import re
     import numpy as np
@@ -954,6 +956,11 @@ def map_fake():
     src = open(os.path.join(os.path.dirname(os.path.dirname(
         os.path.abspath(__file__))), "perdeviceeq",
         "measure_window.py")).read()
+    tables = {n.targets[0].id: ast.literal_eval(n.value)
+              for n in ast.parse(src).body
+              if isinstance(n, ast.Assign)
+              and [getattr(t, "id", None) for t in n.targets]
+              in (["LADDER_ENDS"], ["LADDER_ICONS"])}
 
     def grab(name):
         m = re.search(r"\n    (?:@staticmethod\n    )?def %s\(.*?"
@@ -963,7 +970,9 @@ def map_fake():
 
     ns = {"math": math, "np": np, "level_run": level_run,
           "FMIN_PLOT": 20.0, "FMAX_PLOT": 20000.0,
-          "LADDER_ROW_H": 26, "LADDER_RULE_H": 24, "LADDER_SPAN_DB": 2.0}
+          "LADDER_ROW_H": 26, "LADDER_RULE_H": 24, "LADDER_SPAN_DB": 2.0,
+          "LADDER_ENDS": tables["LADDER_ENDS"],
+          "LADDER_ICONS": tables["LADDER_ICONS"]}
     body = "".join(grab(n) for n in MAP_METHODS)
     exec("class Fake:\n" + body, ns)
     return ns["Fake"]
@@ -1012,8 +1021,18 @@ def map_window(rungs, partial=None, pick=2, probes=None):
         def __init__(self): self.t = ""
         def get_text(self): return self.t
         def set_text(self, t): self.t = t
+    class _Img:
+        icon, tones, shown = None, set(), False
+        def get_icon_name(self): return self.icon
+        def set_from_icon_name(self, n): self.icon = n
+        def clear(self): self.icon = None
+        def set_visible(self, on): self.shown = on
+        def add_css_class(self, c): self.tones = self.tones | {c}
+        def remove_css_class(self, c): self.tones = self.tones - {c}
     f.ladder_word = _Lbl()
     f.ladder_title = _Lbl()
+    f.ladder_icon = _Img()
+    f._ladder_mark = None
     f._walk_phase = None
     f._probes_fresh = False
     f._ladder_split = 0
@@ -1389,18 +1408,62 @@ def test_a_step_of_the_search_can_be_chosen_and_resumed_from():
 def test_the_heading_names_what_ended_the_walk():
     """It said the capture ran out first whenever there was no knee:
     also for a walk that reached the top of the volume, used up its
-    rungs or was stopped. A map with no word of its end gets none."""
+    rungs or was stopped. An icon beside the words names the problem:
+    a hand that stopped the walk is critical, red; a capture or a
+    budget of rungs that ran out leaves the rest undiagnosed, yellow;
+    the volume at 100% with the rig following is the answer, green.
+    A walk still going has no end written yet, and gets no reason and
+    no icon."""
     rungs = map_rungs([6.0, 6.0, 2.0, 2.0])
     f = map_window(rungs, pick=None)
     top = round(100 * rungs[-1]["level"])
-    for what, end in (("capture", " -- the capture ran out first"),
-                      ("knob", " -- the volume reached 100% first"),
-                      ("rungs", " -- the walk used all its rungs first"),
-                      ("asked", " -- the walk was stopped"),
-                      (None, "")):
+    for what, end, icon, tone in (
+            ("capture", " -- the capture ran out first",
+             "audio-input-microphone-symbolic", "warning"),
+            ("knob", " -- the volume reached 100% first",
+             "audio-speakers-symbolic", "success"),
+            ("rungs", " -- the walk used all its rungs first",
+             "dialog-warning-symbolic", "warning"),
+            ("asked", " -- the walk was stopped",
+             "media-playback-stop-symbolic", "error"),
+            (None, "", None, None)):
         rungs[-1]["stopped_by"] = what
-        assert f._ladder_word_for(rungs) == (
+        f._show_ladder_heading()
+        assert f.ladder_word.get_text() == (
             "linear at least to %d%%%s" % (top, end))
+        assert f.ladder_icon.icon == icon
+        assert f.ladder_icon.shown == (icon is not None)
+        assert f.ladder_icon.tones == ({tone} if tone else set())
+
+
+def test_a_knee_shows_the_loudspeaker_red():
+    """A knee is the worst the walk can find: the rig stopped
+    following. It wears the loudspeaker of a walk that reached 100%,
+    in red -- and the colour follows the verdict, not the icon's
+    name: the same channel walked again to the top of the volume
+    turns it green. A rig that runs out in the bass from the third
+    rung on: the low third falls behind as the rest climbs."""
+    rungs = map_rungs([6.0, 6.0, 2.0, 2.0, 2.0, 2.0])
+    good = [r["mag_db"] for r in rungs]
+    n = len(rungs[0]["mag_db"])
+    for j, r in enumerate(rungs):
+        if j > 2:
+            r["mag_db"] = [m - (1.5 * (j - 2) if i < n // 3 else 0.0)
+                           for i, m in enumerate(r["mag_db"])]
+    f = map_window(rungs, pick=None)
+    f._show_ladder_heading()
+    assert f.ladder_word.get_text().startswith("knee at")
+    assert (f.ladder_icon.icon, f.ladder_icon.tones,
+            f.ladder_icon.shown) == ("audio-speakers-symbolic",
+                                     {"error"}, True)
+    for r, m in zip(rungs, good):
+        r["mag_db"] = m
+    rungs[-1]["stopped_by"] = "knob"
+    f._show_ladder_heading()
+    assert f.ladder_word.get_text().endswith(
+        " -- the volume reached 100% first")
+    assert (f.ladder_icon.icon, f.ladder_icon.tones) == (
+        "audio-speakers-symbolic", {"success"})
 
 
 def test_the_fader_says_why_its_channel_sets_it(monkeypatch):
