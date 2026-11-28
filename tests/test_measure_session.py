@@ -1067,6 +1067,33 @@ def test_a_quiet_take_that_does_not_count_moves_no_reference():
     assert ses.drive_shift_db(0, 1) == 0.0
 
 
+def test_a_curve_reads_the_same_as_an_array_and_as_a_list():
+    """take_quality and odd_takes handed margin_of their curves as
+    lists, a None for every bin that was not finite, and margin_of
+    made arrays of the lists again: a millisecond and a half per
+    take, asked of every take on every canvas refresh since a take
+    has to be clean to count -- 132 ms after every edit's save on a
+    profile of ten takes. Arrays go as arrays now, with NaN where a
+    list had None, and the margin is the same bin for bin."""
+    from perdeviceeq import level_run
+    n = 958
+    rng = np.random.default_rng(3)
+    mag = rng.normal(-20.0, 5.0, n)
+    mag[[3, 50]] = [-np.inf, np.nan]
+    floor = rng.normal(-45.0, 5.0, n)
+    floor[[7, 900, 901]] = [np.inf, np.nan, np.nan]
+
+    def listed(a):
+        return [None if not np.isfinite(v) else float(v) for v in a]
+
+    as_list = level_run.margin_of(
+        {"mag_db": listed(mag), "floor_db": listed(floor)}, n)
+    as_array = level_run.margin_of(
+        {"mag_db": np.where(np.isfinite(mag), mag, np.nan),
+         "floor_db": np.where(np.isfinite(floor), floor, np.nan)}, n)
+    assert np.array_equal(as_list, as_array, equal_nan=True)
+
+
 def test_low_snr_is_read_per_bin_where_the_take_carries_its_floor():
     """His NUX in a room: takes at the rig's linear level read 35 to
     41 dB of broadband SNR against a warn line of 40 and were flagged,

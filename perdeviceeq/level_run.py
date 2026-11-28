@@ -979,6 +979,13 @@ def probe_records(probes):
     return out
 
 
+def _nan_array(values):
+    """A curve as a float array, from a list with None where a bin has
+    no value (as JSON keeps it) or from an array: numpy reads None as
+    NaN by itself. No curve at all is an empty array."""
+    return np.asarray([] if values is None else values, float)
+
+
 def margin_of(rec, n=None):
     """Each bin's margin over the take's own floor, in dB, as an array
     with NaN where there is none.
@@ -992,11 +999,10 @@ def margin_of(rec, n=None):
     margin by its arithmetic against 45 by the floor, and every line
     read against that base opened with a hole.
     """
-    mag = np.asarray([np.nan if v is None else v
-                      for v in rec.get("mag_db") or []], float)
+    mag = _nan_array(rec.get("mag_db"))
     floor = rec.get("floor_db")
-    if floor:
-        fl = np.asarray([np.nan if v is None else v for v in floor], float)
+    if floor is not None and len(floor):
+        fl = _nan_array(floor)
         # WHERE THE HARMONIC MEASUREMENT STOPS, THE FLOOR DOES NOT
         # LEAP. Harmonics of the top octave fall past the band's edge,
         # so the floor is not measured there -- 97 bins of 958 above

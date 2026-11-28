@@ -297,6 +297,13 @@ def testified(rec):
     return snr is not None and math.isfinite(snr)
 
 
+def _finite(values):
+    """A curve as a float array with NaN wherever it is not finite --
+    what margin_of reads as a bin without a value."""
+    a = np.asarray(values, float)
+    return np.where(np.isfinite(a), a, np.nan)
+
+
 def take_quality(rec):
     """Classify an accepted take. Single source of truth for the wizard's
     ring/row status and the 'three clean takes' rule -- CLI, GUI and tests
@@ -346,10 +353,8 @@ def take_quality(rec):
             and len(floor) and len(mag):
         n = min(len(mag), len(floor))
         marg = level_run.margin_of(
-            {"mag_db": [None if not np.isfinite(v) else float(v)
-                        for v in np.asarray(mag, float)[:n]],
-             "floor_db": [None if not np.isfinite(v) else float(v)
-                          for v in np.asarray(floor, float)[:n]]}, n)
+            {"mag_db": _finite(mag)[:n], "floor_db": _finite(floor)[:n]},
+            n)
         heard = marg[np.isfinite(marg)]
         if heard.size and float(np.median(heard)) \
                 < level_run.HEARD_OVER_NOISE_DB:
@@ -442,11 +447,8 @@ def odd_takes(takes, shifts=None, ppo=mc.GRID_PPO, thresh=SPREAD_MAX_DB):
     for i, r in enumerate(recs):
         floor = getattr(r, "thd_noise_db", None)
         marg = level_run.margin_of(
-            {"mag_db": [None if not np.isfinite(v) else float(v)
-                        for v in np.asarray(r.mag_db, float)],
-             "floor_db": ([None if not np.isfinite(v) else float(v)
-                           for v in np.asarray(floor, float)]
-                          if floor is not None else [])}, n)
+            {"mag_db": _finite(r.mag_db),
+             "floor_db": _finite(floor) if floor is not None else []}, n)
         others = np.delete(mags, i, axis=0)
         with np.errstate(all="ignore"):
             bound = spread_trust_bound(np.nanstd(others, axis=0, ddof=1),
