@@ -18,13 +18,15 @@ The SCORE: 0..100. The clean-take count sets the base --
 repeatability is earned, not assumed -- degraded multiplicatively by
 the median in-band spread, the worst take SNR, the age of the newest
 take and, when the stored fit reaches past the controlled band, by
-the uncovered fraction of the fit range. Every deduction lands in
-`reasons` as text the view can show verbatim. The constants below
-are starting points: tune freely, nothing persists.
+the uncovered fraction of the fit range. Every figure is read off
+the takes that count (measure_session.counts: the clean ones), the
+takes the fit is made of; a channel with none is not judged at all.
+Every deduction lands in `reasons` as text the view can show
+verbatim. The constants below are starting points: tune freely,
+nothing persists.
 """
 import math
 from datetime import datetime, timezone
-from types import SimpleNamespace
 
 import numpy as np
 
@@ -33,7 +35,8 @@ from .level_run import noise_of                      # noqa: F401
 from . import measure_session as ms
 from . import refit
 
-BASE_BY_CLEAN = {0: 25, 1: 45, 2: 70}   # >= 3 clean takes -> 100
+BASE_BY_CLEAN = {1: 45, 2: 70}   # >= 3 clean takes -> 100; with none
+                                 # refit refuses the canvas: score 0
 SPREAD_GOOD_DB = 0.5     # median spread at or under this: no cost
 SPREAD_BAD_DB = 2.0      # this or worse: the full spread penalty
 SPREAD_MIN_FACTOR = 0.6
@@ -55,14 +58,8 @@ def _linear_factor(x, good, bad, floor):
 
 def _grade(t):
     """take_quality over a canvas take dict: the same single source
-    of truth, fed through an attribute shim."""
-    return ms.take_quality(SimpleNamespace(
-        clipped=t.get("clipped"),
-        peak_dbfs=(t.get("peak_dbfs")
-                   if t.get("peak_dbfs") is not None else -200.0),
-        snr_db=t.get("snr_db"),
-        mag_db=t.get("mag_db_uncal"),
-        thd_noise_db=t.get("thd_noise_db")))
+    of truth, read through the session's own shim."""
+    return ms.take_quality(ms.canvas_rec(t))
 
 
 def _coverage(takes, sessions):
@@ -133,8 +130,8 @@ def assess(prof, now=None, thresh=ms.SPREAD_MAX_DB):
     {"score", "band", "coverage", "n_takes", "n_clean", "n_flagged",
     "n_clipped", "spread_median_db", "margin_min_db", "age_days",
     "reasons"}. `band` is None when the statistics cannot certify
-    one (fewer than two takes, or the spread bound never holds a
-    1/6-octave run inside the coverage). A canvas that cannot even
+    one (fewer than two clean takes, or the spread bound never holds
+    a 1/6-octave run inside the coverage). A canvas that cannot even
     be reconstructed (off-grid takes, mixed cals) scores 0 with the
     reconstruction error as the reason. `now` is injectable for
     tests; the spread gate defaults to the session's SPREAD_MAX_DB."""
@@ -162,12 +159,17 @@ def assess(prof, now=None, thresh=ms.SPREAD_MAX_DB):
     for key, r in results.items():
         d = r["data"]
         freqs = np.asarray(d["freq_hz"], float)
-        ch_takes = [t for t in takes if t.get("channel") == key]
+        all_ch = [t for t in takes if t.get("channel") == key]
+        grades = [_grade(t) for t in all_ch]
+        # THE TAKES THE AVERAGE IS MADE OF, and nothing else, for the
+        # count the band is paid by, the coverage, the noise and the
+        # age: two clipped takes used to buy a band with their count
+        ch_takes = [t for t in all_ch if ms.counts(ms.canvas_rec(t))]
         n = len(ch_takes)
-        grades = [_grade(t) for t in ch_takes]
         n_clean = sum(g == ms.TAKE_CLEAN for g in grades)
         n_flag = sum(g == ms.TAKE_FLAGGED for g in grades)
         n_clip = sum(g == ms.TAKE_CLIPPED for g in grades)
+        n_mute = sum(g == ms.TAKE_SILENT for g in grades)
         cov_lo, cov_hi = _coverage(ch_takes, sessions)
         sp = d.get("spread_db")
         band = None
@@ -180,17 +182,18 @@ def assess(prof, now=None, thresh=ms.SPREAD_MAX_DB):
             band = _clip_band(floor, ceiling, cov_lo, cov_hi)
 
         reasons = []
-        base = 100 if n_clean >= 3 else BASE_BY_CLEAN[n_clean]
+        base = 100 if n_clean >= 3 else BASE_BY_CLEAN.get(n_clean, 0)
         if n_clean < 3:
-            extra = ""
-            if n_flag or n_clip:
-                extra = (" (%d flagged, %d clipped)"
-                         % (n_flag, n_clip))
+            left = ", ".join("%d %s" % (k, w) for k, w in
+                             ((n_flag, "flagged"), (n_clip, "clipped"),
+                              (n_mute, "silent")) if k)
             reasons.append("%d clean take(s)%s; three make the "
-                           "statistics" % (n_clean, extra))
+                           "statistics"
+                           % (n_clean, " (%s, left out)" % left
+                              if left else ""))
         if n < 2:
-            reasons.append("fewer than two takes: no repeatability, "
-                           "no controlled band")
+            reasons.append("fewer than two clean takes: no "
+                           "repeatability, no controlled band")
         elif band is None:
             reasons.append("the spread bound never holds %.1f dB "
                            "over a 1/6-octave run inside the "
@@ -263,8 +266,8 @@ def assess(prof, now=None, thresh=ms.SPREAD_MAX_DB):
             "coverage": ((cov_lo, cov_hi)
                          if cov_lo is not None and cov_hi is not None
                          else None),
-            "n_takes": n, "n_clean": n_clean, "n_flagged": n_flag,
-            "n_clipped": n_clip,
+            "n_takes": len(all_ch), "n_clean": n_clean,
+            "n_flagged": n_flag, "n_clipped": n_clip,
             "spread_median_db": (round(med, 2)
                                  if med is not None else None),
             "margin_min_db": (round(margin_min, 1)
@@ -277,7 +280,8 @@ def assess(prof, now=None, thresh=ms.SPREAD_MAX_DB):
     band = None
     if combined is not None:
         floor, ceiling = ms.trusted_band_hz(freqs, combined <= thresh)
-        cov_lo, cov_hi = _coverage(takes, sessions)
+        cov_lo, cov_hi = _coverage(
+            [t for t in takes if ms.counts(ms.canvas_rec(t))], sessions)
         band = _clip_band(floor, ceiling, cov_lo, cov_hi)
     score = min(c["score"] for c in channels.values())
     order.sort(key=lambda k: channels[k]["score"])

@@ -1108,7 +1108,7 @@ class EqWindow(Adw.ApplicationWindow):
             cache["ylo"], cache["yhi"] = lo_all - 3.0, hi_all + 3.0
         self._canvas = cache
 
-        ids = {t.get("id") for t in m.get("takes") or []}
+        ids = refit.fit_take_ids(m)
         used = set(fit.get("takes") or [])
         stale = refit.fit_is_stale(p)
         incomplete = bool(fit) and bool(ids - used)

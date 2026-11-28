@@ -106,6 +106,10 @@ listener, headroom that never lies.
   - A saved profile plays on every device bound to it.
   - A drag of a band is one undo step, however long the hand rests
     in it.
+  - Only clean takes are measured with: a silent, clipped or flagged
+    take stays on the canvas, shown and deletable, and goes into no
+    mean, spread or count -- in the window, the fit, the export and
+    the trust score alike.
 - A reference profile and a comparison of desktop speakers (iLoud Micro
   Monitor, NUX AXON 3, Adam D3V) with and without the sub. Waiting on a
   place for the sub: a room notch of about 20 dB at 40-41 Hz.
@@ -114,8 +118,7 @@ listener, headroom that never lies.
 
 - Level passport, to decide: the first sweep of a search; the mirror
   mark; rebuilding from a rung and from a probe; takes from sittings
-  with different conditions on one canvas; whether clipped and flagged
-  takes count toward the two takes a band needs (TRUST.md).
+  with different conditions on one canvas.
 - Level passport, a fault found by reading the code: its conditions are
   never read.
 - Level map: a map is bound to its chain, and a common axis would carry

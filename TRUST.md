@@ -28,23 +28,25 @@ would go stale the moment a take is deleted or a calibration
 swapped. Every deduction the court makes lands in the strip's
 tooltip as plain text, verbatim.
 
-The hardest rule is the simplest: fewer than two takes means
-no band at all. A single sweep cannot earn a zone, and without
-a zone the fit has nowhere to stand. The score still counts
-what is there -- 45 for one clean take, 25 for none -- and
-three clean takes set the base at 100; only penalties lower it
-from there.
+The hardest rule is the simplest: fewer than two clean takes
+means no band at all. A single sweep cannot earn a zone, and
+without a zone the fit has nowhere to stand. The score still
+counts what is there -- 45 for one clean take -- and three
+clean takes set the base at 100; only penalties lower it from
+there. A channel with no clean take is not judged at all: the
+canvas cannot be fitted, and the score is 0 with that as its
+reason.
 
 A take is CLEAN when the sweep was heard, nothing clipped, the
 peak stayed under -1 dBFS, and the median of its margin over
 its own noise floor is at least 10 dB (a take with no recorded
 floor is held to 40 dB of broadband SNR instead). The others
 are FLAGGED, CLIPPED or SILENT. They stay in the archive --
-chronology is sacred -- and earn no base: only clean takes
-raise it. As the code stands they still enter the average and
-the spread, and they count toward the two takes a band needs,
-so two clipped takes certify a band at a score of 25; whether
-they should is an open question in ROADMAP.md. The
+chronology is sacred -- and nothing is measured with them:
+they enter neither the average nor the spread, count toward no
+band, and no term of the score reads them. The fit, the export
+and the measurement window leave them out alike; the reasons
+name them while a channel is short of three clean takes. The
 measurement window also leaves an odd take -- one that
 disagrees with the others -- out of its clean count; the court
 does not.
@@ -69,10 +71,10 @@ session.
 
 The base comes from the number of clean takes:
 
-    0 clean -> 25    1 clean -> 45
-    2 clean -> 70    3 or more -> 100
+    1 clean -> 45    2 clean -> 70    3 or more -> 100
 
-The base is then degraded MULTIPLICATIVELY by four factors:
+The base is then degraded MULTIPLICATIVELY by four factors, all
+read off the clean takes:
 
 * median in-band spread, a linear ramp: 0.5 dB or better costs
   nothing, 2.0 dB or worse applies the full penalty, floor 0.6;

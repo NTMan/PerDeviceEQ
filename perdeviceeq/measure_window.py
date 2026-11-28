@@ -2389,13 +2389,14 @@ class MeasureWindow(Adw.Window):
 
     def _face_curves(self, ch, takes):
         """The channel's result as lines: the mean response over
-        the takes, the take-to-take spread as a band around it,
-        the mirror partner as a dashed ghost, and the mean
-        confession lifted onto the mean. Level moves between takes
-        are compensated with the session's recorded gains, so the
-        mean matches what finalize will build. None when the
-        channel has no takes -- and then nothing is drawn at all,
-        because a confession without a take confesses nothing."""
+        the takes that count, the take-to-take spread as a band
+        around it, the mirror partner as a dashed ghost, and the
+        mean confession lifted onto the mean. Level moves between
+        takes are compensated with the session's recorded gains, so
+        the mean matches what finalize will build. None when no
+        take of the channel counts -- and then nothing is drawn at
+        all, because a confession without a take confesses
+        nothing."""
         if not takes or self.session is None:
             return None
         shifts = self.session.comp_shift_db(ch)
@@ -2403,13 +2404,13 @@ class MeasureWindow(Adw.Window):
         if shifts is not None:
             by_id = {r.id: s for r, s
                      in zip(self.session.takes_of(ch), shifts)}
-        # a take that heard nothing is not a worse measurement,
-        # it is an absence of one: it never joins a mean, not even
-        # when nothing better exists
-        heard = [r for r in takes if ms.testified(r)]
-        clean = [r for r in heard
-                 if ms.take_quality(r) == ms.TAKE_CLEAN]
-        base = clean or heard
+        # ONLY A TAKE THAT COUNTS JOINS THE MEAN (ms.counts), as in
+        # the session's: a silent, clipped or flagged one does not,
+        # not even when nothing better exists -- a flagged take was
+        # drawn as the channel's mean while no clean one was there,
+        # a mean the fit would never be made of. Then there is no
+        # mean, and the takes below show themselves.
+        base = [r for r in takes if ms.counts(r)]
         if not base:
             return None
         mean = sum(r.mag_db + by_id.get(r.id, 0.0)
@@ -2473,10 +2474,7 @@ class MeasureWindow(Adw.Window):
             "device is below the number, by how much the rig "
             "cannot say.")
         takes = self.session.takes_of(ch) if self.session else []
-        heard = [r for r in takes if ms.testified(r)]
-        clean = [r for r in heard
-                 if ms.take_quality(r) == ms.TAKE_CLEAN]
-        base = clean or heard
+        base = [r for r in takes if ms.counts(r)]
         if not base:
             return ""
         conf = measure_build.mean_confession(base)
@@ -5800,7 +5798,7 @@ class MeasureWindow(Adw.Window):
         if have is not None and int(have) != want:
             return True    # the dial moved past the fitted budget
         from . import refit
-        ids = {t.get("id") for t in m["takes"]}
+        ids = refit.fit_take_ids(m)
         return (refit.fit_is_stale(prof)
                 or bool(ids - set(fit.get("takes") or [])))
 

@@ -6,11 +6,11 @@ constructor (it refuses before any sound), a moratorium claimed and
 released around every sweep -- our own profile bypassed on the target
 sink, foreign streams muted -- and take(channel) for one physical
 sweep, returning a structured TakeOutcome: the analyzed curve plus the
-running per-frequency spread across the channel's accepted takes, the
-GUI's live fan. discard() drops a bad take, set_level() names the level
-its sweeps play at, finalize(channel) writes one result.json per
-channel (fit_peq --left/--right takes it from there). No printing, no
-prompts.
+running per-frequency spread across the channel's takes that count
+(counts(): the clean ones), the GUI's live fan. discard() drops a bad
+take, set_level() names the level its sweeps play at, finalize(channel)
+writes one result.json per channel (fit_peq --left/--right takes it
+from there). No printing, no prompts.
 
 It stands on sweep_io, which moves one sweep and knows nothing about
 takes, profiles or searches. THE TWO SEARCHES ARE SIBLINGS ON THAT
@@ -77,6 +77,7 @@ import shutil
 import tempfile
 import threading
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -120,19 +121,21 @@ def gain_comp_factors(gains):
     non-finite) returns None and disables compensation for the whole
     set -- aligning the known takes around an unknown one would shift
     real data by a guess."""
-    vals = []
-    for g in gains:
-        try:
-            g = float(g)
-        except (TypeError, ValueError):
-            return None
-        if not math.isfinite(g) or g <= 0.0:
-            return None
-        vals.append(g)
-    if not vals:
+    vals = [_gain(g) for g in gains]
+    if not vals or None in vals:
         return None
     ref = min(vals)
     return [ref / g for g in vals]
+
+
+def _gain(g):
+    """A recorded software gain as a float, or None when it is unknown
+    or unusable (None, <= 0, non-finite)."""
+    try:
+        g = float(g)
+    except (TypeError, ValueError):
+        return None
+    return g if math.isfinite(g) and g > 0.0 else None
 
 
 def mirror_key(key):
@@ -357,6 +360,37 @@ def take_quality(rec):
     return TAKE_CLEAN
 
 
+def counts(rec):
+    """Does this take go into its channel's mean, its spread and the
+    number of takes their statistics are paid by? Only a clean one.
+
+    A take judged anything else -- silent, clipped, flagged -- stays
+    where it is, shown and deletable, and nothing is measured with
+    it. Only the silence used to be left out, and only by the live
+    session: a clipped take or a flagged one entered the mean and the
+    spread and counted toward the two takes a band needs, so two
+    clipped takes certified a band; on the profile's canvas -- what
+    the fit, the export and the trust score are built from -- not
+    even a silent take was left out. His rule: none of them counts.
+    None of the twenty profiles he keeps holds one, and that is how
+    it should be."""
+    return take_quality(rec) == TAKE_CLEAN
+
+
+def canvas_rec(t):
+    """A canvas take as the judges above read a take: the stored
+    fields under the record's names, the magnitude the uncalibrated
+    one, as the record's own is. The canvas is judged by the same
+    take_quality as the live session."""
+    return SimpleNamespace(
+        clipped=t.get("clipped"),
+        peak_dbfs=(t.get("peak_dbfs")
+                   if t.get("peak_dbfs") is not None else -200.0),
+        snr_db=t.get("snr_db"),
+        mag_db=t.get("mag_db_uncal"),
+        thd_noise_db=t.get("thd_noise_db"))
+
+
 def odd_takes(takes, shifts=None, ppo=mc.GRID_PPO, thresh=SPREAD_MAX_DB):
     """{take id: [(f_lo, f_hi, dev_db, bar_db), ...]}: the takes that
     stand apart from the channel's others, and where.
@@ -392,9 +426,11 @@ def odd_takes(takes, shifts=None, ppo=mc.GRID_PPO, thresh=SPREAD_MAX_DB):
     aligned onto the quietest recorded gain first, as the mean is.
 
     With two takes there is no consensus and no one is named: nothing
-    says which is right until a third arrives.
+    says which is right until a third arrives. The consensus is made
+    of the takes that count (counts()): a clipped take that wandered
+    with a clean one used to vouch for it.
     """
-    recs = [r for r in takes if testified(r)]
+    recs = [r for r in takes if counts(r)]
     if len(recs) < 3:
         return {}
     shift = shifts or {}
@@ -433,8 +469,8 @@ class TakeOutcome:
     """What one MeasureSession.take() call produced.
 
     kind == "take": `take` is the accepted TakeRecord and `spread_db`
-    the per-frequency std (ddof=1) across the channel's accepted takes
-    (None until there are two) -- the live fan and its width.
+    the per-frequency std (ddof=1) across the channel's takes that
+    count (None until there are two) -- the live fan and its width.
     A take() has ONE outcome now. Searching for a level is a different
     job with a different owner -- level_run.hunt -- and this class used
     to carry two more kinds because the two jobs shared a method.
@@ -987,37 +1023,53 @@ class MeasureSession:
         return gain_comp_factors([rec.soft_vol for rec, _ in entries])
 
     def comp_shift_db(self, channel):
-        """Per-take dB shifts (all <= 0) aligning the channel's
-        accepted takes onto its quietest recorded software gain, in
+        """Per-take dB shifts aligning the channel's accepted takes onto
+        the mean's reference -- the quietest recorded software gain of
+        the takes that count, or of all of them while none does -- in
         takes_of() order; None when compensation is off (an unknown
-        gain somewhere, or no takes)."""
-        f = self._comp_factors(self._takes.get(channel, []))
-        if f is None:
+        gain among those, or no takes).
+
+        A TAKE THAT DOES NOT COUNT IS DRAWN WHERE THE MEAN WOULD HOLD
+        IT. The shifts and the mean share one reference, or every take
+        is drawn off a mean it agrees with. A flagged take played too
+        quietly -- the hand turns the level up after it -- is the
+        quietest of all and counts for nothing, so the reference is
+        taken from the takes that count, and such a take comes out
+        above zero; with a gain of its own unknown, at zero."""
+        entries = self._takes.get(channel, [])
+        base = self._counted(channel) or entries
+        if self._comp_factors(base) is None:
             return None
-        return [20.0 * math.log10(k) for k in f]
+        ref = min(_gain(rec.soft_vol) for rec, _ in base)
+        return [20.0 * math.log10(ref / g) if g is not None else 0.0
+                for g in (_gain(rec.soft_vol) for rec, _ in entries)]
+
+    def _counted(self, channel, exclude_id=None):
+        """The channel's entries that count (counts()), oldest first."""
+        return [e for e in self._takes.get(channel, [])
+                if (exclude_id is None or e[0].id != exclude_id)
+                and counts(e[0])]
 
     def average_and_spread(self, channel, exclude_id=None):
-        """Mean curve + take-to-take spread of the channel's accepted
-        takes, with recorded level moves compensated: each curve is
+        """Mean curve + take-to-take spread of the channel's takes that
+        count, with recorded level moves compensated: each curve is
         shifted down by its take's known software-gain excess over the
-        channel's quietest take, so a manual level change or a re-level
+        quietest of them, so a manual level change or a re-level
         between takes neither smears the mean nor widens the corridor.
         Unknown gains fall back to the raw curves. The exact alignment
         finalize applies to the samples, so the live fan shows what the
-        result will average. (None, None) without takes; spread is None
-        until there are two.
+        result will average. (None, None) while no take counts; spread
+        is None until two do.
 
-        A take that heard NOTHING is not in this arithmetic at all.
-        It still exists, it is still shown and can still be deleted
-        by hand, but a capture with no onset is the absence of a
-        measurement, and averaging it drags the mean two hundred
-        decibels away from every real take while the spread -- the
-        same call, one line down -- opens to the width of the
-        canvas and paints the whole picture in untrustworthy red.
-        The field saw exactly that and asked what the pink was."""
-        entries = [e for e in self._takes.get(channel, [])
-                   if (exclude_id is None or e[0].id != exclude_id)
-                   and testified(e[0])]
+        Only a take that counts is in this arithmetic (counts()). The
+        others still exist, are still shown and can still be deleted
+        by hand. A capture that heard NOTHING was the first left out:
+        averaging it dragged the mean two hundred decibels away from
+        every real take while the spread -- the same call, one line
+        down -- opened to the width of the canvas and painted the
+        whole picture in untrustworthy red; the field saw exactly
+        that and asked what the pink was."""
+        entries = self._counted(channel, exclude_id)
         if not entries:
             return None, None
         mags = [rec.mag_db for rec, _ in entries]
@@ -1028,8 +1080,8 @@ class MeasureSession:
         return mc.average_takes(mags)
 
     def spread_db(self, channel, exclude_id=None):
-        """Per-frequency std (ddof=1) across the channel's accepted
-        takes, level moves compensated; None until there are two. The
+        """Per-frequency std (ddof=1) across the channel's takes that
+        count, level moves compensated; None until there are two. The
         live fan's width."""
         return self.average_and_spread(channel, exclude_id)[1]
 
@@ -1042,11 +1094,13 @@ class MeasureSession:
         sample. Trust is earned by accumulating agreeing takes --
         x2.42 at two, x1.61 at three, approaching 1 -- or restored by
         deleting the outlier, never by dilution. Shared by the
-        ceiling (the auto EQ handle) and the spread driver."""
+        ceiling (the auto EQ handle) and the spread driver. The bound
+        is paid by the takes the spread is taken over, the ones that
+        count: a silent take counted toward it while the spread left
+        it out, and bought two takes the x1.61 of three."""
         combined = None
-        for c, entries in self._takes.items():
-            if exclude is not None:
-                entries = [e for e in entries if e[0].id != exclude]
+        for c in self._takes:
+            entries = self._counted(c, exclude)
             if len(entries) < 2:
                 continue
             sp = self.spread_db(c, exclude_id=exclude)
@@ -1105,13 +1159,14 @@ class MeasureSession:
         the TRUE acoustic difference, not a trace of different sweep
         levels. 0.0 when both were driven identically; None when a
         difference exists but cannot be known, mirroring the trim's
-        validity gate: every take's gains must be usable, and either
-        the volume was applied in software (softVolumes track
-        channelVolumes) or every take of both channels sat at one
+        validity gate: the gains of every take the two means are made
+        of -- the takes that count -- must be usable, and either the
+        volume was applied in software (softVolumes track
+        channelVolumes) or every such take of both channels sat at one
         identical volume, which cancels an unknown hardware law."""
         pairs = []
         for c in (src, dst):
-            entries = self._takes.get(c, [])
+            entries = self._counted(c)
             if not entries:
                 return None
             for rec, _ in entries:
@@ -1133,20 +1188,21 @@ class MeasureSession:
             return None
         gm = {}
         for c in (src, dst):
-            softs = [rec.soft_vol for rec, _ in self._takes[c]]
+            softs = [rec.soft_vol for rec, _ in self._counted(c)]
             gm[c] = 20.0 * math.log10(min(softs))
         return gm[dst] - gm[src]
 
     def spread_driver(self, thresh=SPREAD_MAX_DB):
-        """The one accepted take whose removal wins back the most
+        """The one take that counts whose removal wins back the most
         trustworthy BANDWIDTH, as (take_id, octaves_regained), or
         None. Judged over the whole band, not the ceiling: a
         seal-leak take poisons the bass while the ceiling stays
         pinned by an HF region red in every take, and a ceiling-only
         verdict stays silent about it (observed in the field within
         a day of shipping it). Leave-one-out over channels with at
-        least three takes (removing one of two leaves no statistics
-        at all), the reduced sample honestly paying the higher
+        least three takes that count (removing one of two leaves no
+        statistics at all; one that does not count is in none of
+        them to remove), the reduced sample honestly paying the higher
         confidence factor. A real improvement is required
         (DRIVER_MIN_OCT): when the scatter is spread evenly over the
         takes, deleting any one of them fixes nothing and nothing is
@@ -1156,7 +1212,8 @@ class MeasureSession:
         if base is None:
             return None
         best = None
-        for c, entries in self._takes.items():
+        for c in self._takes:
+            entries = self._counted(c)
             if len(entries) < 3:
                 continue
             for rec, _ in entries:
@@ -1183,7 +1240,7 @@ class MeasureSession:
     # -- result ---------------------------------------------------------------
 
     def finalize(self, channel, out_path=None, cal=None):
-        """Average the channel's accepted takes into a result dict via
+        """Average the channel's takes that count into a result dict via
         measure_core.process_takes; out_path, when given, also writes
         the dict as JSON (the CLI's result.json -- the wizard keeps it
         in memory and stores the canvas in the profile instead).
@@ -1198,7 +1255,10 @@ class MeasureSession:
         the channel's quietest one before averaging (recordings scaled
         by the recorded gain ratio, downward only); the per-take gains
         and the applied shifts land in `levels` so a stored result can
-        be re-fit later with full knowledge of how it was driven."""
+        be re-fit later with full knowledge of how it was driven.
+
+        Only the takes that count are averaged, as the live fan showed
+        them (average_and_spread); a channel with none refuses."""
         entries = self._takes.get(channel, [])
         if not entries:
             raise MeasureError("no accepted takes on channel %d" % channel)
@@ -1207,6 +1267,10 @@ class MeasureSession:
                 "channel %r holds adopted canvas takes; finalize "
                 "needs raw samples -- re-fit from the canvas "
                 "instead" % channel)
+        entries = self._counted(channel)
+        if not entries:
+            raise MeasureError("no clean take on channel %d: nothing "
+                               "to average" % channel)
         factors = self._comp_factors(entries)
         recordings = [samples for _, samples in entries]
         comp_db = None

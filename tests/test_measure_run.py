@@ -259,20 +259,26 @@ def test_faulty_channel_aborts(tmp_path):
 def test_full_scale_capture_is_flagged_clipped(tmp_path):
     proc, out, state = run_measure(tmp_path,
                                    env_extra={"PDE_SHIM_CLIP": "1.05"})
-    assert proc.returncode == 0, proc.stderr
     assert "clipped" in proc.stderr
     assert "unusable" in proc.stderr
+    # and nothing is made of it: the only take does not count, and a
+    # result averaged from it was written all the same
+    assert proc.returncode == 1
+    assert "no clean take on channel 0" in proc.stderr
+    assert not out.exists()
 
 
-def test_hot_but_unclipped_is_only_advisory(tmp_path):
-    # peak near, but below, full scale: no clipping, just low headroom
+def test_hot_but_unclipped_counts_for_nothing(tmp_path):
+    # peak near, but below, full scale: no clipping, low headroom --
+    # a flagged take, which used to be only advisory and went into
+    # the result; it counts for nothing now, as in the window
     proc, out, state = run_measure(tmp_path,
                                    env_extra={"PDE_SHIM_CLIP": "0.97"})
-    assert proc.returncode == 0, proc.stderr
     assert "headroom" in proc.stderr
     assert "clipped" not in proc.stderr
-    pk = json.loads(out.read_text())["levels"]["capture_peak_dbfs"][0]
-    assert ms.HOT_DBFS <= pk < 0.0
+    assert proc.returncode == 1
+    assert "no clean take on channel 0" in proc.stderr
+    assert not out.exists()
 
 
 # --- capture path: a hijacked source aborts, doesn't record garbage --------

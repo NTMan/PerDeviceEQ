@@ -105,7 +105,7 @@ def test_take_count_sets_the_base():
     assert one["score"] == 45 and two["score"] == 70
     ch = one["channels"]["FL"]
     assert ch["band"] is None
-    assert any("fewer than two takes" in r for r in ch["reasons"])
+    assert any("fewer than two clean takes" in r for r in ch["reasons"])
     assert two["channels"]["FL"]["band"] == (40.0, 18000.0)
 
 
@@ -119,22 +119,33 @@ def test_clipped_take_drops_the_clean_count():
     assert any("clipped" in r for r in ch["reasons"])
 
 
-def test_a_take_in_its_own_noise_flags_and_costs_what_the_noise_costs():
+def test_a_take_in_its_own_noise_is_left_out_and_costs_nothing():
     """A take whose curve sits eight decibels over its own floor is
-    flagged, and the channel pays for it by what that noise does to
-    the reading -- 2.9 dB against the fit's 3 -- not by a warn line
-    on a broadband number that charged his room measurements a fifth
-    of their trust for rumble the fit never uses."""
+    flagged, and a flagged take is left out of the reading: the
+    channel used to pay for its noise -- 2.9 dB against the fit's 3,
+    a 70 cut to 2 -- in an average it should never have been in. A
+    clean take near its floor is in the reading and pays what its
+    noise does to it, not a warn line on a broadband number that
+    charged his room measurements a fifth of their trust for rumble
+    the fit never uses."""
+    assert abs(trust.noise_of(8.0) - 2.91) < 0.01
+    assert abs(trust.noise_of(10.0) - 2.39) < 0.01
     takes = _clean_trio()
-    takes[2]["thd_noise_db"] = [-8.0] * N   # flagged AND the worst margin
+    takes[2]["thd_noise_db"] = [-8.0] * N   # flagged
     rep = trust.assess({"measurement": _meas(takes)}, now=NOW)
     ch = rep["channels"]["FL"]
     assert ch["n_clean"] == 2 and ch["n_flagged"] == 1
-    noise = trust.noise_of(8.0)
-    assert abs(noise - 2.91) < 0.01
-    assert abs(trust.noise_of(10.0) - 2.39) < 0.01
-    assert ch["score"] == int(round(70 * (1.0 - noise / ms.SPREAD_MAX_DB)))
-    assert ch["margin_min_db"] == 8.0
+    assert ch["score"] == 70 and ch["margin_min_db"] == 65.0
+    assert any("1 flagged, left out" in r for r in ch["reasons"])
+    assert not any("over its floor" in r for r in ch["reasons"])
+    # a clean take twelve decibels over its floor is read, and paid for
+    takes = _clean_trio()
+    takes[2]["thd_noise_db"] = [-12.0] * N
+    rep = trust.assess({"measurement": _meas(takes)}, now=NOW)
+    ch = rep["channels"]["FL"]
+    noise = trust.noise_of(12.0)
+    assert ch["n_clean"] == 3 and ch["margin_min_db"] == 12.0
+    assert ch["score"] == int(round(100 * (1.0 - noise / ms.SPREAD_MAX_DB)))
     assert any("over its floor" in r for r in ch["reasons"])
     # a broadband number under the old warn line, with the curve
     # fifty over its floor, costs nothing and flags nothing
@@ -144,6 +155,31 @@ def test_a_take_in_its_own_noise_flags_and_costs_what_the_noise_costs():
     ch = rep["channels"]["FL"]
     assert ch["n_clean"] == 3 and ch["score"] == 100
     assert not any("floor" in r for r in ch["reasons"])
+
+
+def test_two_clipped_takes_certify_nothing():
+    """They earned no base and still paid for a band: two clipped
+    takes made a controlled band at a score of 25. A channel with no
+    clean take is not judged at all -- the canvas cannot be fitted,
+    and that is the reason the score gives."""
+    takes = [_take("FL%d" % i, "FL", np.zeros(N), clipped=3)
+             for i in range(2)]
+    rep = trust.assess({"measurement": _meas(takes)}, now=NOW)
+    assert rep["score"] == 0 and rep["band"] is None
+    assert rep["reasons"] == ["no clean take to fit on FL"]
+
+
+def test_a_silent_take_takes_no_band_away():
+    """A take that heard nothing went into the canvas's average and
+    spread: two clean takes lost their band to it, and the score fell
+    from 70 to 42. Left out, it changes nothing but the reason."""
+    takes = _clean_trio()[:2] + [
+        _take("FL2", "FL", np.full(N, -200.0), snr=float("-inf"))]
+    rep = trust.assess({"measurement": _meas(takes)}, now=NOW)
+    ch = rep["channels"]["FL"]
+    assert ch["band"] == (40.0, 18000.0) and ch["score"] == 70
+    assert ch["n_takes"] == 3 and ch["n_clean"] == 2
+    assert any("1 silent, left out" in r for r in ch["reasons"])
 
 
 def test_age_decays_gently():

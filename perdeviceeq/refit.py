@@ -25,7 +25,7 @@ import numpy as np
 from . import fit_peq
 from . import measure_core as mc
 from .measure_build import FIT_ALGO, fit_fingerprint
-from .measure_session import gain_comp_factors
+from .measure_session import canvas_rec, counts, gain_comp_factors
 from .profiles import playback_sha256
 
 
@@ -55,7 +55,12 @@ def channel_results(measurement, take_ids=None, smoothing=6):
     measured on distinct couplers still refuse to cross-balance.
 
     take_ids, when given, restricts the fit to those takes (unknown
-    ids are an error); default is every take on the canvas."""
+    ids are an error); default is every take on the canvas that
+    counts (measure_session.counts: the clean ones), the takes the
+    live session averages. A channel with none is refused rather
+    than dropped: a fit without it would play the profile with one
+    channel uncorrected, and the trust score would judge what is
+    left as the whole."""
     grid = measurement.get("grid") or {}
     ppo = int(grid.get("ppo", mc.GRID_PPO))
     freqs = mc.log_grid(float(grid.get("f_lo", mc.GRID_F_LO)),
@@ -69,7 +74,12 @@ def channel_results(measurement, take_ids=None, smoothing=6):
             raise RefitError("unknown take id(s): %s"
                              % ", ".join(sorted(missing)))
     else:
-        sel = list(all_takes)
+        sel = [t for t in all_takes if counts(canvas_rec(t))]
+        none = sorted({str(t.get("channel")) for t in all_takes}
+                      - {str(t.get("channel")) for t in sel})
+        if none:
+            raise RefitError("no clean take to fit on %s"
+                             % ", ".join(none))
     if not sel:
         raise RefitError("the canvas has no takes to fit")
 
@@ -230,14 +240,31 @@ def refit_profile(prof, bands=None, f_lo=None, f_hi=None,
     return out
 
 
+def fit_take_ids(measurement):
+    """The ids of the canvas takes a fit is made of when none are
+    named: the ones that count (measure_session.counts). What a fit
+    "does not cover" is judged against these -- a take left out by
+    the rule is not one the fit missed."""
+    return {t.get("id") for t in (measurement or {}).get("takes") or []
+            if counts(canvas_rec(t))}
+
+
 def fit_is_stale(prof):
     """True when the stored fit's fingerprint no longer matches the
     canvas it claims to come from (takes removed or reweighed, cal
-    swapped, parameters edited). A profile missing either block is
-    never 'stale' -- there is nothing to compare."""
+    swapped, parameters edited), or when it consumed a take that does
+    not count (measure_session.counts): a fit made from a clipped or
+    flagged take before they stopped counting, or from one a judge
+    reads differently since, is a fit to redo -- as one made by an
+    older solver is. A profile missing either block is never 'stale'
+    -- there is nothing to compare."""
     m, fit = prof.get("measurement"), prof.get("fit")
     if not m or not fit or not fit.get("inputs_sha256"):
         return False
+    used = set(fit.get("takes") or [])
+    if any(t.get("id") in used and not counts(canvas_rec(t))
+           for t in m.get("takes") or []):
+        return True
     return (fit_fingerprint(m, fit.get("takes") or [],
                             fit.get("params") or {})
             != fit["inputs_sha256"])

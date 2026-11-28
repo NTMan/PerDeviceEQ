@@ -153,6 +153,51 @@ def test_off_grid_take_refused():
         refit.channel_results(m)
 
 
+def test_the_fit_is_made_of_the_takes_that_count():
+    """The canvas averaged every take it held: a clipped one, a hot
+    one, one that heard nothing -- the fit, the export and the trust
+    score were built on all of them, while the live window had left
+    the silent one out at least. The takes that count are the clean
+    ones; a channel with none is refused, not dropped."""
+    clean = [_take("a", "FL", np.zeros(N)), _take("b", "FL", np.zeros(N))]
+    bad = [dict(_take("c", "FL", np.full(N, -12.0)), clipped=3),
+           dict(_take("d", "FL", np.full(N, 6.0)), peak_dbfs=-0.4),
+           dict(_take("e", "FL", np.full(N, -200.0)), snr_db=None)]
+    res, used = refit.channel_results(_meas(clean + bad))
+    ref, _ = refit.channel_results(_meas(clean))
+    assert used == ["a", "b"]
+    for k in ("mag_db_raw", "mag_db_smoothed", "spread_db"):
+        assert np.allclose(res["FL"]["data"][k], ref["FL"]["data"][k])
+    assert refit.fit_take_ids(_meas(clean + bad)) == {"a", "b"}
+    # a channel with nothing clean refuses the canvas
+    fr = [dict(_take("f", "FR", np.zeros(N), col=1), clipped=1)]
+    with pytest.raises(refit.RefitError,
+                       match="no clean take to fit on FR"):
+        refit.channel_results(_meas(clean + fr))
+    # named takes are taken as named: the export rebuilds a fit
+    # from the takes it consumed
+    res, used = refit.channel_results(_meas(clean + bad),
+                                      take_ids=["a", "c"])
+    assert used == ["a", "c"]
+
+
+def test_a_fit_made_of_a_take_that_does_not_count_is_stale():
+    """A fit made from a clipped take -- before such takes stopped
+    counting, or from one the judge reads differently since -- is a
+    fit to redo, as one made by an older solver is."""
+    prof = _prof()
+    m = prof["measurement"]
+    m["takes"].append(dict(_take("c", "FL", np.zeros(N)), clipped=2))
+    params = prof["fit"]["params"]
+    prof["fit"]["takes"] = ["a", "b", "c"]
+    prof["fit"]["inputs_sha256"] = measure_build.fit_fingerprint(
+        m, ["a", "b", "c"], params)
+    assert refit.fit_is_stale(prof)
+    out = refit.refit_profile(prof)
+    assert out["fit"]["takes"] == ["a", "b"]
+    assert not refit.fit_is_stale(out)
+
+
 def _bumpy(f0, gain):
     x = np.log(FREQS / f0)
     return gain * np.exp(-(x * x) / 0.08)

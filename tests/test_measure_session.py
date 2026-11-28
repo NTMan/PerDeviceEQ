@@ -850,6 +850,8 @@ def test_a_deaf_take_widens_nothing(monkeypatch):
             self.snr_db = snr
             self.soft_vol = 1.0
             self.chan_vol = 1.0
+            self.clipped = 0
+            self.peak_dbfs = -10.0
 
     good1 = Rec("a", [0.0, 0.0, 0.0], 60.0)
     good2 = Rec("b", [1.0, 1.0, 1.0], 55.0)
@@ -982,6 +984,87 @@ def test_a_take_in_another_state_of_the_device_is_named():
     silent = _take_rec(4, shape + 30.0, snr=None)
     silent.peak_dbfs = -240.0
     assert ms.odd_takes(takes + [silent]) == odd
+
+
+def test_a_clipped_take_vouches_for_no_one():
+    """The consensus a take is odd against is made of the takes that
+    count. A clipped take that wandered with a clean one -- 4 dB up in
+    the bass, both -- used to stand among the others, and the others
+    disagreed enough there for no one to be named; the clean outlier
+    went into the mean as one of the three."""
+    freqs = np.asarray(mc.log_grid())
+    shape = -12.0 + 3.0 * np.sin(np.log(freqs))
+    up = np.where(freqs < 300.0, 4.0, 0.0)
+    takes = [_take_rec(1, shape), _take_rec(2, shape),
+             _take_rec(3, shape + up), _take_rec(4, shape + up)]
+    takes[3].clipped = 3
+    odd = ms.odd_takes(takes)
+    assert list(odd) == [3] and odd[3][0][0] == 20.0
+
+
+def _bare_session(entries, freqs):
+    ses = ms.MeasureSession.__new__(ms.MeasureSession)
+    ses._takes = entries
+    ses.freqs = freqs
+    return ses
+
+
+def _rec(i, mag, freqs, soft=0.2, **kw):
+    r = ms.TakeRecord(i, 0, freqs, np.asarray(mag, float), 5.0, 50.0,
+                      -6.0, 0, 0, str(i), chan_vol=soft, soft_vol=soft)
+    for k, v in kw.items():
+        setattr(r, k, v)
+    return r
+
+
+def test_only_the_takes_that_count_are_measured_with():
+    """A clipped take and a flagged one stayed out of the three clean
+    takes and went into the mean and the spread all the same; a silent
+    one stayed out of the spread and still paid for its bound -- two
+    takes 2.2 dB apart in the top octave were trusted there as if
+    they were three. The takes that count are the clean ones, for the
+    mean, the spread and the count alike."""
+    freqs = mc.log_grid()
+    f = np.asarray(freqs, float)
+    top = np.where(f >= 15000.0, 2.2, 0.0)
+    a, b = _rec(1, np.zeros(len(f)), freqs), _rec(2, top, freqs)
+    ses = _bare_session({0: [(a, None), (b, None)]}, freqs)
+    alone = ses.average_and_spread(0)
+    assert ses.trusted_ceiling_hz() < 15000.0      # x2.42: not trusted
+    silent = _rec(5, np.full(len(f), -200.0), freqs,
+                  snr_db=float("-inf"))
+    ses._takes[0].append((silent, None))
+    assert ses.trusted_ceiling_hz() < 15000.0      # still two, not three
+    bad = [_rec(3, np.full(len(f), -10.0), freqs, clipped=3),
+           _rec(4, np.full(len(f), 5.0), freqs, peak_dbfs=-0.5)]
+    assert [ms.take_quality(r) for r in bad + [silent]] == [
+        ms.TAKE_CLIPPED, ms.TAKE_FLAGGED, ms.TAKE_SILENT]
+    ses._takes[0].extend((r, None) for r in bad)
+    mean, spread = ses.average_and_spread(0)
+    assert np.allclose(mean, alone[0]) and np.allclose(spread, alone[1])
+    assert ses.spread_driver() is None              # two that count
+
+
+def test_a_quiet_take_that_does_not_count_moves_no_reference():
+    """The mean is aligned onto the quietest take that counts, and the
+    takes are drawn on the same reference. A take played too quietly
+    and flagged -- the level is turned up after it -- used to be the
+    reference of the drawing while the mean's moved on: every take
+    that counts would stand 6 dB under a mean it agrees with, and the
+    pair's ghost 6 dB off its partner."""
+    freqs = mc.log_grid()
+    n = len(freqs)
+    quiet = _rec(1, np.full(n, -6.02), freqs, soft=0.1, snr_db=30.0)
+    a, b = _rec(2, np.zeros(n), freqs), _rec(3, np.zeros(n), freqs)
+    assert ms.take_quality(quiet) == ms.TAKE_FLAGGED
+    fr = _rec(4, np.zeros(n), freqs)
+    ses = _bare_session({0: [(quiet, None), (a, None), (b, None)],
+                         1: [(fr, None)]}, freqs)
+    sh = ses.comp_shift_db(0)
+    assert sh[1:] == [0.0, 0.0] and abs(sh[0] - 6.02) < 0.01
+    mean, _ = ses.average_and_spread(0)
+    assert np.allclose(mean, 0.0)
+    assert ses.drive_shift_db(0, 1) == 0.0
 
 
 def test_low_snr_is_read_per_bin_where_the_take_carries_its_floor():

@@ -1577,3 +1577,49 @@ def test_the_step_subtracted_is_the_step_the_rig_took():
     hot[2]["peak_dbfs"] = rungs[2]["peak_dbfs"] + 0.25
     rows = f._map_steps(hot)
     assert max(abs(v) for row in rows[1:] for v in row if v is not None) < 1e-9
+
+
+def test_the_card_draws_no_mean_of_takes_that_do_not_count():
+    """The card drew a flagged take as the channel's mean while no
+    clean one was there: a mean the fit would never be made of. Only
+    the takes that count make the card's mean, as they make the
+    session's -- with none there is no mean to draw, and a clean take
+    beside a flagged one is the mean alone."""
+    import re
+    import types
+    import numpy as np
+    from perdeviceeq import curve_view as cv
+    from perdeviceeq import measure_build
+    from perdeviceeq import measure_core as mc
+    from perdeviceeq import measure_session as ms
+
+    src = open(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "perdeviceeq",
+        "measure_window.py")).read()
+    body = re.search(r"\n    def _face_curves\(.*?(?=\n    def )", src,
+                     re.S).group(0)
+    ns = {"np": np, "ms": ms, "cv": cv, "measure_build": measure_build}
+    exec("class Face:\n" + body, ns)
+    f = ns["Face"]()
+    f.ch_keys = ["FL"]
+    f._partner_ghost = lambda ch: (None, None)
+    f._conf_curves = lambda *a: []
+    freqs = mc.log_grid()
+    n = len(freqs)
+
+    def rec(i, level, **kw):
+        r = ms.TakeRecord(i, 0, freqs, np.full(n, level), 5.0, 50.0,
+                          -6.0, 0, 0, str(i), chan_vol=0.2,
+                          soft_vol=0.2)
+        for k, v in kw.items():
+            setattr(r, k, v)
+        return r
+
+    hot = rec(1, 6.0, peak_dbfs=-0.5)
+    assert ms.take_quality(hot) == ms.TAKE_FLAGGED
+    f.session = types.SimpleNamespace(comp_shift_db=lambda ch: None,
+                                      spread_db=lambda ch: None)
+    assert f._face_curves(0, [hot]) is None
+    _freqs, curves, _band = f._face_curves(0, [hot, rec(2, 0.0)])
+    assert curves[0].name == "FL mean"
+    assert np.allclose(curves[0].values, 0.0)

@@ -256,12 +256,14 @@ measured on the same bench starts at step 4.
    output and microphone.
 7. **Land about three clean takes per channel.** A green dot marks a
    clean take: the sweep was heard, nothing clipped, and the curve stands
-   at least 10 dB over its own noise in most of the band. With three or
-   more takes, one that differs from the others by more than 3 dB over a
-   third of an octave, where the others agree, turns amber and the takes
-   card says where. Re-seat the device between takes: the take-to-take spread
-   is what tells the fit which frequencies to trust. Every take is saved
-   the moment it completes, and the trash can on a take removes it.
+   at least 10 dB over its own noise in most of the band. A take that is
+   not clean goes into no mean, spread or fit, and stays on the list until
+   you delete it. With three or more takes, one that differs from the
+   others by more than 3 dB over a third of an octave, where the others
+   agree, turns amber and the takes card says where. Re-seat the device
+   between takes: the take-to-take spread is what tells the fit which
+   frequencies to trust. Every take is saved the moment it completes, and
+   the trash can on a take removes it.
 
 The card above the takes shows the channel's mean response with the
 spread band; the **EQ range** handles below it follow the trustworthy

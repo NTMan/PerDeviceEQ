@@ -55,7 +55,11 @@ def _mean_curves(profile):
     if not meas or not meas.get("takes"):
         raise BridgeError("profile %r carries no measurement canvas"
                           % profile.get("name", profile.get("id")))
-    results, _ = refit.channel_results(meas)
+    try:
+        results, _ = refit.channel_results(meas)
+    except refit.RefitError as e:
+        raise BridgeError("profile %r: %s"
+                          % (profile.get("name", profile.get("id")), e))
     out = {}
     for ch, r in results.items():
         d = r["data"]
