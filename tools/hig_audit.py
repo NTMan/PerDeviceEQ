@@ -381,47 +381,65 @@ def _coverage(win, visited):
                "or check what pulls focus past the group"}]
 
 
-def _close_doors(dialogs, then, cap_s=3.0):
+def _walk_when_ready(win, dialogs, then, cap_s=3.0):
     """Close the dialogs opened for the snapshots, and call then()
-    once they have left their window -- or after cap_s, when
-    _unwalkable will name the one that stayed.
+    once the window can be walked -- or after cap_s, when _unwalkable
+    says why it cannot.
 
     THEIR WINDOW MUST BE SHOWN BY NOW. In libadwaita 1.5
-    Adw.Dialog.force_close() on a dialog whose window was never shown
-    leaves it open, and it stays open after the window is shown; a
-    newer libadwaita does not leave it behind. In a shown window it
-    closes on either, and leaves the tree when its closing animation
-    ends -- 217 ms on 1.5 -- and until then its rows and buttons are
-    still shown and focusable."""
-    dialogs = [d for d in dialogs if d is not None]
+    Adw.Dialog.force_close() leaves a dialog open for good if its
+    window has not painted twice since it was shown (about 27 ms
+    here), and this closes them at the first idle after present() --
+    on 1.5 too early in two runs of six, which left the main window's
+    doors in it, and the walk says so. That libadwaita is older than
+    the app needs, and a newer one does not leave a dialog behind. A
+    closed dialog leaves the tree when its closing animation ends --
+    217 ms on 1.5 -- and until then its rows and buttons are still
+    shown and focusable. And the window has to be the active one,
+    which it may not be at once, or again after a hand switched to
+    another."""
     for d in dialogs:
-        d.force_close()
+        if d is not None:
+            d.force_close()
     end = time.monotonic() + cap_s
 
     def poll():
-        if (all(d.get_parent() is None for d in dialogs)
-                or time.monotonic() > end):
+        if _unwalkable(win) is None or time.monotonic() > end:
             then()
             return False
         return True
     GLib.timeout_add(20, poll)
 
 
-def _unwalkable(win):
-    """Why the window cannot be walked right now, or None.
+_FIX_SETUP = "walk the window shown, taking input and with no dialog open"
 
-    Each of these made the walk judge nothing, or the wrong thing,
-    and pass: the main window takes no input while the measurement
-    window lives (it makes its parent insensitive), and a dialog
-    still in the window owns its focus or adds its own stops."""
+
+def _unwalkable(win):
+    """(why, fix) when the window cannot be walked right now, or None.
+
+    Each of these made the walk judge nothing, or the wrong thing: the
+    main window takes no input while the measurement window lives (it
+    makes its parent insensitive), and a dialog still in the window
+    owns its focus or adds its own stops.
+
+    AND A WINDOW THAT IS NOT ACTIVE. GtkListBoxRow takes Tab to mean
+    "focus me" unless it has-focus (gtk_list_box_row_focus, GTK
+    4.14), and a row in a window that is not the active one never has
+    it, so there Tab focuses the first row of a list again and again.
+    His Alt-Tab to the browser during a run reported exactly that: a
+    cycle of one stop on the measurement mic's row."""
     if not win.get_mapped():
-        return "the window is not shown"
+        return "the window is not shown", _FIX_SETUP
+    if not win.is_active():
+        return ("the window is not active -- another one has the "
+                "keyboard",
+                "leave the audit's windows alone until it ends")
     if not win.get_sensitive():
-        return "the window takes no input"
+        return "the window takes no input", _FIX_SETUP
     left = next((w for w in _walk(win)
                  if isinstance(w, Adw.Dialog) and w.get_mapped()), None)
     if left is not None:
-        return "%s is still in it" % left.__class__.__name__
+        return "%s is still in it" % left.__class__.__name__, _FIX_SETUP
     return None
 
 
@@ -443,9 +461,8 @@ def _tab_walk(win, limit=400):
     held = _unwalkable(win)
     if held is not None:
         return [{"rule": "fixture", "path": path,
-                 "msg": "%s, so nothing was walked" % held,
-                 "fix": "walk the window shown, taking input and "
-                        "with no dialog open"}]
+                 "msg": "%s, so nothing was walked" % held[0],
+                 "fix": held[1]}]
     win.set_focus(None)
     seen = []
     index = {}
@@ -576,7 +593,8 @@ def _window_audit():
                 return False
 
             def walk_measure():
-                _close_doors([self._cal_door], walk_measure_now)
+                _walk_when_ready(self.mwin, [self._cal_door],
+                                 walk_measure_now)
                 return False
 
             def walk_measure_now():
@@ -586,7 +604,7 @@ def _window_audit():
                 self.quit()
 
             def walk_main():
-                _close_doors(self._dlgs, walk_main_now)
+                _walk_when_ready(self.win, self._dlgs, walk_main_now)
                 return False
 
             def walk_main_now():
@@ -650,7 +668,7 @@ def _window_audit():
                 # window is SHOWN before its doors close: on
                 # libadwaita 1.5 a dialog closed in a window that was
                 # never shown stays in it, and Tab goes into the
-                # dialog or nowhere (_close_doors).
+                # dialog or nowhere (_walk_when_ready).
                 self.win.present()
                 GLib.idle_add(walk_main)
                 return False

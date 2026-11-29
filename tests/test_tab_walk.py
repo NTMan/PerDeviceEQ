@@ -89,13 +89,51 @@ def test_doors_closed_in_a_shown_window_are_gone_before_the_walk(win):
     win.present()
     _settle()
     done = []
-    ha._close_doors([d], lambda: done.append(d.get_parent() is None))
+    ha._walk_when_ready(win, [d],
+                        lambda: done.append(d.get_parent() is None))
     end = time.monotonic() + 5
     while not done and time.monotonic() < end:
         _settle(0.02)
     assert done == [True]
     assert ha._tab_walk(win) == []
 
+
+
+def test_a_window_that_is_not_active_is_not_walked():
+    """His Alt-Tab to the browser during a run: in a window that is not
+    the active one, Tab focuses the first row of a list again and
+    again, and the walk reported it as a trap -- "Tab traps in a cycle
+    of 1 stops away from the walk's start: ActionRow(Measurement
+    mic)". A bare window with one list of two rows does the same."""
+    Adw.init()
+    w = Adw.Window()
+    group = Adw.PreferencesGroup()
+    for title in ("Measurement mic", "Output"):
+        row = Adw.ActionRow(title=title)
+        row.add_suffix(Gtk.Button(label="Pick", valign=Gtk.Align.CENTER))
+        group.add(row)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.append(Gtk.Button(label="Before"))
+    box.append(group)
+    w.set_content(box)
+    w.present()
+    _settle()
+    other = Gtk.Window(title="the browser")
+    other.present()
+    _settle()
+    try:
+        if w.is_active():
+            pytest.skip("this display left the first window active")
+        got = ha._tab_walk(w)
+    finally:
+        other.destroy()
+        w.destroy()
+        _settle(0.1)
+    assert [g["rule"] for g in got] == ["fixture"], (
+        "the walk judged a window that is not active: %r" % got)
+    assert got[0]["msg"] == ("the window is not active -- another one "
+                             "has the keyboard, so nothing was walked")
+    assert got[0]["fix"] == "leave the audit's windows alone until it ends"
 
 def test_a_walk_that_reaches_no_stop_is_a_finding():
     """can-focus off on a box keeps Tab out of everything in it, while
