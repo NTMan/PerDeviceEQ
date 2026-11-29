@@ -444,7 +444,15 @@ def _window_audit():
             def grab_measure():
                 # the take rows join the judged tree: a
                 # fixture session mounted before the snapshot,
-                # rows born through the real builder
+                # rows born through the real builder -- for a
+                # target, which the rows belong to. The window is
+                # born on the audit's node, which names no side,
+                # and since a profile's targets come from the
+                # profile or the card (b14b773) its page said "No
+                # target", built no row and never asked the
+                # fixture: three months of rows nobody judged
+                self.mwin.ch_keys = ["FL"]
+                self.mwin.n_ch = 1
                 self.mwin.session = _FixtureSession()
                 self.mwin._selected_ch = 0
                 self.mwin._rebuild_page()
@@ -454,6 +462,15 @@ def _window_audit():
                 # empty list, which is a UI state too
                 self._dlgs.append(self.mwin._open_cal_manager())
                 f2, _ = audit_widget(self.mwin)
+                if not self.mwin._page["take_rows"]:
+                    # the page went blank once and nobody noticed:
+                    # an audit that judged no row says so
+                    f2.append({
+                        "rule": "fixture", "path": "MeasureWindow",
+                        "msg": "the take rows were not built, so "
+                               "none was judged",
+                        "fix": "give the measurement window a target "
+                               "before its page is rebuilt"})
                 # and in its wide layout, which only a window wide
                 # enough shows, and this one is not presented
                 f2 += _in_layout(self.mwin, "wide")
