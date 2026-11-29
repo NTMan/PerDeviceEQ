@@ -431,9 +431,9 @@ def _unwalkable(win):
     if not win.get_mapped():
         return "the window is not shown", _FIX_SETUP
     if not win.is_active():
-        return ("the window is not active -- another one has the "
-                "keyboard",
-                "leave the audit's windows alone until it ends")
+        return ("another window has the keyboard",
+                "run it again and do not switch to another window "
+                "until it ends")
     if not win.get_sensitive():
         return "the window takes no input", _FIX_SETUP
     left = next((w for w in _walk(win)
@@ -461,7 +461,7 @@ def _tab_walk(win, limit=400):
     held = _unwalkable(win)
     if held is not None:
         return [{"rule": "fixture", "path": path,
-                 "msg": "%s, so nothing was walked" % held[0],
+                 "msg": "not checked -- %s" % held[0],
                  "fix": held[1]}]
     win.set_focus(None)
     seen = []

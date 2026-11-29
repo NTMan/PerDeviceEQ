@@ -64,8 +64,7 @@ def test_a_window_that_takes_no_input_is_not_walked_clean(win):
     got = ha._tab_walk(win)
     assert [g["rule"] for g in got] == ["fixture"], (
         "the walk passed a window Tab cannot move in: %r" % got)
-    assert got[0]["msg"] == ("the window takes no input, so nothing "
-                             "was walked")
+    assert got[0]["msg"] == "not checked -- the window takes no input"
 
 
 def test_a_dialog_in_the_window_is_named(win):
@@ -81,7 +80,7 @@ def test_a_dialog_in_the_window_is_named(win):
     got = ha._tab_walk(win)
     assert [g["rule"] for g in got] == ["fixture"], (
         "the walk passed a window with a dialog in it: %r" % got)
-    assert got[0]["msg"] == "Dialog is still in it, so nothing was walked"
+    assert got[0]["msg"] == "not checked -- Dialog is still in it"
 
 
 def test_doors_closed_in_a_shown_window_are_gone_before_the_walk(win):
@@ -131,9 +130,10 @@ def test_a_window_that_is_not_active_is_not_walked():
         _settle(0.1)
     assert [g["rule"] for g in got] == ["fixture"], (
         "the walk judged a window that is not active: %r" % got)
-    assert got[0]["msg"] == ("the window is not active -- another one "
-                             "has the keyboard, so nothing was walked")
-    assert got[0]["fix"] == "leave the audit's windows alone until it ends"
+    assert got[0]["msg"] == "not checked -- another window has the keyboard"
+    assert got[0]["fix"] == ("run it again and do not switch to another "
+                             "window until it ends")
+
 
 def test_a_walk_that_reaches_no_stop_is_a_finding():
     """can-focus off on a box keeps Tab out of everything in it, while
