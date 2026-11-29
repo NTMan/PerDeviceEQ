@@ -4577,7 +4577,14 @@ class MeasureWindow(Adw.Window):
                                                  src.get("gain"))
         self._gain_kind = kind
         self._gain_ok = self._fader_kind == "analog"
-        row.set_sensitive(self._gain_ok)
+        # IT RESTS WHILE A RUN IS ON -- a take, a level walk, a ladder.
+        # A take and a walk are measured at what the pre-flight put on
+        # the card, and their records carry that value (_run_gain); a
+        # ladder writes the gain itself. The fader writes the card at
+        # once, so a hand on it mid-run moved the gain under a record
+        # that kept the old one. Between runs it is free again: record,
+        # see the clip, lower the gain, record again.
+        row.set_sensitive(self._gain_ok and not self._busy)
         if not self._gain_ok:
             # shown, not hidden: an absent control cannot be told from
             # a broken app, while a dead one at full says something
