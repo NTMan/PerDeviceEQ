@@ -4724,7 +4724,8 @@ class MeasureWindow(Adw.Window):
         col = self.mic_col
         if col is None:
             return
-        out = {"error": None, "verdict": None, "walk": None, "src": src}
+        out = {"error": None, "verdict": None, "walk": None, "src": src,
+               "col": col}
         try:
             def said(rung, done, total):
                 self._post_status(
@@ -4746,24 +4747,55 @@ class MeasureWindow(Adw.Window):
         GLib.idle_add(self._knee_done, out)
 
     def _knee_done(self, out):
+        """A walk does not put anything back (knee_run.Walk.close): it
+        leaves the column on the last rung it visited, the top of the
+        walk -- full gain -- once it has run to the end. Only a found
+        point the window takes moves the fader there.
+
+        EVERY OTHER ENDING PUTS THE CARD BACK UNDER THE FADER: a fader
+        already in the band, a Stop, a failure, no usable answer. They
+        used to leave the card where the walk stopped and the fader
+        where it was, and the fader IS the card's gain while this
+        window is open (_assert_capture_gain). His field case: the
+        M62's IN 1 at full gain in GNOME Settings and in the meter,
+        under a fader showing 10, after "Gain left where it was"."""
         self._busy = False
         self._set_row_sensitive(True)
         self._update_pult()
+        v = out["verdict"]
         if out["error"] is not None:
             self._say("Could not walk the gain: %s" % out["error"])
-            return
-        if self._stop_asked:
-            # a walk does not put anything back, so a stopped one has
-            # left the fader on the rung it halted on. Said plainly
-            # rather than left for the eye to notice
-            self._say("Stopped. The gain is on the last step walked.")
-            return
-        v = out["verdict"]
-        if v is None or not v.usable:
+        elif self._stop_asked:
+            self._say("Stopped. The gain is back where it was.")
+        elif v is None or not v.usable:
             self._say("No working gain found: %s"
                       % (v.note if v is not None else "nothing measured"))
+        elif self._apply_knee(out["src"], v):
             return
-        self._apply_knee(out["src"], v)
+        self._gain_back(out["src"], out.get("col"))
+
+    def _gain_back(self, src, col):
+        """Put capture column `col` back where this window holds it:
+        the fader when the column is in view, otherwise what the window
+        put on it or found there (_column_cubics)."""
+        if not src or col is None:
+            return
+        row = getattr(self, "gain_spin", None)
+        if col == self.mic_col and row is not None:
+            cubic = row.get_value() / 100.0
+        else:
+            held = self._column_cubics(src)
+            if not 0 <= col < len(held):
+                return
+            cubic = held[col]
+
+        def work():
+            try:
+                self._write_gain(src, col, cubic)
+            except Exception as e:                      # noqa: BLE001
+                debug.log("capture gain: %s" % e)
+
+        pw_backend.in_thread(work)
 
     def _knees_for_store(self, src, existing):
         """Verdicts to write: what this session measured on this
@@ -4904,7 +4936,8 @@ class MeasureWindow(Adw.Window):
 
     def _apply_knee(self, src, v):
         """Remember what the ladder found, and move the fader only if
-        it is not already standing somewhere equivalent.
+        it is not already standing somewhere equivalent. True when it
+        moved the fader and put the found point on the card.
 
         Above the knee every position has the same SNR, so a fader
         already inside the margin band is already right, and moving it
@@ -4933,6 +4966,7 @@ class MeasureWindow(Adw.Window):
         row = getattr(self, "gain_spin", None)
         cur_db = (knee_run.cubic_to_db(row.get_value() / 100.0)
                   if row is not None else None)
+        moved = False
         if knee.already_good(cur_db, v.work_db):
             self._say("Gain left where it was -- already in the band the "
                       "ladder would have chosen.")
@@ -4948,7 +4982,7 @@ class MeasureWindow(Adw.Window):
                 self._gain_set[key] = round(cubic * 100.0)
             col = self.mic_col
             if col is None:
-                return
+                return False
 
             def work():
                 try:
@@ -4957,8 +4991,10 @@ class MeasureWindow(Adw.Window):
                     debug.log("capture gain: %s" % e)
 
             pw_backend.in_thread(work)
+            moved = True
             self._say("Gain set to %d%%." % round(cubic * 100.0))
         self._refresh_knee_caption()
+        return moved
 
     def _refresh_knee_caption(self):
         """Where the gain stands relative to the knee measured on the

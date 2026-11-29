@@ -426,9 +426,10 @@ def test_a_walk_can_leave_its_answer_on_the_card(monkeypatch):
 def test_a_walk_puts_nothing_back(card):
     """It exists to find a working point that something afterwards will
     use, so restoring the old gain would erase the only thing the run
-    produced. Both callers set the point themselves. A run stopped
-    halfway leaves the column on the rung it halted on, which is the
-    price of not having a hidden second policy."""
+    produced. Both callers set the gain themselves: the tool leaves the
+    point it found, the window puts the column where its fader stands.
+    A walk stopped halfway leaves the column on the rung it halted
+    on."""
     with knee_run.Walk(card.src, 0, dwell=0.05) as w:
         w.visit(-30.0)
     assert card.cubic == pytest.approx(knee_run.db_to_cubic(-30.0), abs=1e-3)

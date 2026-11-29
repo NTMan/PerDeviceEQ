@@ -104,9 +104,9 @@ def read_back(node_name):
 class Walk:
     """One ladder on one input, as a context manager.
 
-    Opening starts the capture and remembers the gain; leaving stops
-    the capture and puts the gain back, whether the walk finished, was
-    stopped, or raised.
+    Opening starts the capture; leaving stops it and gives back the
+    claim on the hardware, whether the walk finished, was stopped, or
+    raised. The gain stays where the walk left it (close).
     """
 
     def __init__(self, source, column=0, dwell=DWELL_S, settle=SETTLE_S,
@@ -235,10 +235,11 @@ class Walk:
 
         It exists to find a working point that something afterwards
         will use, so restoring the old gain would erase the only thing
-        the run produced. Both callers set the point themselves: the
-        window applies it, the tool leaves it. A run that is stopped
-        halfway leaves the column on the rung it halted on, which is
-        the price of not having a hidden second policy.
+        the run produced. Both callers set the gain themselves: the
+        tool leaves the point it found, and the window puts the column
+        where its fader stands -- on the found point when it takes it,
+        back where it was otherwise. A tool run that is stopped halfway
+        leaves the column on the rung it halted on.
 
         The claim on the hardware IS given back, because that is not a
         finding -- it is a lock.
@@ -395,7 +396,7 @@ def ladder(source, column=0, lo_db=-60.0, hi_db=0.0, steps=10,
 
     `on_rung(rung, done, total)` is called after every step, and
     `should_stop()` is asked before each; a walk that stops early
-    still puts the gain back and still returns what it has.
+    still returns what it has, and leaves the gain where it stopped.
     """
     with Walk(source, column, dwell=dwell,
               quiet_sink=quiet_sink) as w:
