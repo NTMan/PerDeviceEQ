@@ -5474,6 +5474,19 @@ class MeasureWindow(Adw.Window):
                               "ppo": mc.GRID_PPO})
         book = dict(prof.get(level_run.PASSPORT) or {})
         src = self.session.source_ident or {}
+        # THE JACK THE WALK WAS ON, as the window's source list shows it
+        # once the walk is over. The session read the jack when it was
+        # built, and a jack chosen in the open window is switched on a
+        # thread after that, so the session went on naming the jack
+        # before. A node the list no longer shows keeps the session's.
+        jack = src.get("route")
+        seen = next((s for s in self.sources
+                     if (s.get("node") or s["name"]) == src.get("name")),
+                    None)
+        if seen is not None:
+            jack = next((r.get("description")
+                         for r in seen.get("routes") or []
+                         if r.get("active")), None)
         book[str(ch_key)] = {
             "rungs": list(rungs),
             # a rebuild never searches, so it keeps the search it had
@@ -5508,7 +5521,7 @@ class MeasureWindow(Adw.Window):
             "conditions": {
                 "sink": self.session.sink_ident.get("name"),
                 "source": src.get("name"),
-                "route": src.get("route"),
+                "route": jack,
                 "capture_gain": getattr(self.session, "_gain_now", None),
                 # THE COLUMN THAT HEARD THE WALK, as a take records the
                 # one that heard it. It was the column in view, the
