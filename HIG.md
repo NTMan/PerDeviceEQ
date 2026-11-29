@@ -268,7 +268,11 @@ must round the room -- the audit
 presses Tab itself, and a walk that repeats a stop without
 returning to its first is a trapped subset (born from the
 field's play -> auto-level loop; a custom jump without a
-forward neighbor is the classic cause). H1-H3 are the .pdeq sprint's earned rules; H4-H6 are the
+forward neighbor is the classic cause); a walk that reaches
+none of the window's stops is a finding, and a window that
+cannot be walked -- not shown, taking no input, a dialog still
+in it -- is the audit's own failure and says so (both windows
+had been walked where Tab goes nowhere, and passed). H1-H3 are the .pdeq sprint's earned rules; H4-H6 are the
 HIG's own letter. Run: `xvfb-run -a python3 tools/hig_audit.py
 --peq-view` for the band card alone, `--window` for the whole
 house: the main window in both channel costumes, the measurement

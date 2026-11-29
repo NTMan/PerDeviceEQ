@@ -4,10 +4,10 @@
 The rules live in perdeviceeq.hig and run on plain dicts; this
 tool is the thin GTK side: describe() maps a realized widget
 tree into that shape, main() builds what it can of the app and
-lints it. The snapshots present nothing; the H9 walk phase at
-the end DOES present both windows for live focus, so a local
-run flashes them briefly -- the price of a keyboard the tool
-can press. It still runs on your session display as-is:
+lints it. The snapshots present nothing; each window IS
+presented for its H9 walk, after its snapshots, so a local run
+flashes them briefly -- the price of a keyboard the tool can
+press. It still runs on your session display as-is:
 
     python3 tools/hig_audit.py --peq-view
 
@@ -28,9 +28,9 @@ shims:
     PATH="$PWD/tests/shims:$PATH" \
         xvfb-run -a python3 tools/hig_audit.py --window
 
-Nothing is asked and nothing is shown: the audit application
-overrides activation, skips the first-run dialog and the
-present, walks the tree and quits.
+Nothing is asked: the audit application overrides activation,
+skips the first-run dialog, shows a window only for its keyboard
+walk and quits.
 
 Exit code 1 on any finding; the findings name rule, path, and a
 suggested replacement, because an audit that cannot propose a
@@ -39,6 +39,7 @@ fix is a complaint.
 
 import os
 import sys
+import time
 import warnings
 
 import numpy as np
@@ -301,10 +302,17 @@ class _FixtureSession:
 
 
 def _stop_name(w):
-    """A short human handle for a focus stop."""
+    """A short human handle for a focus stop: a row by its title,
+    anything else by its tooltip or label.
+
+    A row has neither of the other two, so every row of a window was
+    "ActionRow()" -- and one field finding named a trap in the
+    measurement window by exactly that, which is any row of it."""
     name = w.__class__.__name__
     tip = None
-    if hasattr(w, "get_tooltip_text"):
+    if isinstance(w, Adw.PreferencesRow):
+        tip = w.get_title()
+    if not tip and hasattr(w, "get_tooltip_text"):
         tip = w.get_tooltip_text()
     if not tip and hasattr(w, "get_label"):
         try:
@@ -325,34 +333,43 @@ def _lineage(w, depth=3):
     return "/".join(reversed(parts))
 
 
-def _coverage(win, visited):
-    """Reachable focus stops the walk never met. A candidate is
-    an outermost focusable (no focusable ancestor); it counts as
-    visited when focus landed on it or anywhere inside it. The
-    descent honors the same ownership seals as the snapshot --
-    the first live run flagged a toolkit-internal button the
-    static walk would never have judged."""
-    missing = []
+def _stops(win):
+    """The window's reachable focus stops. A candidate is an
+    outermost focusable (no focusable ancestor), shown and taking
+    input. The descent honors the same ownership seals as the
+    snapshot -- the first live run flagged a toolkit-internal
+    button the static walk would never have judged."""
+    out = []
 
     def rec(w, under):
         t = w.__gtype__.name
         mine = (w is not win and w.get_focusable()
                 and w.get_mapped() and w.get_sensitive())
         if mine and not under:
-            hit = any(v is w or v.is_ancestor(w)
-                      for v in visited)
-            if not hit:
-                missing.append(w)
+            out.append(w)
         for c in _own_children(w, t):
             rec(c, under or mine)
 
     rec(win, False)
+    return out
+
+
+def _stop_names(stops):
+    names = ", ".join("%s [%s]" % (_stop_name(w), _lineage(w))
+                      for w in stops[:6])
+    if len(stops) > 6:
+        names += ", ..."
+    return names
+
+
+def _coverage(win, visited):
+    """Reachable focus stops the walk never met; a stop counts as
+    visited when focus landed on it or anywhere inside it."""
+    missing = [w for w in _stops(win)
+               if not any(v is w or v.is_ancestor(w) for v in visited)]
     if not missing:
         return []
-    names = ", ".join("%s [%s]" % (_stop_name(w), _lineage(w))
-                      for w in missing[:6])
-    if len(missing) > 6:
-        names += ", ..."
+    names = _stop_names(missing)
     return [{
         "rule": "H9",
         "path": "%s (keyboard walk)" % win.__class__.__name__,
@@ -364,6 +381,50 @@ def _coverage(win, visited):
                "or check what pulls focus past the group"}]
 
 
+def _close_doors(dialogs, then, cap_s=3.0):
+    """Close the dialogs opened for the snapshots, and call then()
+    once they have left their window -- or after cap_s, when
+    _unwalkable will name the one that stayed.
+
+    THEIR WINDOW MUST BE SHOWN BY NOW. In libadwaita 1.5
+    Adw.Dialog.force_close() on a dialog whose window was never shown
+    leaves it open, and it stays open after the window is shown; a
+    newer libadwaita does not leave it behind. In a shown window it
+    closes on either, and leaves the tree when its closing animation
+    ends -- 217 ms on 1.5 -- and until then its rows and buttons are
+    still shown and focusable."""
+    dialogs = [d for d in dialogs if d is not None]
+    for d in dialogs:
+        d.force_close()
+    end = time.monotonic() + cap_s
+
+    def poll():
+        if (all(d.get_parent() is None for d in dialogs)
+                or time.monotonic() > end):
+            then()
+            return False
+        return True
+    GLib.timeout_add(20, poll)
+
+
+def _unwalkable(win):
+    """Why the window cannot be walked right now, or None.
+
+    Each of these made the walk judge nothing, or the wrong thing,
+    and pass: the main window takes no input while the measurement
+    window lives (it makes its parent insensitive), and a dialog
+    still in the window owns its focus or adds its own stops."""
+    if not win.get_mapped():
+        return "the window is not shown"
+    if not win.get_sensitive():
+        return "the window takes no input"
+    left = next((w for w in _walk(win)
+                 if isinstance(w, Adw.Dialog) and w.get_mapped()), None)
+    if left is not None:
+        return "%s is still in it" % left.__class__.__name__
+    return None
+
+
 def _tab_walk(win, limit=400):
     """H9, the dynamic half of the floor: the Tab walk must
     round the room. The audit presses Tab itself, records the
@@ -371,7 +432,20 @@ def _tab_walk(win, limit=400):
     ever returning to the first -- a trapped subset, the loop
     class the field caught (play -> auto-level). A full wrap
     (back to stop one) is the healthy shape; a walk that never
-    repeats within the limit is a finding too."""
+    repeats within the limit is a finding too.
+
+    A WALK THAT NEVER TOOK A STEP IS NOT A CLEAN ONE. It was
+    counted as one, and both windows were walked in a state where
+    Tab moves nowhere, so H9 judged nothing in either of them --
+    and passed. A window that cannot be walked says why; a window
+    whose stops Tab does not reach is a finding."""
+    path = "%s (keyboard walk)" % win.__class__.__name__
+    held = _unwalkable(win)
+    if held is not None:
+        return [{"rule": "fixture", "path": path,
+                 "msg": "%s, so nothing was walked" % held,
+                 "fix": "walk the window shown, taking input and "
+                        "with no dialog open"}]
     win.set_focus(None)
     seen = []
     index = {}
@@ -379,7 +453,17 @@ def _tab_walk(win, limit=400):
         moved = win.child_focus(Gtk.DirectionType.TAB_FORWARD)
         f = win.get_focus()
         if not moved or f is None:
-            return []          # walked out cleanly
+            stops = [] if seen else _stops(win)
+            if not stops:
+                return []      # walked out cleanly, or nothing to walk
+            return [{"rule": "H9", "path": path,
+                     "msg": "Tab reaches none of the %d reachable "
+                            "stop%s: %s"
+                            % (len(stops),
+                               "" if len(stops) == 1 else "s",
+                               _stop_names(stops)),
+                     "fix": "check what keeps focus out of the "
+                            "window"}]
         key = id(f)
         if key in index:
             if index[key] == 0:
@@ -460,7 +544,7 @@ def _window_audit():
                 # mounted into THIS window's host; on the
                 # audit's empty canvas it shows its honest
                 # empty list, which is a UI state too
-                self._dlgs.append(self.mwin._open_cal_manager())
+                self._cal_door = self.mwin._open_cal_manager()
                 f2, _ = audit_widget(self.mwin)
                 if not self.mwin._page["take_rows"]:
                     # the page went blank once and nobody noticed:
@@ -485,26 +569,38 @@ def _window_audit():
                     seen.add(key)
                     fs.append(f)
                 out["result"] = (fs, None)
-                # the walk phase: H9 needs LIVE focus, so the
-                # door dialogs close (a modal dialog owns the
-                # window's focus and would be all the walk
-                # sees) and the windows present
-                for d in self._dlgs:
-                    if d is not None:
-                        d.force_close()
-                self.win.present()
+                # its walk, the same way round as the main window's:
+                # shown first, its door closed after
                 self.mwin.present()
-                GLib.idle_add(walk_all)
+                GLib.idle_add(walk_measure)
                 return False
 
-            def walk_all():
+            def walk_measure():
+                _close_doors([self._cal_door], walk_measure_now)
+                return False
+
+            def walk_measure_now():
                 fs, _ = out["result"]
-                fs = list(fs)
-                fs += _tab_walk(self.win)
-                fs += _tab_walk(self.mwin)
+                fs = list(fs) + _tab_walk(self.mwin)
                 out["result"] = (fs, hig.report(fs))
                 self.quit()
+
+            def walk_main():
+                _close_doors(self._dlgs, walk_main_now)
                 return False
+
+            def walk_main_now():
+                fs, ls = out["result"]
+                out["result"] = (fs + _tab_walk(self.win), ls)
+                # the second door: the Measure window births on
+                # any node (born-gone), unpresented, unresolved
+                node = getattr(self.win, "node", "") or "audit"
+                # Edit mode: the cal-manager door guards on an
+                # edited profile, and Edit builds strictly more
+                pid = getattr(self.win, "current_pid", None)
+                self.mwin = MeasureWindow(self.win, node, node,
+                                          edit_pid=pid)
+                GLib.idle_add(grab_measure)
 
             def grab():
                 # the third door first: the command dialog (the
@@ -546,15 +642,17 @@ def _window_audit():
                     pass
                 f2, l2 = audit_widget(self.win)
                 out["result"] = (f1 + f2, l1 + l2)
-                # the second door: the Measure window births on
-                # any node (born-gone), unpresented, unresolved
-                node = getattr(self.win, "node", "") or "audit"
-                # Edit mode: the cal-manager door guards on an
-                # edited profile, and Edit builds strictly more
-                pid = getattr(self.win, "current_pid", None)
-                self.mwin = MeasureWindow(self.win, node, node,
-                                          edit_pid=pid)
-                GLib.idle_add(grab_measure)
+                # THE WALK OF THIS WINDOW COMES NOW, before the
+                # measurement window is born: that window takes its
+                # parent's input for as long as it lives, and Tab in
+                # a window that takes no input goes nowhere -- which
+                # is how this walk always went until now. And the
+                # window is SHOWN before its doors close: on
+                # libadwaita 1.5 a dialog closed in a window that was
+                # never shown stays in it, and Tab goes into the
+                # dialog or nowhere (_close_doors).
+                self.win.present()
+                GLib.idle_add(walk_main)
                 return False
             GLib.idle_add(grab)
 
