@@ -734,6 +734,9 @@ class MeasureWindow(Adw.Window):
         # and a beat is exactly the gap a tab switch falls into.
         self._gain_set = {}
         self._take_gain = None
+        # what the pre-flight put on each capture column for the run
+        # under way, or None (_assert_capture_gain)
+        self._run_gains = None
         self.relevel_btn = self._pult_btn(
             "pde-level-symbolic", RELEVEL_TIP, self._on_relevel)
         self.relevel_btn.set_halign(Gtk.Align.CENTER)
@@ -4626,7 +4629,14 @@ class MeasureWindow(Adw.Window):
         slider in sync with the graph on every heartbeat let a lagging
         dump do the same; and locking it after the first sweep made
         the one thing the operator actually wanted impossible --
-        record, see the clip, lower the gain, record again."""
+        record, see the clip, lower the gain, record again.
+
+        WHAT IT PUT ON IS KEPT for the run (_run_gains): it is the gain
+        the run is measured at, and the one its records carry. Nothing
+        is kept when nothing was written or the write failed: then
+        nobody knows where the card stands, and a record says so by
+        saying nothing."""
+        self._run_gains = None
         if self._take_gain is None:
             return
         src = self._selected_source() or {}
@@ -4636,9 +4646,32 @@ class MeasureWindow(Adw.Window):
         if self.mic_col is None:
             return
         try:
-            self._write_gain(src, self.mic_col, self._take_gain)
+            self._run_gains = self._write_gain(src, self.mic_col,
+                                               self._take_gain)
         except Exception as e:
             debug.log("capture gain: %s" % e)
+
+    def _run_gain(self, col):
+        """The gain the pre-flight put capture column `col` at for the
+        run under way, spelled as a take spells its own: [cubic, kind],
+        or None where it put nothing on that column.
+
+        THE VALUE WRITTEN, NOT ONE READ BACK. The window set it, at a
+        known moment, and nothing else is expected to move it while
+        the run lasts. Anything read later says less: the heartbeat is
+        up to a beat behind, and a node has been seen still showing
+        the old number after its Route was written.
+
+        The COLUMN's number, not the node's average a take used to
+        record, which is true of neither column once two differ. The
+        kind is the one the window shows for this input -- the node's,
+        read as a take reads it.
+        """
+        gains = self._run_gains or []
+        if not 0 <= col < len(gains):
+            return None
+        return [round(float(gains[col]), 4),
+                getattr(self, "_gain_kind", None)]
 
     # ---- the working gain, found rather than guessed -----------------
     #
@@ -4830,6 +4863,10 @@ class MeasureWindow(Adw.Window):
         search kept the whole-node call and quietly moved both
         columns. A rule kept in three places is one that will be
         missed in one of them.
+
+        Returns what it put on each column, or None when it put
+        nothing. A Route takes every column at once; a node's volume
+        is one number, and every column gets it.
         """
         route = next((r for r in (src.get("routes") or [])
                       if r.get("active")), None)
@@ -4838,8 +4875,11 @@ class MeasureWindow(Adw.Window):
         if (route or {}).get("channel_volumes") and 0 <= col < len(want):
             want[col] = cubic
             pw_backend.set_route_volumes(route, want)
-        elif nid is not None:
+            return want
+        if nid is not None:
             pw_backend.set_gain(nid, cubic)
+            return [cubic] * max(1, len(want))
+        return None
 
     def _knee_key(self):
         """Which input a ladder's answer belongs to.
@@ -5370,18 +5410,20 @@ class MeasureWindow(Adw.Window):
         replay = list(getattr(self, "_walk_replay", None) or [])
         self._walk_probes = list(replay)
         self._walk_phase = "search"
+        col = self.mic_of[ch]
         vol, probes = level_run.hunt(
             self.session.sink, self.session.source,
             self.session.cfg.channels,
             sink_name=self.session.sink_ident["name"],
-            analyze=self.mic_of[ch],
+            analyze=col,
             sweep=self.session.sweep, freqs=self.session.freqs,
             pre_silence=self.session.cfg.pre_silence,
             post_silence=self.session.cfg.post_silence,
             play_map=self.session._channel_map(ch),
             on_probe=said, on_level=about_to,
             should_stop=lambda: self._stop_asked,
-            replay=replay)
+            replay=replay,
+            gain_of=lambda: self._run_gain(col))
 
         # REMEMBERED WITH THE MAP. The probes ride to the passport on
         # the same write as the rungs, so a walk with no map still
@@ -5432,7 +5474,8 @@ class MeasureWindow(Adw.Window):
                 on_level=lambda v, i: about_to(v, i),
                 on_step=self._map_live,
                 have=have,
-                should_stop=lambda: self._stop_asked)
+                should_stop=lambda: self._stop_asked,
+                gain_of=lambda: self._run_gain(col))
         except level_run.SeatingChanged as e:
             # NOT a failure and not a map: the rig moved between
             # the kept rungs and now, so old and new would be
@@ -5577,7 +5620,6 @@ class MeasureWindow(Adw.Window):
                 "sink": self.session.sink_ident.get("name"),
                 "source": src.get("name"),
                 "route": jack,
-                "capture_gain": getattr(self.session, "_gain_now", None),
                 # THE COLUMN THAT HEARD THE WALK, as a take records the
                 # one that heard it. It was the column in view, the
                 # microphone card's tab, which is the same wire only
@@ -5585,6 +5627,12 @@ class MeasureWindow(Adw.Window):
                 # walking FR with the other capsule's tab open wrote
                 # the other capsule's column.
                 "capture_channel": col,
+                # AND NO CAPTURE GAIN. It is no condition of the walk
+                # but of each sweep, and every probe and rung carries
+                # its own (_run_gain). What stood here was the
+                # session's last TAKE's: None for a walk no take came
+                # before, and for one that did, the node's average at
+                # that take, whichever column the walk listened on.
             },
         }
         prof[level_run.PASSPORT] = book
@@ -5629,8 +5677,9 @@ class MeasureWindow(Adw.Window):
                                   else "%s  (%s)" % (said, self._walk_why))
             else:
                 self.session.set_level(self._take_level)
+                col = self.mic_of[ch]
                 result["outcome"] = self.session.take(
-                    ch, analyze=self.mic_of[ch])
+                    ch, analyze=col, capture_gain=self._run_gain(col))
         except sweep_io.MeasureCancelled as e:
             # A STOP IS NOT A FAILURE. The Stop button, the close and a
             # signal all cancel a take; _measure_done keeps quiet about

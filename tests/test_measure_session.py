@@ -282,6 +282,19 @@ def test_take_analyze_column_decoupled(shim_state, tmp_path):
         assert ses.takes_of(1) == []
 
 
+def test_a_take_records_the_gain_its_caller_put_on(shim_state, tmp_path):
+    """The window puts the gain on the card right before a take and
+    says what it put; the take records that, not what the graph shows
+    a moment later. A caller that set nothing -- the command line --
+    still gets the graph's reading (the shim's source stands at 100%)."""
+    ses = ms.MeasureSession(make_cfg(tmp_path))
+    with ses:
+        told = ses.take(0, capture_gain=[0.42, "hardware"])
+        read = ses.take(0)
+    assert told.take.capture_gain == [0.42, "hardware"]
+    assert tuple(read.take.capture_gain) == (1.0, None)
+
+
 # --- Stop: the sweep is interruptible ------------------------------------
 
 def test_run_take_cancelled_raises_and_stores_nothing(shim_state, tmp_path):

@@ -1910,7 +1910,84 @@ def test_a_probe_and_a_rung_are_one_record():
     assert rec == {"level": 0.1235, "peak_dbfs": -12.35,
                    "heard_offset_db": -49.5,
                    "floor_db": [-70.0, -71.0, None],
-                   "mag_db": [1.23, None, -2.0]}
+                   "mag_db": [1.23, None, -2.0],
+                   "capture_gain": None}
+    rec = level_run.sweep_record(0.123456, -12.345, got,
+                                 (0.1, "hardware"))
+    assert rec["capture_gain"] == [0.1, "hardware"]
+
+
+def test_every_sweep_of_a_walk_records_the_gain_it_was_heard_at():
+    """His question: what happens when the rungs of one map were taken
+    at different sensitivities -- kept by a rebuild from an earlier
+    run, or changed by a walker once the microphone runs out. The gain
+    is asked for once each sweep is over and rides on that sweep's
+    record, the search's and the map's alike, so a gain changed in the
+    middle of a walk is on the record from the sweep it changed in."""
+    freqs = np.asarray(mc.log_grid())
+    card = {"gain": [0.1, "hardware"], "played": 0, "at": None}
+
+    class Got:
+        def __init__(self, db):
+            self.mag_db = np.full(len(freqs), db)
+            self.noise_dbfs = -80.0
+            self.signal_dbfs = -40.0
+            self.snr_db = 45.0
+            self.thd_db = np.full(len(freqs), -70.0)
+            self.thd_noise_db = np.full(len(freqs), -90.0)
+
+    def play(back, name, sink, source, wav, duration, channels,
+             sweep, fr, analyze, v, play_map):
+        card["played"] += 1
+        if card["played"] == card["at"]:          # the walker moves it
+            card["gain"] = [0.2, "hardware"]
+        db = 60.0 * math.log10(v / 0.3)
+        return None, -30.0 + db, False, Got(db)
+
+    class Back:
+        def moratorium_begin(self, *a, **k):
+            pass
+
+        def moratorium_end(self, *a, **k):
+            pass
+
+    def gain_of():
+        return list(card["gain"])
+
+    real_backend = level_run.pw_backend.backend
+    real_rung = level_run._play_rung
+    level_run.pw_backend.backend = lambda: Back()
+    level_run._play_rung = play
+    try:
+        card["at"] = 2
+        _vol, probes = level_run.hunt({"name": "x"}, {"name": "y"}, 2,
+                                      sink_name="x", freqs=freqs,
+                                      gain_of=gain_of)
+        assert len(probes) >= 2
+        assert [p.capture_gain for p in probes] == (
+            [[0.1, "hardware"]] + [[0.2, "hardware"]] * (len(probes) - 1))
+        assert [r["capture_gain"] for r in
+                level_run.probe_records(probes)] == \
+            [p.capture_gain for p in probes]
+
+        # the map: the base is played twice and is one rung, so the
+        # fourth sweep is the third rung
+        card.update(gain=[0.1, "hardware"], played=0, at=4)
+        rungs = level_run.headroom_map({"name": "x"}, {"name": "y"}, 2,
+                                       0.1, sink_name="x", freqs=freqs,
+                                       gain_of=gain_of)
+        assert len(rungs) >= 3
+        assert [r["capture_gain"] for r in rungs] == (
+            [[0.1, "hardware"]] * 2
+            + [[0.2, "hardware"]] * (len(rungs) - 2))
+
+        # nobody asked, nothing claimed
+        rungs = level_run.headroom_map({"name": "x"}, {"name": "y"}, 2,
+                                       0.1, sink_name="x", freqs=freqs)
+        assert {repr(r["capture_gain"]) for r in rungs} == {"None"}
+    finally:
+        level_run._play_rung = real_rung
+        level_run.pw_backend.backend = real_backend
 
 
 # ---- where two sweeps that should be the same are not ----------------

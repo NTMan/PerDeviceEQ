@@ -210,10 +210,13 @@ class TakeRecord:
     noise_dbfs: object = None  # core pre-sweep noise-floor estimate
     capture_channel: object = None  # analyze column (which mic saw it)
     capture_gain: object = None  # (cubic, "hardware"/"software"/None)
-                                 # on the source at sweep time: two
-                                 # takes measured at different input
-                                 # gains are not comparable, and the
-                                 # passport must be able to say so
+                                 # of the capture column at sweep time:
+                                 # what the caller put on it, or the
+                                 # graph's reading for a caller that
+                                 # put nothing. Two takes measured at
+                                 # different input gains are not
+                                 # comparable, and the passport must
+                                 # be able to say so
     created_utc: object = None      # ISO 8601 UTC acceptance time
     h2_db: object = None            # harmonic confession, core axes
     h3_db: object = None
@@ -826,11 +829,15 @@ class MeasureSession:
             return None
         return self.sink_layout[idx].split(".")[0]
 
-    def take(self, channel, analyze=None):
+    def take(self, channel, analyze=None, capture_gain=None):
         """One sweep played and captured, analyzed on capture column
         `analyze` (defaults to `channel`) but stored under `channel`, the
         profile channel, so one capture column can feed several profile
-        channels (e.g. measure the left cup on the right mic)."""
+        channels (e.g. measure the left cup on the right mic).
+
+        `capture_gain` is what the caller put that column at before
+        calling in, [cubic, kind]; without it the session reads the
+        gain off the graph."""
         cfg = self.cfg
         a = channel if analyze is None else analyze
         if not 0 <= a < cfg.channels:
@@ -879,9 +886,14 @@ class MeasureSession:
         # hand here.
         self.source_ident["key"] = pw_backend.device_key(
             self.source_ident["name"], "Input", dump)
-        # what the card's input gain IS at this sweep -- the window
-        # sets it before calling in, and the session only witnesses
-        self._gain_now = pw_backend.gain_of_node(self.source)
+        # what the card's input gain IS at this sweep. The window puts
+        # it on the card right before calling in and says what it put:
+        # a node read back now can still show the number from before
+        # the write, and it is the average of the columns, true of
+        # neither once two differ. A caller that set nothing -- the
+        # command line -- leaves the session to read the graph.
+        self._gain_now = (list(capture_gain) if capture_gain
+                          else pw_backend.gain_of_node(self.source))
         # the ports, not audio.position: a sweep is aimed by NAME
         # and the name has to be one the sink's ports answer to
         self.sink_layout = _aim_layout(self.sink_ident["name"], dump)

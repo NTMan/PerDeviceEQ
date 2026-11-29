@@ -4,6 +4,7 @@ with the REAL methods unbound over a stub self. They need gi
 and CI with xvfb judges.
 """
 
+import math
 import types
 
 import pytest
@@ -46,6 +47,11 @@ def _walker(saved):
     w._sync_level_fader = lambda: None
     w._ensure_pid = lambda: "p"
     w.sources = []
+    # what the pre-flight put on the two columns for this run: 10% and
+    # 50%, which no average of the two is
+    w._run_gains = [0.1, 0.5]
+    w._gain_kind = "hardware"
+    w._run_gain = lambda col: mw.MeasureWindow._run_gain(w, col)
     w._store_headroom = (
         lambda *a: mw.MeasureWindow._store_headroom(w, *a))
     w.parent = types.SimpleNamespace(store=types.SimpleNamespace(
@@ -101,6 +107,71 @@ def test_a_passport_names_the_jack_the_walk_was_on(monkeypatch):
     got = saved[-1]["passport"]["FL"]["conditions"]["route"]
     assert got == "Line In", ("the passport names %r, the jack before the "
                               "switch" % got)
+
+
+def test_a_walk_records_the_gain_of_the_column_that_heard_it(monkeypatch):
+    """The passport wrote the gain of the session's last TAKE as the
+    walk's: here a take on column 0 at 10%, while FR is walked on
+    column 1, which the pre-flight put at 50%. Each rung now carries
+    what the pre-flight put on its column, and the conditions claim no
+    gain for the walk."""
+    saved = []
+
+    class Got:
+        def __init__(self, db):
+            self.mag_db = [db] * 4
+            self.noise_dbfs = -80.0
+            self.signal_dbfs = -40.0
+
+    def play(back, name, sink, source, wav, duration, channels,
+             sweep, fr, analyze, v, play_map):
+        db = 60.0 * math.log10(v / 0.12)
+        return None, -30.0 + db, False, Got(db)
+
+    class Back:
+        def moratorium_begin(self, *a, **k):
+            pass
+
+        def moratorium_end(self, *a, **k):
+            pass
+    monkeypatch.setattr(level_run, "_play_rung", play)
+    monkeypatch.setattr(level_run.pw_backend, "backend", lambda: Back())
+    monkeypatch.setattr(mw, "GLib", _Idle)
+    w = _walker(saved)
+    w.session.freqs = [100.0, 200.0, 400.0, 800.0]
+    w.session._gain_now = [0.1, "hardware"]      # the last take's
+    mw.MeasureWindow._walk_map(w, 1, lambda *a: None, 0.12, [])
+    fr = saved[-1]["passport"]["FR"]
+    said = fr["conditions"].get("capture_gain")
+    assert said is None, ("the passport names %r, the gain of the last "
+                          "take, for a walk heard on column 1 at 50%%"
+                          % (said,))
+    assert len(fr["rungs"]) >= 2
+    assert [r["capture_gain"] for r in fr["rungs"]] == \
+        [[0.5, "hardware"]] * len(fr["rungs"])
+
+
+def test_the_search_records_the_column_that_hears_it(monkeypatch):
+    """The search's sweeps carry the gain of the same column as the
+    map's."""
+    asked = []
+
+    def hunt(*a, **k):
+        asked.append(k.get("gain_of", lambda: "nothing to give")())
+        return None, []
+    monkeypatch.setattr(level_run, "hunt", hunt)
+    w = _walker([])
+    w._walk_keep = None
+    w._walk_replay = None
+    mw.MeasureWindow._hunt_level(w, 1)
+    assert asked == [[0.5, "hardware"]]
+
+
+def test_a_column_the_pre_flight_put_nothing_on_claims_nothing():
+    w = _walker([])
+    assert mw.MeasureWindow._run_gain(w, 2) is None
+    w._run_gains = None                 # it wrote nothing, or failed
+    assert mw.MeasureWindow._run_gain(w, 0) is None
 
 
 def test_a_node_the_list_no_longer_shows_keeps_the_session_s_jack(

@@ -89,6 +89,7 @@ def _win():
     w.sink_node = "sink"
     w._assert_entry_route = lambda: None
     w._assert_capture_gain = lambda: None
+    w._run_gain = lambda col: None
     return w
 
 
@@ -185,7 +186,7 @@ def _take_that_raises(monkeypatch, exc):
     win._take_level = None
     win._measure_done = lambda ch, result: None
 
-    def take(ch, analyze=None):
+    def take(ch, analyze=None, capture_gain=None):
         raise exc
     win.session.take = take
     mw.MeasureWindow._measure_worker(win, 0)

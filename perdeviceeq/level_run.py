@@ -910,7 +910,7 @@ def _check_seating(base, again, k=SEATING_K, ppo=None, scatter=None):
 
 
 
-def sweep_record(v, peak_db, got):
+def sweep_record(v, peak_db, got, capture_gain=None):
     """What one sweep of a walk leaves behind, whichever half of the
     walk it served.
 
@@ -920,6 +920,16 @@ def sweep_record(v, peak_db, got):
     of the same rounding, one of which had lost the broadband offset
     along the way. One record, and whatever else a sweep says (the
     search's observation, the base's pair) is added to it.
+
+    `capture_gain` is the gain of the column that heard the sweep, as
+    the walker gives it once the sweep is over: [cubic, kind], spelled
+    as a take spells its own, or None where it gives none. It is on
+    the SWEEP and not on the walk because one walk's records can come
+    from more than one run -- a rebuild keeps the rungs an earlier run
+    walked, a resumed search replays an earlier run's probes -- and a
+    walker that changes the gain once the microphone runs out will
+    change it between two sweeps. Every reading of a sweep's peak and
+    curve depends on it.
 
     ROUNDING IS FOR STORAGE, NOT FOR ARITHMETIC: a walk that has to
     decide something from a level or a peak keeps the exact number.
@@ -943,7 +953,9 @@ def sweep_record(v, peak_db, got):
                              floor if floor is not None else [], float)],
             "mag_db": [None if not math.isfinite(x) else round(float(x), 2)
                        for x in np.asarray(
-                           getattr(got, "mag_db", []), float)]}
+                           getattr(got, "mag_db", []), float)],
+            "capture_gain": (list(capture_gain) if capture_gain
+                             else None)}
 
 
 def probe_records(probes):
@@ -975,7 +987,8 @@ def probe_records(probes):
                     "phase": getattr(p, "phase", None),
                     "mag_db": list(getattr(p, "mag_db", None) or []),
                     "heard_offset_db": getattr(p, "heard_offset_db", None),
-                    "floor_db": list(getattr(p, "floor_db", None) or [])})
+                    "floor_db": list(getattr(p, "floor_db", None) or []),
+                    "capture_gain": getattr(p, "capture_gain", None)})
     return out
 
 
@@ -1100,9 +1113,12 @@ def passport_drift(prof, now, rig=None):
 
     ONLY WHAT BOTH SIDES KNOW IS COMPARED. A passport from before the
     conditions were written, or a condition the window cannot say,
-    claims nothing either way. The capture gain is not compared at all:
-    a walk writes the gain of the session's last take, or None when no
-    take came before it, and None is what every passport of his holds.
+    claims nothing either way. The capture gain is not compared here.
+    It is no condition of a walk -- it can move between two sweeps --
+    so each sweep records its own (sweep_record); the `capture_gain`
+    older walks wrote into their conditions was the session's last
+    take's, or None when no take came before them, and None is what
+    every passport of his holds.
 
     `rig` is the identity a capture node is judged by. The window hands
     its take rows' own law -- the node name past its usb instance tail
@@ -1219,7 +1235,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                  on_level=None, should_stop=None, on_rung=None,
                  on_step=None,
                  stop_peak_dbfs=AUTO_PEAK_CEIL, step_db=MAP_STEP_DB,
-                 max_rungs=MAP_MAX_RUNGS, have=None):
+                 max_rungs=MAP_MAX_RUNGS, have=None, gain_of=None):
     """Climb from the level the search settled at, keeping what each
     rung bought -- the map of where this rig stops answering.
 
@@ -1244,6 +1260,9 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
     against a sound level meter held AT THE MICROPHONE, and until
     that exists a ceiling can only be named in the units of the knob
     that produced it.
+
+    `gain_of()`, when given, is asked once a rung's sweep is over for
+    the gain the capture column stood at (sweep_record).
     """
     sweep = sweep or mc.default_sweep()
     freqs = mc.log_grid() if freqs is None else freqs
@@ -1442,7 +1461,8 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             # asks for MIN_READABLE_STEP throws it away -- so no
             # bracket ever forms and the walk marches to the top.
             exact.append((float(v), float(peak_db)))
-            rung = sweep_record(v, peak_db, got)
+            rung = sweep_record(v, peak_db, got,
+                                None if gain_of is None else gain_of())
             # only a FRESH base carries the pair: a rebuild adds rungs
             # above one that already has a scatter, and a second one
             # halfway up would put two floors in one map
@@ -1903,7 +1923,7 @@ class Probe:
 
     __slots__ = ("volume", "peak_dbfs", "snr_db", "thd_pct", "thd_bound",
                  "margin_db", "clipped", "phase", "step", "verdict",
-                 "mag_db", "heard_offset_db", "floor_db")
+                 "mag_db", "heard_offset_db", "floor_db", "capture_gain")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -1937,7 +1957,7 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
          post_silence=mc.DEFAULT_POST_SILENCE, play_map=None,
          on_probe=None, on_level=None, should_stop=None,
          start=AUTO_START_VOLUME, max_adjust=AUTO_MAX_ADJUST,
-         replay=None):
+         replay=None, gain_of=None):
     """Sweep at rising levels until the rig can see under the device.
 
     Returns (volume, probes). The volume is the walk's whole product;
@@ -1958,6 +1978,8 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
 
     `on_probe(probe)` is called after each sweep and `should_stop()` is
     asked before each, so a caller can narrate and interrupt.
+    `gain_of()`, when given, is asked once a sweep is over for the gain
+    the capture column stood at (sweep_record).
 
     `on_level(volume, step)` is called BEFORE each sweep, and this one
     is about safety rather than narration. Announcing the level after
@@ -2036,13 +2058,15 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
             # and thrown away, and a search whose sweeps leave no
             # record is a black box: a level was found and nothing
             # could say what the sweeps that found it looked like.
-            rec = sweep_record(v, peak_db, got)
+            rec = sweep_record(v, peak_db, got,
+                               None if gain_of is None else gain_of())
             p = Probe(volume=v, peak_dbfs=peak_db, snr_db=snr,
                       thd_pct=pct, thd_bound=bound, margin_db=margin,
                       clipped=clipped, phase=ctl.phase(), step=step,
                       verdict=verdict, mag_db=rec["mag_db"],
                       heard_offset_db=rec["heard_offset_db"],
-                      floor_db=rec["floor_db"])
+                      floor_db=rec["floor_db"],
+                      capture_gain=rec["capture_gain"])
             probes.append(p)
             if on_probe is not None:
                 on_probe(p)
