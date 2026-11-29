@@ -5360,12 +5360,16 @@ class MeasureWindow(Adw.Window):
         already known from the rungs being kept.
         """
         self._walk_phase = "ladder"
+        # THE COLUMN THAT HEARS THIS CHANNEL, read once: the walk
+        # listens on it and the passport records it, and the two have
+        # to name the same wire
+        col = self.mic_of[ch]
         try:
             rungs = level_run.headroom_map(
                 self.session.sink, self.session.source,
                 self.session.cfg.channels, start,
                 sink_name=self.session.sink_ident["name"],
-                analyze=self.mic_of[ch],
+                analyze=col,
                 sweep=self.session.sweep, freqs=self.session.freqs,
                 pre_silence=self.session.cfg.pre_silence,
                 post_silence=self.session.cfg.post_silence,
@@ -5399,7 +5403,7 @@ class MeasureWindow(Adw.Window):
             rungs = None
         if rungs:
             self.session.set_headroom(self.ch_keys[ch], rungs)
-            self._store_headroom(self.ch_keys[ch], rungs)
+            self._store_headroom(self.ch_keys[ch], rungs, col)
             # the choice is spent: what it named has been measured
             self._map_pick = None
             # THE WALK'S RUNGS STAY WITH THE WALK UNTIL IT ENDS. They
@@ -5420,8 +5424,9 @@ class MeasureWindow(Adw.Window):
             if self._walk_settled is not None else None)[0]
         return got, None
 
-    def _store_headroom(self, ch_key, rungs):
-        """Write the map into the bound profile straight away.
+    def _store_headroom(self, ch_key, rungs, col):
+        """Write the map into the bound profile straight away; `col`
+        is the capture column the walk listened on.
 
         A map used to reach the profile only when a whole measurement
         was saved, so re-walking a rig meant re-measuring it -- and
@@ -5505,7 +5510,13 @@ class MeasureWindow(Adw.Window):
                 "source": src.get("name"),
                 "route": src.get("route"),
                 "capture_gain": getattr(self.session, "_gain_now", None),
-                "capture_channel": self.mic_col,
+                # THE COLUMN THAT HEARD THE WALK, as a take records the
+                # one that heard it. It was the column in view, the
+                # microphone card's tab, which is the same wire only
+                # while one capsule hears every target: with two,
+                # walking FR with the other capsule's tab open wrote
+                # the other capsule's column.
+                "capture_channel": col,
             },
         }
         prof[level_run.PASSPORT] = book
