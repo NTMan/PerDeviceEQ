@@ -1078,6 +1078,104 @@ def maps_of(prof):
 PASSPORT_LEGACY_SID = "headroom"
 
 
+# What each difference is called on the line under the level fader. A
+# jack is part of WHICH microphone this is -- the picker offers every
+# jack as an input of its own -- and a capture column is compared only
+# on the same microphone, since column 0 of another card is another
+# wire altogether.
+DRIFT_WORDS = (("output", "on another output"),
+               ("microphone", "with another microphone"),
+               ("column", "through another capture channel"))
+
+
+def passport_drift(prof, now, rig=None):
+    """{channel: kinds} for each passport walked under conditions that
+    differ from `now`, which is {channel: conditions} spelled the way
+    the passport spells them. Empty while every passport fits.
+
+    A MAP DESCRIBES THE RIG THAT WALKED IT: one output, one microphone
+    on one jack, one capture column. The level the fader takes from it
+    is a fact about that chain. The passport writes the chain down with
+    every walk for exactly this comparison, and nothing made it.
+
+    ONLY WHAT BOTH SIDES KNOW IS COMPARED. A passport from before the
+    conditions were written, or a condition the window cannot say,
+    claims nothing either way. The capture gain is not compared at all:
+    a walk writes the gain of the session's last take, or None when no
+    take came before it, and None is what every passport of his holds.
+
+    `rig` is the identity a capture node is judged by. The window hands
+    its take rows' own law -- the node name past its usb instance tail
+    -- so the passport and the takes cannot disagree about whether the
+    microphone in the picker is the one that walked.
+    """
+    same = rig or (lambda name: name)
+
+    def differs(was, cur, key, ident=lambda v: v):
+        a, b = was.get(key), cur.get(key)
+        return a is not None and b is not None and ident(a) != ident(b)
+    out = {}
+    for ch, rec in passport_of(prof).items():
+        was = (rec or {}).get("conditions") or {}
+        cur = (now or {}).get(str(ch)) or {}
+        kinds = set()
+        if differs(was, cur, "sink"):
+            kinds.add("output")
+        if (differs(was, cur, "source", same)
+                or differs(was, cur, "route")):
+            kinds.add("microphone")
+        elif differs(was, cur, "capture_channel"):
+            kinds.add("column")
+        if kinds:
+            out[str(ch)] = kinds
+    return out
+
+
+def drift_words(drift, channels):
+    """The line under the level fader while a passport does not fit the
+    rig in the window, None while every one does.
+
+    The passport as a whole when every map behind the level moved the
+    same way; by channel otherwise, because a channel walked on the rig
+    in the window still describes it. `channels` are the channels whose
+    maps stand behind the level, in the window's order.
+    """
+    groups = []                     # [kinds, [channel, ...]], in order
+    for ch in list(channels) + sorted(set(drift) - set(channels)):
+        kinds = drift.get(ch)
+        if not kinds:
+            continue
+        hit = next((g for g in groups if g[0] == kinds), None)
+        if hit is None:
+            groups.append([kinds, [ch]])
+        else:
+            hit[1].append(ch)
+    if not groups:
+        return None
+    whole = len(groups) == 1 and set(groups[0][1]) >= set(channels)
+    said = []
+    for kinds, chs in groups:
+        what = _listed(w for k, w in DRIFT_WORDS if k in kinds)
+        if whole:
+            said.append("the passport was walked %s" % what)
+        elif len(chs) == 1:
+            said.append("%s's passport was walked %s" % (chs[0], what))
+        else:
+            said.append("the passports of %s were walked %s"
+                        % (_listed(chs), what))
+    one = whole or (len(groups) == 1 and len(groups[0][1]) == 1)
+    return "%s, so this level is yours until %s walked again" % (
+        _listed(said), "it is" if one else "they are")
+
+
+def _listed(words):
+    """'a', 'a and b', 'a, b and c'."""
+    words = list(words)
+    if len(words) < 2:
+        return "".join(words)
+    return "%s and %s" % (", ".join(words[:-1]), words[-1])
+
+
 def _next_step_db(exact, v, from_peak, taken, step_db,
                   stop_peak_dbfs):
     """How much louder the next rung asks for, in decibels.

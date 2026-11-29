@@ -1029,9 +1029,14 @@ def map_window(rungs, partial=None, pick=2, probes=None):
         def set_visible(self, on): self.shown = on
         def add_css_class(self, c): self.tones = self.tones | {c}
         def remove_css_class(self, c): self.tones = self.tones - {c}
+    class _Note(_Lbl):
+        shown = False
+        def set_visible(self, on): self.shown = on
     f.ladder_word = _Lbl()
     f.ladder_title = _Lbl()
     f.ladder_icon = _Img()
+    f.level_note = _Note()
+    f._passport_drift = lambda _prof: {}      # walked on this rig
     f._ladder_mark = None
     f._walk_phase = None
     f._probes_fresh = False
@@ -1486,6 +1491,37 @@ def test_the_fader_says_why_its_channel_sets_it(monkeypatch):
                             lambda *a, **k: (0.2, "FR", why))
         f._sync_level_fader()
         assert words in tips[-1] and "weaker" not in tips[-1]
+
+
+def test_a_passport_walked_on_another_rig_leaves_the_fader_free(
+        monkeypatch):
+    """The passport writes down the rig that walked it, and nothing
+    read it: a level walked with another microphone locked the fader
+    as firmly as one walked with this one."""
+    import types
+    from perdeviceeq import level_run
+    f = map_window(map_rungs([6.0, 6.0]), pick=None)
+    held, shown = [], []
+    f.vol_spin = types.SimpleNamespace(set_sensitive=held.append,
+                                       set_tooltip_text=lambda _t: None)
+    f._set_volume_display = shown.append
+    f.session = None
+    monkeypatch.setattr(level_run, "working_level",
+                        lambda *a, **k: (0.2, "FL", "top"))
+    f._passport_drift = lambda _prof: {"FL": {"microphone"}}
+    f._sync_level_fader()
+    assert held[-1] is True, ("the fader stayed locked on a level walked "
+                              "with another microphone")
+    assert not shown, "the other rig's level was put on the fader"
+    assert f.level_note.shown
+    assert f.level_note.get_text() == (
+        "the passport was walked with another microphone, so this level "
+        "is yours until it is walked again")
+    # walked again with this one: the passport's level, locked, no line
+    f._passport_drift = lambda _prof: {}
+    f._sync_level_fader()
+    assert (held[-1], shown[-1]) == (False, 0.2)
+    assert not f.level_note.shown
 
 
 def test_a_probe_s_line_shows_the_choice_as_a_rung_s_does():

@@ -1,6 +1,7 @@
-"""The level passport as the window writes it, run with the REAL
-methods unbound over a stub self. They need gi (measure_window imports
-GTK at the top), so a GTK-less sandbox skips and CI with xvfb judges.
+"""The level passport as the window writes it and reads it back, run
+with the REAL methods unbound over a stub self. They need gi
+(measure_window imports GTK at the top), so a GTK-less sandbox skips
+and CI with xvfb judges.
 """
 
 import types
@@ -112,3 +113,88 @@ def test_a_node_the_list_no_longer_shows_keeps_the_session_s_jack(
     mw.MeasureWindow._walk_map(w, 0, lambda *a: None, 0.12, [])
     assert saved[-1]["passport"]["FL"]["conditions"]["route"] == \
         "Microphone"
+
+
+# ---- and reads it back --------------------------------------------
+
+EARS = ("alsa_input.usb-miniDSP_E.A.R.S_Gain__0dB_00002-00"
+        ".analog-stereo")
+EARS2 = ("alsa_input.usb-miniDSP_E.A.R.S_Gain__0dB_00003-00"
+         ".analog-stereo")
+M62_IN1 = "alsa_input.usb-Topping_M62-00.HiFi__In1__source"
+M62_MIC1 = "alsa_input.usb-Topping_M62-00.HiFi__Mic1__source"
+
+
+def _reader(node, route, mic_of):
+    """A window whose picker stands on `node`'s jack `route`, with the
+    microphone card open on column 0."""
+    w = types.SimpleNamespace()
+    w.sink_node = "sink"
+    w.ch_keys = ["FL", "FR"]
+    w.mic_of = mic_of
+    w.mic_col = 0
+    key = node + "#analog-input"
+    w.mic_picker = types.SimpleNamespace(
+        core=types.SimpleNamespace(node=key))
+    w._selected_source = lambda: {
+        "name": key, "node": node,
+        "route": {"name": "analog-input", "description": route,
+                  "active": True}}
+    return w
+
+
+def _walked(source, route, cols):
+    return {"passport": {
+        ch: {"rungs": [], "conditions": {
+            "sink": "sink", "source": source, "route": route,
+            "capture_gain": None, "capture_channel": col}}
+        for ch, col in cols.items()}}
+
+
+def test_a_replugged_microphone_is_the_one_that_walked():
+    """The take rows' law, read by the passport as well: the E.A.R.S
+    plugged in again comes back under another usb tail, and the take
+    rows call it the same rig."""
+    w = _reader(EARS2, "Microphone", {0: 0, 1: 0})
+    prof = _walked(EARS, "Microphone", {"FL": 0, "FR": 0})
+    assert mw.MeasureWindow._passport_drift(w, prof) == {}
+
+
+def test_a_renamed_input_is_another_microphone():
+    """Six of his passports were walked through the M62 input before it
+    was renamed. Nothing can tell from the names that it is the same
+    socket, and the take rows do not claim it either."""
+    w = _reader(M62_MIC1, "IN 1", {0: 0, 1: 0})
+    prof = _walked(M62_IN1, "IN 1", {"FL": 0, "FR": 0})
+    assert mw.MeasureWindow._passport_drift(w, prof) == {
+        "FL": {"microphone"}, "FR": {"microphone"}}
+
+
+def test_a_target_is_compared_with_the_column_that_hears_it():
+    """Two capsules, the card open on column 0: FR is heard on 1, and
+    the tab in view says nothing about FR's passport."""
+    w = _reader(EARS, "Microphone", {0: 0, 1: 1})
+    prof = _walked(EARS, "Microphone", {"FL": 0, "FR": 1})
+    assert mw.MeasureWindow._passport_drift(w, prof) == {}
+    w.mic_of = {0: 0, 1: 0}          # FR pointed at the other capsule
+    assert mw.MeasureWindow._passport_drift(w, prof) == {
+        "FR": {"column"}}
+
+
+def test_pointing_a_capsule_reads_the_passports_again():
+    """Which column hears a target is a condition of its passport, and
+    pointing a capsule, or taking one back, changes it."""
+    w = types.SimpleNamespace(mic_ch=2, mic_cols=[0, 1], mic_col=0,
+                              cal={}, _takes_pending=None)
+    synced = []
+    w._stored_takes = lambda: {}
+    w._persist_mic = lambda by_hand=False: None
+    for name in ("_recompute_mic", "_rebuild_map_slots", "_update_pult"):
+        setattr(w, name, lambda *a: None)
+    w._sync_level_fader = lambda: synced.append("point")
+    mw.MeasureWindow._point_col(w, 1, ["FR"])
+    w._sync_level_fader = lambda: synced.append("take back")
+    mw.MeasureWindow._undeclare_col(w, 1)
+    assert synced == ["point", "take back"], (
+        "the fader went on reading the passports against the columns "
+        "as they were")

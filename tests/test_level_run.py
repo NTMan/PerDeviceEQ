@@ -873,6 +873,122 @@ def test_a_profile_with_no_map_reads_as_none():
     assert level_run.maps_of({}) == {}
 
 
+# --- a passport walked on another rig ----------------------------------
+#
+# The names are his: the M62's first input before and after it was
+# renamed, and the earphones of two of his profiles.
+
+M62_IN1 = "alsa_input.usb-Topping_M62-00.HiFi__In1__source"
+M62_MIC1 = "alsa_input.usb-Topping_M62-00.HiFi__Mic1__source"
+ATVEL = "bluez_output.70_5A_6F_6B_E0_6A.1"
+LIBERTY = "bluez_output.F4_9D_8A_C4_5C_76.1"
+
+
+def _walked(**cond):
+    was = {"sink": ATVEL, "source": M62_MIC1, "route": "IN 1",
+           "capture_gain": None, "capture_channel": 0}
+    was.update(cond)
+    return {"rungs": [_rung(0.2)], "conditions": was}
+
+
+def _now(**cond):
+    cur = {"sink": ATVEL, "source": M62_MIC1, "route": "IN 1",
+           "capture_channel": 0}
+    cur.update(cond)
+    return cur
+
+
+def test_a_passport_walked_on_the_rig_in_the_window_fits():
+    prof = {"passport": {"FL": _walked(), "FR": _walked()}}
+    assert level_run.passport_drift(
+        prof, {"FL": _now(), "FR": _now()}) == {}
+
+
+def test_a_passport_says_what_differs():
+    """Six of his passports name the input by the name it had before
+    the rename, so the node they were walked with is not the one the
+    picker offers today."""
+    prof = {"passport": {"FL": _walked(source=M62_IN1),
+                         "FR": _walked(sink=LIBERTY)}}
+    assert level_run.passport_drift(
+        prof, {"FL": _now(), "FR": _now()}) == {
+            "FL": {"microphone"}, "FR": {"output"}}
+
+
+def test_another_jack_is_another_microphone():
+    prof = {"passport": {"FL": _walked(route="IN 2")}}
+    assert level_run.passport_drift(prof, {"FL": _now()}) == {
+        "FL": {"microphone"}}
+
+
+def test_a_column_is_compared_on_the_same_microphone_only():
+    """Column 0 of another card is another wire whatever its number."""
+    prof = {"passport": {"FL": _walked(capture_channel=1)}}
+    assert level_run.passport_drift(prof, {"FL": _now()}) == {
+        "FL": {"column"}}
+    prof = {"passport": {"FL": _walked(capture_channel=1,
+                                       source=M62_IN1)}}
+    assert level_run.passport_drift(prof, {"FL": _now()}) == {
+        "FL": {"microphone"}}
+
+
+def test_what_either_side_cannot_say_is_no_difference():
+    """A passport written before its conditions were, a condition it
+    holds as None, a gain nobody compares and a target the window hears
+    through no column claim nothing."""
+    prof = {"passport": {"FL": {"rungs": [_rung(0.2)]},
+                         "FR": _walked(route=None,
+                                       capture_gain=[0.5, "hardware"])}}
+    assert level_run.passport_drift(
+        prof, {"FL": _now(sink=LIBERTY),
+               "FR": _now(route="IN 2", capture_channel=None)}) == {}
+
+
+def test_the_microphone_is_judged_by_the_identity_it_is_given():
+    """The window hands its take rows' law, the node past its usb
+    instance tail: a replugged rig is still the one that walked."""
+    a = "alsa_input.usb-miniDSP_UMIK-2_00000-00.analog-stereo"
+    b = "alsa_input.usb-miniDSP_UMIK-2_00001-00.analog-stereo"
+    prof = {"passport": {"FL": _walked(source=a)}}
+    now = {"FL": _now(source=b)}
+    assert level_run.passport_drift(prof, now) == {"FL": {"microphone"}}
+    assert level_run.passport_drift(
+        prof, now, rig=lambda n: n.replace("_00001-", "_00000-")) == {}
+
+
+def test_the_line_names_the_passport_when_every_map_moved():
+    assert level_run.drift_words(
+        {"FL": {"microphone"}, "FR": {"microphone"}}, ["FL", "FR"]) == (
+            "the passport was walked with another microphone, so this "
+            "level is yours until it is walked again")
+
+
+def test_the_line_names_the_channel_when_one_moved():
+    assert level_run.drift_words({"FR": {"output"}}, ["FL", "FR"]) == (
+        "FR's passport was walked on another output, so this level is "
+        "yours until it is walked again")
+
+
+def test_the_line_says_each_difference_once():
+    both = {"output", "microphone"}
+    assert level_run.drift_words({"FL": both, "FR": set(both)},
+                                 ["FL", "FR"]) == (
+        "the passport was walked on another output and with another "
+        "microphone, so this level is yours until it is walked again")
+
+
+def test_channels_that_moved_apart_are_told_apart():
+    drift = {"FL": {"output"}, "FR": {"column"}, "C": {"column"}}
+    assert level_run.drift_words(drift, ["FL", "FR", "C", "LFE"]) == (
+        "FL's passport was walked on another output and the passports "
+        "of FR and C were walked through another capture channel, so "
+        "this level is yours until they are walked again")
+
+
+def test_no_line_while_every_passport_fits():
+    assert level_run.drift_words({}, ["FL", "FR"]) is None
+
+
 # --- rebuilding from a chosen rung ------------------------------------
 
 def test_rolling_back_drops_everything_above():

@@ -251,9 +251,12 @@ measured on the same bench starts at step 4.
    for the playback level with probe sweeps, then walks a ladder upward
    from 12 dB below that level, for the channel in view (see *What the
    rig can still follow*). It is one level for the whole rig: the fader
-   shows it and holds it while the profile has a passport. Without one
-   the fader is yours, and it starts at the level last used for this
-   output and microphone.
+   shows it and holds it while the profile has a passport walked on
+   this output, with this microphone and through the capture channel
+   that hears each target. Without one the fader is yours, and it starts
+   at the level last used for this output and microphone. A passport
+   walked on another rig leaves the fader yours as well, and the line
+   under it says which passport and what differs.
 7. **Land about three clean takes per channel.** A green dot marks a
    clean take: the sweep was heard, nothing clipped, and the curve stands
    at least 10 dB over its own noise in most of the band. A take that is
@@ -312,7 +315,11 @@ things:
 The card's heading says where the rig stopped following (*knee at N%*)
 or how far it is known to be linear. Where a knee sits below the
 search's level, takes are recorded a 2 dB step under it. While a
-passport gives a level, the fader shows it and cannot be dragged.
+passport gives a level, the fader shows it and cannot be dragged, as
+long as the passport was walked on the rig in the window. Walked on
+another output, with another microphone or through another capture
+channel, it gives the fader back, and the line under the fader says so
+until the walk is made again.
 
 To redo part of a walk, click a row and press the button again: a rung
 is measured again together with everything above it, keeping the rungs

@@ -59,7 +59,8 @@ def _win(mw, store, ch_keys, cols, width=2):
     w.mic_picker.core.node = "in-1"
     w._selected_source = lambda: {"name": "in-1", "desc": "E.A.R.S"}
     w._knees_for_store = lambda src, existing: {}
-    for name in ("_recompute_mic", "_rebuild_map_slots", "_update_pult"):
+    for name in ("_recompute_mic", "_rebuild_map_slots", "_update_pult",
+                 "_sync_level_fader"):
         setattr(w, name, lambda *a: None)
     w._stored_takes = lambda: mw.MeasureWindow._stored_takes(w)
     w._persist_mic = lambda by_hand=False: mw.MeasureWindow._persist_mic(

@@ -427,6 +427,20 @@ class MeasureWindow(Adw.Window):
         vbox.set_margin_bottom(6)
         vbox.append(self.vol_spin)
         vbox.append(self.relevel_btn)
+        # THE LINE UNDER THE FADER, there only while a passport was
+        # walked on another rig than the one in this window. Built as
+        # the line under the gain fader is, so the two cards read alike.
+        self.level_note = Gtk.Label(xalign=0.0)
+        self.level_note.add_css_class("dim-label")
+        self.level_note.add_css_class("caption")
+        self.level_note.set_wrap(True)
+        for side in ("start", "end"):
+            getattr(self.level_note, "set_margin_" + side)(12)
+        self.level_note.set_margin_bottom(6)
+        self.level_note.set_visible(False)
+        vcol = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        vcol.append(vbox)
+        vcol.append(self.level_note)
         self._map_pick = None
         self._map_partial = []
         # A WALK OWNS THE CANVAS FROM THE PRESS, not from its first
@@ -439,7 +453,7 @@ class MeasureWindow(Adw.Window):
         self._walk_old = []
         self._walk_probes = []
         self._walk_settled = None
-        b.get_object("vol_host").set_child(vbox)
+        b.get_object("vol_host").set_child(vcol)
         # THE FADER IS NOT HERE. A capture column is a wire with its
         # own gain -- the hardware says so, a CM106 declaring cvolume
         # and taking 60% and 80% independently -- so the control that
@@ -725,8 +739,8 @@ class MeasureWindow(Adw.Window):
         self.relevel_btn.set_halign(Gtk.Align.CENTER)
 
     def _sync_level_fader(self):
-        """The level fader's sensitivity, which is the sink's business
-        and nothing else's yet.
+        """The level fader: the passport's level, locked, while the
+        passport fits the rig in this window; the hand's otherwise.
 
         THIS IS WHAT THE PASSPORT WAS FOR. The takes of one canvas
         share one level -- one sink, one knob -- so the level that may
@@ -746,15 +760,33 @@ class MeasureWindow(Adw.Window):
         With no map worth reading it stays the operator's, because a
         level nobody measured must not arrive wearing the authority
         of one.
+
+        NOR MAY A MAP OF ANOTHER RIG. A passport walked on another
+        output, with another microphone or through another capture
+        channel gives a number about a chain that is not on the
+        screen, and it used to lock the fader all the same. Then the
+        fader is the hand's, as with no map, and the line under it
+        says which passport and what differs, until the walk is made
+        again. Nothing is refused: what to do about it is his call.
         """
         gone = getattr(self, "_sink_gone", False)
         prof = ((self.parent.store.get(self.edit_pid) or {})
                 if self.edit_pid and getattr(self.parent, "store", None)
                 else {})
         ppo = ((prof.get("measurement") or {}).get("grid") or {}).get("ppo")
+        maps = level_run.maps_of(prof)
         v, who, why = level_run.working_level(
-            level_run.maps_of(prof), ppo, level_run.settled_of(prof))
-        if v is None:
+            maps, ppo, level_run.settled_of(prof))
+        note = None
+        if v is not None:
+            drift = {ch: kinds
+                     for ch, kinds in self._passport_drift(prof).items()
+                     if ch in maps}
+            note = level_run.drift_words(
+                drift, [k for k in self.ch_keys if k in maps])
+        self.level_note.set_text(note or "")
+        self.level_note.set_visible(note is not None)
+        if v is None or note is not None:
             self.vol_spin.set_sensitive(not gone)
             self.vol_spin.set_tooltip_text(
                 "Sweep playback level (%). Auto-level sets it; drag "
@@ -771,6 +803,25 @@ class MeasureWindow(Adw.Window):
             % (who, {"answer": "its search answered loudest",
                      "knee": "a fine step under its knee",
                      "top": "the loudest rung its map checked"}[why]))
+
+    def _passport_drift(self, prof):
+        """Which passports were walked on another rig than the one in
+        this window, as level_run.passport_drift says.
+
+        THE RIG IS READ OFF WHAT THE WINDOW ALREADY HOLDS: the output
+        it sweeps, the input in the picker and the jack that row stands
+        for, and the column each target is heard through. Nothing is
+        asked of the graph for it, and the microphone is judged by the
+        law the take rows use, so a replugged one is still itself.
+        """
+        key = self.mic_picker.core.node
+        src = self._selected_source() or {}
+        base = {"sink": self.sink_node,
+                "source": pw_backend.entry_node(key) if key else None,
+                "route": (src.get("route") or {}).get("description")}
+        now = {k: dict(base, capture_channel=self.mic_of.get(i))
+               for i, k in enumerate(self.ch_keys)}
+        return level_run.passport_drift(prof, now, rig=_node_identity)
 
     def _sync_relevel(self):
         """The button says which of the two things it will do.
@@ -3312,6 +3363,9 @@ class MeasureWindow(Adw.Window):
         self._takes_pending = None
         self._recompute_mic()
         self._rebuild_map_slots()
+        # a target heard through another column is a passport walked
+        # through another wire
+        self._sync_level_fader()
         self._update_pult()
 
     def _undeclare_col(self, col):
@@ -3326,6 +3380,7 @@ class MeasureWindow(Adw.Window):
         self._persist_mic(by_hand=True)
         self._recompute_mic()
         self._rebuild_map_slots()
+        self._sync_level_fader()
         self._update_pult()
 
     def _mic_channels(self):
