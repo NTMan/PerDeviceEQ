@@ -4361,15 +4361,29 @@ class MeasureWindow(Adw.Window):
             sink = self._pw_output_channels(self.sink_node)
         except Exception:
             sink = []
-        cmap = {}
+        cmap, pins = {}, {}
         if sink:
             try:
                 cmap = self.parent.store.reconcile_map(
                     pw_backend.live_device_key(self.sink_node),
                     list(self.ch_keys), sink)
+                pins = self.parent.store.pins_for(
+                    pw_backend.live_device_key(self.sink_node))
             except Exception:
-                cmap = {}
-        free = [c for c in sink if not cmap.get(c)]
+                cmap, pins = {}, {}
+        # AN OUTPUT A TARGET REACHES ONLY BY SPREADING IS FREE. A lone
+        # target spreads over every output (resolve_slots), but it is
+        # measured through one of them, the first (_play_map); the rest
+        # carry it because nothing said where it goes, not because a
+        # hand did. Read as taken, they left the + dead once the x had
+        # removed the second-to-last target -- the one left spread over
+        # the output just freed -- and the way back to two targets was
+        # to remove both. A pinned output stays taken whatever it
+        # carries: a pin is a decision about the card.
+        swept = {next((s for s in sink if cmap.get(s) == k), None)
+                 for k in self.ch_keys}
+        free = [c for c in sink
+                if not cmap.get(c) or (c not in pins and c not in swept)]
         have = list(self.ch_keys)
         menu = Gio.Menu()
         for target in have + [t for t in eq.TARGETS if t not in have]:
