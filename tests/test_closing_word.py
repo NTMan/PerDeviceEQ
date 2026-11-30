@@ -90,6 +90,7 @@ def _win():
     w._assert_entry_route = lambda: None
     w._assert_capture_gain = lambda: None
     w._run_gain = lambda col: None
+    w._key_of = lambda ch: mw.MeasureWindow._key_of(w, ch)
     return w
 
 

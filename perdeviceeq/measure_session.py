@@ -180,20 +180,25 @@ class SessionConfig:
     mute_others: bool = False
     raw_capture_dump: bool = False  # also forced on by DEBUG_RAW_ENV
     start_volume: float = None      # the level sweeps play at
-    # One SINK CHANNEL INDEX per profile channel, or None for a channel
-    # that is paired with no output. The caller owns the pairing -- a
-    # profile channel names a side of a transducer and a sink channel
-    # names a route, and which route carries which side is the
-    # binding's business, not the session's. None for the whole thing
-    # keeps the old behaviour: the Nth channel sweeps the Nth output.
-    play_map: tuple = None
+    # The SINK CHANNEL INDEX each target sweeps through, by the target's
+    # name -- {"FL": 0, "FR": 1}, None for a target that is paired with
+    # no output. The caller owns the pairing -- a target names a side
+    # of a transducer and a sink channel names a route, and which route
+    # carries which side is the binding's business, not the session's.
+    # None for the whole thing keeps the old behaviour: the target IS
+    # the sink channel index, the Nth channel sweeps the Nth output (the
+    # command line measures that way). The pairing can change while the
+    # session lives: set_play_map().
+    play_map: dict = None
 
 
 @dataclass
 class TakeRecord:
     """One accepted take: the analyzed curve and its vital signs."""
     id: int                   # monotonic; also the take%02d.wav number
-    channel: int              # the capture channel this take analyzed
+    channel: object           # the target it is kept under: the
+                              # window's name ("FL"), the command
+                              # line's sink channel index
     freq_hz: np.ndarray       # analysis grid (log, shared per session)
     mag_db: np.ndarray        # raw magnitude, no cal, no smoothing
     delay_ms: float           # linear-IR peak position in the recording
@@ -533,6 +538,12 @@ class MeasureSession:
     measure_core and writes it as JSON only when out_path is given.
     No printing, no prompts: decisions surface as outcomes, warning
     texts as `notes`.
+
+    A channel here is a TARGET, and the takes are kept under whatever
+    names it: the window's target names ("FL"), or the command line's
+    sink channel indexes. Kept by name, they survive the window's list
+    of targets changing -- one added, removed or moved to another
+    output is a new pairing (set_play_map), not a new session.
     """
 
     def __init__(self, cfg, resolve=True, dump=None):
@@ -782,13 +793,13 @@ class MeasureSession:
         except Exception:
             pass
 
-    def _applied_gains(self, channel):
-        """The sink's applied volumes for the played channel, read from
-        the node while the measurement level is engaged: (channelVolumes
-        entry, softVolumes entry), linear, None when unreadable. Read
-        AFTER the sweep so the server had the whole take to settle any
-        just-written volume. Metadata must never break a sweep, hence
-        the broad catch."""
+    def _applied_gains(self, idx):
+        """The sink's applied volumes for sink channel `idx`, the one the
+        sweep played through, read from the node while the measurement
+        level is engaged: (channelVolumes entry, softVolumes entry),
+        linear, None when unreadable. Read AFTER the sweep so the server
+        had the whole take to settle any just-written volume. Metadata
+        must never break a sweep, hence the broad catch."""
         try:
             cv, sv = sink_applied_volumes(pw_dump(), self.sink["id"])
         except Exception:
@@ -797,20 +808,27 @@ class MeasureSession:
         def pick(arr):
             if not arr:
                 return None
-            if 0 <= channel < len(arr):
-                return arr[channel]
+            if idx is not None and 0 <= idx < len(arr):
+                return arr[idx]
             return sum(arr) / len(arr)
         return pick(cv), pick(sv)
 
+    def set_play_map(self, play_map):
+        """The pairing changed: a target was added, removed or moved to
+        another output. Each sweep reads it as it starts, so one already
+        playing keeps the output it started on; nothing else here
+        depends on it -- the takes are kept under the targets' names."""
+        self.cfg.play_map = dict(play_map) if play_map is not None \
+            else None
+
     def _sink_index(self, channel):
-        """The sink channel a profile channel sweeps through: the
-        pairing when there is one, the same index otherwise."""
+        """The sink channel a target sweeps through: the pairing when
+        there is one, the target itself otherwise -- the command line
+        names its targets by sink index."""
         pm = self.cfg.play_map
         if pm is None:
             return channel
-        if not 0 <= channel < len(pm):
-            return None
-        return pm[channel]
+        return pm.get(channel)
 
     def _channel_map(self, channel):
         """The position for pw-play --channel-map, e.g. 'FL'. A mono
@@ -831,9 +849,10 @@ class MeasureSession:
 
     def take(self, channel, analyze=None, capture_gain=None):
         """One sweep played and captured, analyzed on capture column
-        `analyze` (defaults to `channel`) but stored under `channel`, the
-        profile channel, so one capture column can feed several profile
-        channels (e.g. measure the left cup on the right mic).
+        `analyze` but stored under `channel`, the target, so one capture
+        column can feed several targets (e.g. measure the left cup on
+        the right mic). `analyze` defaults to `channel` for a caller
+        that names its targets by sink index, the command line.
 
         `capture_gain` is what the caller put that column at before
         calling in, [cubic, kind]; without it the session reads the
@@ -847,8 +866,8 @@ class MeasureSession:
             # a sweep with no output to aim at would be played as plain
             # mono into EVERY channel, and the curve that came back
             # would look like a measurement while being a mixture
-            raise RefusalError("channel %d is paired with no output; "
-                               "pair it before measuring" % channel)
+            raise RefusalError("%s is paired with no output; pair it "
+                               "before measuring" % channel)
         if self.wav is None:
             raise MeasureError("session not entered (use `with session:`)")
         # Names are identity, ids are addresses, and PipeWire
@@ -903,6 +922,7 @@ class MeasureSession:
                                  "raw%02d.wav" % (self._take_seq + 1))
                     if cfg.raw_capture_dump else None)
         cmap = self._channel_map(channel)   # route the sweep to THIS speaker
+        played = self._sink_index(channel)  # read once, as the sweep starts
         vol_arg = self._meas_volume_arg()
         auth = pw_backend.backend()
         self.eq_state = auth.moratorium_begin(
@@ -938,7 +958,7 @@ class MeasureSession:
                                       raw_dump_path=raw_path,
                                       cancel=self._cancel,
                                       channel_map=cmap)
-                gains = self._applied_gains(channel)
+                gains = self._applied_gains(played)
             finally:
                 vstop.set()
         finally:
@@ -1298,7 +1318,7 @@ class MeasureSession:
             if rec.id == take_id:
                 del entries[i]
                 return rec
-        raise MeasureError("no take %s on channel %d" % (take_id, channel))
+        raise MeasureError("no take %s on channel %s" % (take_id, channel))
 
     # -- result ---------------------------------------------------------------
 
@@ -1324,7 +1344,7 @@ class MeasureSession:
         them (average_and_spread); a channel with none refuses."""
         entries = self._takes.get(channel, [])
         if not entries:
-            raise MeasureError("no accepted takes on channel %d" % channel)
+            raise MeasureError("no accepted takes on channel %s" % channel)
         if any(samples is None for _, samples in entries):
             raise MeasureError(
                 "channel %r holds adopted canvas takes; finalize "
@@ -1332,7 +1352,7 @@ class MeasureSession:
                 "instead" % channel)
         entries = self._counted(channel)
         if not entries:
-            raise MeasureError("no clean take on channel %d: nothing "
+            raise MeasureError("no clean take on channel %s: nothing "
                                "to average" % channel)
         factors = self._comp_factors(entries)
         recordings = [samples for _, samples in entries]

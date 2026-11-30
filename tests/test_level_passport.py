@@ -65,6 +65,7 @@ def _walker(saved):
         _gain_now=None,
         _channel_map=lambda ch: None,
         set_headroom=lambda *a: None)
+    w._key_of = lambda ch: mw.MeasureWindow._key_of(w, ch)
     return w
 
 

@@ -264,7 +264,7 @@ class MeasureWindow(Adw.Window):
         # EVERY walk that carries a choice, because what it destroys
         # is different each time
         self._rebuild_ack = False
-        self._canvas_ids = {}       # (ch, live rec.id) -> canvas id
+        self._canvas_ids = {}       # (target, live rec.id) -> canvas id
         self._canvas_session = None  # one session entry per sitting
         self._mic_gone = False      # selected rig left the graph
         self._sink_gone = False
@@ -1668,7 +1668,7 @@ class MeasureWindow(Adw.Window):
             getattr(rec, "thd_noise_db", None)))
         return out
 
-    def _take_passport(self, ch, rec):
+    def _take_passport(self, target, rec):
         """The take's provenance off its canvas passport (schema
         v4: the session's rig stamp, the take's own cal). Returns
         (group, tooltip): group is (key, label) for a take
@@ -1688,7 +1688,7 @@ class MeasureWindow(Adw.Window):
             return None, None
         m = ((self.parent.store.get(self.edit_pid) or {})
              .get("measurement") or {})
-        cid = self._canvas_ids.get((ch, rec.id), rec.id)
+        cid = self._canvas_ids.get((target, rec.id), rec.id)
         take = next((t for t in m.get("takes") or []
                      if t.get("id") == cid), None)
         if take is None:
@@ -1831,7 +1831,7 @@ class MeasureWindow(Adw.Window):
         drives = driver is not None and driver[0] == rec.id
         if drives:
             info += "  ·  spread driver"
-        group, passport = self._take_passport(ch, rec)
+        group, passport = self._take_passport(self._key_of(ch), rec)
         lbl = Gtk.Label(label=info, xalign=0.0, hexpand=True)
         # the info line must never dictate the window's width:
         # with a foreign-rig mark appended, its natural width
@@ -1852,7 +1852,8 @@ class MeasureWindow(Adw.Window):
         rm.add_css_class("flat")
         rm.set_child(Gtk.Image.new_from_icon_name("user-trash-symbolic"))
         rm.set_tooltip_text("Delete this take")
-        rm.connect("clicked", self._make_discard_cb(ch, rec.id))
+        rm.connect("clicked",
+                   self._make_discard_cb(self._key_of(ch), rec.id))
         head.append(rm)
         if passport:
             # the passport rides the HEADER line only: on the whole
@@ -1951,11 +1952,12 @@ class MeasureWindow(Adw.Window):
             return None, None
         freqs, best = None, None
         for i in range(self.n_ch):
-            sp = self.session.spread_db(i)
+            key = self._key_of(i)
+            sp = self.session.spread_db(key)
             if sp is None:
                 continue
             vals = [float(x) for x in sp]
-            freqs = list(self.session.takes_of(i)[0].freq_hz)
+            freqs = list(self.session.takes_of(key)[0].freq_hz)
             best = vals if best is None else [max(a, b)
                                               for a, b in zip(best, vals)]
         return best, freqs
@@ -2266,7 +2268,7 @@ class MeasureWindow(Adw.Window):
         them itself, and the mean took them in all the same."""
         if self.session is None:
             return {}
-        return self.session.judged(ch)[1]
+        return self.session.judged(self._key_of(ch))[1]
 
     def _clean_count(self, ch):
         """Takes that are clean on their own AND stand with the
@@ -2275,7 +2277,7 @@ class MeasureWindow(Adw.Window):
         numbers, and nothing is measured with it."""
         if self.session is None:
             return 0
-        return len(self.session.judged(ch)[0])
+        return len(self.session.judged(self._key_of(ch))[0])
 
     def _refresh_cal_manage(self):
         """The Manage row states the canvas's cal reality --
@@ -2305,7 +2307,8 @@ class MeasureWindow(Adw.Window):
             if n < CLEAN_TARGET:
                 ready = False
             status = self._channel_status(i)
-            total = len(self.session.takes_of(i)) if self.session else 0
+            total = (len(self.session.takes_of(self._key_of(i)))
+                     if self.session else 0)
             if self.tabs is not None and i < len(self.ch_keys):
                 self.tabs.set_status(self.ch_keys[i],
                                      str(total) if total else None,
@@ -2330,7 +2333,8 @@ class MeasureWindow(Adw.Window):
         threshold), or '' (neutral / still going)."""
         if self.session is None:
             return ""
-        takes = self.session.takes_of(ch)
+        key = self._key_of(ch)
+        takes = self.session.takes_of(key)
         if not takes:
             return ""
         if self._clean_count(ch) >= CLEAN_TARGET:
@@ -2341,7 +2345,7 @@ class MeasureWindow(Adw.Window):
             # neither is a measurement, and a tab that looks neutral
             # invites another sweep down the same dead column
             return "bad"
-        spread = self.session.spread_db(ch)
+        spread = self.session.spread_db(key)
         if spread is not None and len(spread) \
                 and max(spread) >= ms.SPREAD_MAX_DB:
             return "warn"
@@ -2374,7 +2378,7 @@ class MeasureWindow(Adw.Window):
         odd = self._odd_takes(ch)
         has_bad = self.session is not None and (bool(odd) or any(
             ms.take_quality(r) != ms.TAKE_CLEAN
-            for r in self.session.takes_of(ch)))
+            for r in self.session.takes_of(self._key_of(ch))))
         mark = " \u2713" if n >= CLEAN_TARGET else ""
         warn = " \u26a0" if has_bad else ""
         # THE ODD TAKE IS NAMED HERE, where "3/3 clean" used to stand
@@ -2444,11 +2448,12 @@ class MeasureWindow(Adw.Window):
         nothing."""
         if not takes or self.session is None:
             return None
-        shifts = self.session.comp_shift_db(ch)
+        key = self._key_of(ch)
+        shifts = self.session.comp_shift_db(key)
         by_id = {}
         if shifts is not None:
             by_id = {r.id: s for r, s
-                     in zip(self.session.takes_of(ch), shifts)}
+                     in zip(self.session.takes_of(key), shifts)}
         # ONLY A TAKE THAT COUNTS JOINS THE MEAN (the session's
         # verdict), as in the session's own: a silent, clipped,
         # flagged or differing one does not, not even when nothing
@@ -2456,12 +2461,12 @@ class MeasureWindow(Adw.Window):
         # mean while no clean one was there, a mean the fit would
         # never be made of. Then there is no mean, and the takes
         # below show themselves.
-        base = self.session.judged(ch)[0]
+        base = self.session.judged(key)[0]
         if not base:
             return None
         mean = sum(r.mag_db + by_id.get(r.id, 0.0)
                    for r in base) / len(base)
-        spread = self.session.spread_db(ch)
+        spread = self.session.spread_db(key)
         sp = np.asarray(
             spread if spread is not None else mean * 0.0, float)
         ghost, glabel = self._partner_ghost(ch)
@@ -2519,7 +2524,8 @@ class MeasureWindow(Adw.Window):
             "the reading sits on this rig's own noise floor: the "
             "device is below the number, by how much the rig "
             "cannot say.")
-        base = self.session.judged(ch)[0] if self.session else []
+        base = (self.session.judged(self._key_of(ch))[0]
+                if self.session else [])
         if not base:
             return ""
         conf = measure_build.mean_confession(base)
@@ -2672,7 +2678,7 @@ class MeasureWindow(Adw.Window):
         if subject[0] == "face":
             what = "mean"
         else:
-            takes = (self.session.takes_of(subject[1])
+            takes = (self.session.takes_of(self._key_of(subject[1]))
                      if self.session else [])
             ids = [r.id for r in takes]
             n = ids.index(subject[2]) + 1 if subject[2] in ids else 0
@@ -2690,11 +2696,12 @@ class MeasureWindow(Adw.Window):
         because the large window may show a different channel than
         the page does, and its grid must still match the small
         canvas it was opened from."""
-        takes = self.session.takes_of(ch) if self.session else []
+        key = self._key_of(ch)
+        takes = self.session.takes_of(key) if self.session else []
         mean, shifts = None, {}
         if self.session is not None and takes:
-            mean, _sp = self.session.average_and_spread(ch)
-            sh = self.session.comp_shift_db(ch)
+            mean, _sp = self.session.average_and_spread(key)
+            sh = self.session.comp_shift_db(key)
             if sh is not None:
                 shifts = {r.id: s for r, s in zip(takes, sh)}
         face = self._face_curves(ch, takes)
@@ -2736,7 +2743,7 @@ class MeasureWindow(Adw.Window):
             self.ch_keys) else "?"
         if subject[0] == "face":
             return "%s \u00b7 mean" % ch
-        takes = (self.session.takes_of(subject[1])
+        takes = (self.session.takes_of(self._key_of(subject[1]))
                  if self.session else [])
         ids = [r.id for r in takes]
         n = ids.index(subject[2]) + 1 if subject[2] in ids else 0
@@ -2934,18 +2941,19 @@ class MeasureWindow(Adw.Window):
         if pk is None or pk not in self.ch_keys:
             return None, None
         p = self.ch_keys.index(pk)
-        if not self.session.takes_of(p):
+        key = self.ch_keys[ch]
+        if not self.session.takes_of(pk):
             return None, None
         # the TAKES say which column saw them: a dropdown touched
         # today must not change how yesterday's takes are read
-        cap_p = measure_build.capsule_of(self.session.takes_of(p),
+        cap_p = measure_build.capsule_of(self.session.takes_of(pk),
                                          self.mic_of.get(p, p))
-        cap_c = measure_build.capsule_of(self.session.takes_of(ch),
+        cap_c = measure_build.capsule_of(self.session.takes_of(key),
                                          self.mic_of.get(ch, ch))
-        pavg, _sp = self.session.average_and_spread(p)
+        pavg, _sp = self.session.average_and_spread(pk)
         if pavg is None:
             return None, None
-        shift = self.session.drive_shift_db(p, ch)
+        shift = self.session.drive_shift_db(pk, key)
         claim = measure_build.partner_claim(
             cap_p is not None and cap_p == cap_c, shift is not None)
         where = pavg + shift if shift is not None else pavg
@@ -3251,17 +3259,19 @@ class MeasureWindow(Adw.Window):
         self._refresh_all()
 
     def _play_map(self):
-        """Which sink channel each target sweeps through.
+        """Which sink channel each target sweeps through, by name.
 
         The binding answers it -- the same pairing the main window
         edits -- so a target moved onto another output is measured
         there too, instead of the ring's own position being taken for
-        an output index. None per target where nothing is paired, and
-        None for the whole map with no live sink, which leaves the
-        session on its old index-for-index behaviour."""
+        an output index. None for a target where nothing is paired,
+        and an empty map with no live sink: then no target has an
+        output to aim at, and the session refuses rather than guess
+        one. (Its index-for-index fallback is the command line's,
+        whose targets ARE sink indexes; names are not.)"""
         node = self.sink_node
         if not node:
-            return None
+            return {}
         try:
             sink_keys = self._pw_output_channels(node)
             cmap = self.parent.store.reconcile_map(
@@ -3269,14 +3279,10 @@ class MeasureWindow(Adw.Window):
                 list(self.ch_keys), sink_keys)
         except Exception as e:
             debug.log("play map: %s" % e)
-            return None
-        if not sink_keys:
-            return None
-        out = []
-        for key in self.ch_keys:
-            out.append(next((i for i, s in enumerate(sink_keys)
-                             if cmap.get(s) == key), None))
-        return tuple(out)
+            return {}
+        return {key: next((i for i, s in enumerate(sink_keys)
+                           if cmap.get(s) == key), None)
+                for key in self.ch_keys}
 
     def _pw_output_channels(self, node):
         """The sink's channels, off the heartbeat's own snapshot.
@@ -4288,15 +4294,15 @@ class MeasureWindow(Adw.Window):
             self._persist_mic(by_hand=True)
         return cb
 
-    def _make_discard_cb(self, ch, take_id):
+    def _make_discard_cb(self, key, take_id):
         def cb(_btn):
             if self.session is None or self._busy:
                 return
             try:
-                self.session.discard(ch, take_id)
+                self.session.discard(key, take_id)
             except ms.MeasureError:
                 return
-            cid = self._canvas_ids.pop((ch, take_id), None)
+            cid = self._canvas_ids.pop((key, take_id), None)
             if cid is not None and self.edit_pid:
                 try:
                     measure_build.remove_takes(
@@ -4317,14 +4323,21 @@ class MeasureWindow(Adw.Window):
             return
         keys = list(self.ch_keys)
         pm = self._play_map()
+        # THE SESSION AIMS WHERE THE TABS SAY. One reading of the
+        # pairing feeds both, so a sweep and the output printed under
+        # its tab cannot disagree -- after a + or an x, after the sink
+        # comes back. The session needs nothing else for a new list:
+        # it keeps the takes under the targets' names.
+        if self.session is not None:
+            self.session.set_play_map(pm)
         sink = []
         try:
             sink = self._pw_output_channels(self.sink_node)
         except Exception:
             sink = []
         mate = {}
-        for i, key in enumerate(keys):
-            idx = pm[i] if (pm and i < len(pm)) else None
+        for key in keys:
+            idx = pm.get(key)
             if idx is not None and 0 <= idx < len(sink):
                 mate[key] = sink[idx]
         self._dress_add_button()
@@ -4409,11 +4422,11 @@ class MeasureWindow(Adw.Window):
         takes of this sitting and whatever curve the main window has on
         it, and none of it is something a stray click should be able
         to erase. So does the sweep playing on it now."""
-        if 0 <= ch < len(self.ch_keys) and self._measuring(self.ch_keys[ch]):
+        key = self._key_of(ch)
+        if self._measuring(key):
             return False
-        if self.session is not None and self.session.takes_of(ch):
+        if self.session is not None and self.session.takes_of(key):
             return False
-        key = self.ch_keys[ch] if 0 <= ch < len(self.ch_keys) else None
         # NO PROFILE YET, NOTHING TYPED: a fresh window mints one only
         # when something needs it, so until then the takes of this
         # sitting are the whole answer.
@@ -4467,7 +4480,8 @@ class MeasureWindow(Adw.Window):
         self._selected_ch = min(ch, self.n_ch - 1)
         self._recompute_mic()
         self._rebuild_map_slots()
-        self._rebuild_session()
+        # no new session: the takes are kept under the targets' names,
+        # and the tabs hand the session the new pairing (_dress_tabs)
         self._refresh_all()
 
     def _add_pair(self, value):
@@ -4517,15 +4531,26 @@ class MeasureWindow(Adw.Window):
         self.n_ch = len(self.ch_keys)
         self._recompute_mic()
         self._rebuild_map_slots()
-        self._rebuild_session()
+        # no new session, so a take running in it is not lost: the
+        # takes are kept under the targets' names, and the tabs hand
+        # the session the new pairing (_dress_tabs)
         self._refresh_all()
 
     def _on_tab_pick(self, key):
         """A hand chose a target. The window's currency is the index
-        into ch_keys; the row speaks names, so this is the one place
-        the two meet."""
+        into ch_keys; the row speaks names, so this is where the two
+        meet on the way in. _key_of is the way out, to the session."""
         if key in self.ch_keys:
             self._select_channel(self.ch_keys.index(key))
+
+    def _key_of(self, ch):
+        """The name of target `ch`, or None past the end of the list.
+
+        THE SESSION KEEPS TAKES UNDER NAMES. Under indexes, a target
+        removed from the list shifted every take after it onto its
+        neighbour, so the + and the x rebuilt the whole session -- and
+        a take running in it was lost with it."""
+        return self.ch_keys[ch] if 0 <= ch < len(self.ch_keys) else None
 
     def _select_channel(self, ch):
         self._selected_ch = ch
@@ -5488,7 +5513,7 @@ class MeasureWindow(Adw.Window):
             sweep=self.session.sweep, freqs=self.session.freqs,
             pre_silence=self.session.cfg.pre_silence,
             post_silence=self.session.cfg.post_silence,
-            play_map=self.session._channel_map(ch),
+            play_map=self.session._channel_map(self._key_of(ch)),
             on_probe=said, on_level=about_to,
             should_stop=lambda: self._stop_asked,
             replay=replay,
@@ -5539,7 +5564,7 @@ class MeasureWindow(Adw.Window):
                 sweep=self.session.sweep, freqs=self.session.freqs,
                 pre_silence=self.session.cfg.pre_silence,
                 post_silence=self.session.cfg.post_silence,
-                play_map=self.session._channel_map(ch),
+                play_map=self.session._channel_map(self._key_of(ch)),
                 on_level=lambda v, i: about_to(v, i),
                 on_step=self._map_live,
                 have=have,
@@ -5748,7 +5773,8 @@ class MeasureWindow(Adw.Window):
                 self.session.set_level(self._take_level)
                 col = self.mic_of[ch]
                 result["outcome"] = self.session.take(
-                    ch, analyze=col, capture_gain=self._run_gain(col))
+                    self._key_of(ch), analyze=col,
+                    capture_gain=self._run_gain(col))
         except sweep_io.MeasureCancelled as e:
             # A STOP IS NOT A FAILURE. The Stop button, the close and a
             # signal all cancel a take; _measure_done keeps quiet about
@@ -5796,7 +5822,7 @@ class MeasureWindow(Adw.Window):
         out = result.get("outcome")
         if (out is not None and getattr(out, "kind", "") == "take"
                 and out.take is not None):
-            self._commit_live_take(ch, out.take)
+            self._commit_live_take(out.take)
         # A SEARCH RETURNS A NUMBER, and this is where it lands: on the
         # session, on the fader and in the memory, in that order. It
         # was never on the hardware to begin with -- the moratorium
@@ -5876,26 +5902,30 @@ class MeasureWindow(Adw.Window):
         if prof and prof.get("name") != name:
             store.save_user(dict(prof, name=name))
 
-    def _commit_live_take(self, ch, rec):
+    def _commit_live_take(self, rec):
         """An accepted take is a fact of the profile the moment it
         exists: kill the app, pull the plug -- the take survives.
         Creates the profile on a fresh window's first take, threads
         one canvas session entry through the sitting, and remembers
         the canvas id so this row's trash can deletes from the
-        profile too."""
+        profile too.
+
+        Stored under the name the session kept it under, the target
+        the sweep was started for -- not under whatever sits at that
+        tab's position by the time the sweep ends."""
         try:
             pid = self._ensure_pid()
+            key = rec.channel
             col = rec.capture_channel
             cal = None
             if col is not None:
                 cal = self.cal.get(col, self.cal.get(str(col)))
             ids = measure_build.commit_take(
-                self.parent.store, pid, self.session, ch,
-                self.ch_keys[ch], rec.id, cal=cal,
-                source=self._source_info(),
+                self.parent.store, pid, self.session, key, key, rec.id,
+                cal=cal, source=self._source_info(),
                 canvas_session=self._canvas_session)
             self._canvas_session = ids["session"]
-            self._canvas_ids[(ch, rec.id)] = ids["take"]
+            self._canvas_ids[(key, rec.id)] = ids["take"]
         except Exception as e:
             self._error("Could not store the take: %s" % e)
 
@@ -5925,8 +5955,7 @@ class MeasureWindow(Adw.Window):
         freqs = mc.log_grid(float(g.get("f_lo", mc.GRID_F_LO)),
                             float(g.get("f_hi", mc.GRID_F_HI)),
                             int(g.get("ppo", mc.GRID_PPO)))
-        key_to_ch = {k: i for i, k in
-                     enumerate(self.ch_keys[:self.n_ch])}
+        keys = set(self.ch_keys[:self.n_ch])
 
         def conf(a):
             # stored abstentions are None (JSON has no NaN);
@@ -5937,11 +5966,11 @@ class MeasureWindow(Adw.Window):
                     for v in a]
 
         for t in takes:
-            ch = key_to_ch.get(t.get("channel"))
-            if ch is None:
+            key = t.get("channel")
+            if key not in keys:
                 continue
             rec = ms.TakeRecord(
-                t.get("id"), ch, freqs,
+                t.get("id"), key, freqs,
                 t.get("mag_db_uncal") or [],
                 t.get("delay_ms"), t.get("snr_db"),
                 t.get("peak_dbfs"), int(t.get("clipped") or 0),
@@ -5955,8 +5984,8 @@ class MeasureWindow(Adw.Window):
                 h3_db=conf(t.get("h3_db")),
                 thd_db=conf(t.get("thd_db")),
                 thd_noise_db=conf(t.get("thd_noise_db")))
-            self.session.adopt_take(ch, rec)
-            self._canvas_ids[(ch, rec.id)] = rec.id
+            self.session.adopt_take(key, rec)
+            self._canvas_ids[(key, rec.id)] = rec.id
         self._refresh_all()
 
     def _should_autofit(self, pid):

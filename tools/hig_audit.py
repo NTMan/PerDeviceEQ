@@ -279,10 +279,16 @@ class _FixtureSession:
         ]
 
     def takes_of(self, ch):
-        # channel 0 only: the partner stays empty, so the
-        # summary's ghost path exits on its own first guard
-        # and the mock owes the page nothing further
-        return list(self._recs) if ch == 0 else []
+        # FL only -- the session keeps takes under the targets'
+        # names: the partner stays empty, so the summary's ghost
+        # path exits on its own first guard and the mock owes the
+        # page nothing further
+        return list(self._recs) if ch == "FL" else []
+
+    def set_play_map(self, _pm):
+        # the tabs hand the session their pairing; a lint tool
+        # aims nothing
+        pass
 
     def average_and_spread(self, _ch):
         return None, None

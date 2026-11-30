@@ -890,12 +890,12 @@ def test_a_sweep_is_aimed_at_the_paired_output():
     the sweep has to follow it -- on a card whose outputs are called
     AUX0..AUX9 the ring's own position is not an output index."""
     cfg = ms.SessionConfig(sink="s", source="m", channels=1,
-                           play_map=(6, 7))
+                           play_map={"FL": 6, "FR": 7})
     ses = ms.MeasureSession.__new__(ms.MeasureSession)
     ses.cfg = cfg
     ses.sink_layout = ["AUX%d" % i for i in range(10)]
-    assert ses._channel_map(0) == "AUX6"
-    assert ses._channel_map(1) == "AUX7"
+    assert ses._channel_map("FL") == "AUX6"
+    assert ses._channel_map("FR") == "AUX7"
 
 
 def test_without_a_pairing_the_old_index_for_index_stands():
@@ -912,13 +912,14 @@ def test_an_unpaired_target_has_no_output_to_aim_at():
     curve that came back would look like a measurement while being a
     mixture -- so the map says nothing and take() refuses."""
     cfg = ms.SessionConfig(sink="s", source="m", channels=1,
-                           play_map=(0, None))
+                           play_map={"FL": 0, "FR": None})
     ses = ms.MeasureSession.__new__(ms.MeasureSession)
     ses.cfg = cfg
     ses.sink_layout = ["FL", "FR"]
-    assert ses._channel_map(0) == "FL"
-    assert ses._channel_map(1) is None
-    assert ses._sink_index(1) is None
+    assert ses._channel_map("FL") == "FL"
+    assert ses._channel_map("FR") is None
+    assert ses._sink_index("FR") is None
+    assert ses._sink_index("C") is None     # not in the pairing at all
 
 
 def test_a_session_can_be_handed_the_graph_it_needs():

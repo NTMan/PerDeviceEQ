@@ -71,6 +71,7 @@ def _window(monkeypatch, run_target):
     w.session = types.SimpleNamespace(takes_of=lambda ch: [])
     w._pw_output_channels = lambda node: ["FL", "FR", "RL", "RR"]
     w._measuring = lambda key: M._measuring(w, key)
+    w._key_of = lambda ch: M._key_of(w, ch)
     w._target_is_empty = lambda ch: M._target_is_empty(w, ch)
     for name in ("_recompute_mic", "_rebuild_map_slots",
                  "_rebuild_session", "_refresh_all"):

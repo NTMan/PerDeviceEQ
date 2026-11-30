@@ -1640,6 +1640,7 @@ def test_the_card_draws_no_mean_of_takes_that_do_not_count():
     exec("class Face:\n" + body, ns)
     f = ns["Face"]()
     f.ch_keys = ["FL"]
+    f._key_of = lambda ch: f.ch_keys[ch]   # the session keeps names
     f._partner_ghost = lambda ch: (None, None)
     f._conf_curves = lambda *a: []
     freqs = mc.log_grid()

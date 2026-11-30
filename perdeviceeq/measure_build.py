@@ -409,10 +409,13 @@ def _session_block(session):
     }
 
 
-def commit_take(store, pid, session, ch_index, key, take_id,
+def commit_take(store, pid, session, target, key, take_id,
                 cal=None, source=None, canvas_session=None):
     """Persist ONE accepted take into profile `pid`'s canvas the
-    moment it exists: the core of the interruptible workflow. The
+    moment it exists: the core of the interruptible workflow.
+    `target` is what the session keeps the take under -- the window's
+    target name, the command line's sink index -- and `key` the
+    profile channel it is stored under. The
     canvas and the session entry are created on first use; returns
     {"take": <canvas take id>, "session": <canvas session id>} so
     the caller threads the session id through subsequent commits and
@@ -426,11 +429,11 @@ def commit_take(store, pid, session, ch_index, key, take_id,
     prof = store.get(pid)
     if prof is None:
         raise KeyError("no profile %s" % pid)
-    rec = next((r for r in session.takes_of(ch_index)
+    rec = next((r for r in session.takes_of(target)
                 if r.id == take_id), None)
     if rec is None:
         raise KeyError("no take %r on channel %r"
-                       % (take_id, ch_index))
+                       % (take_id, target))
     prof = dict(prof)
     src = source or {}
     ident = session.source_ident
