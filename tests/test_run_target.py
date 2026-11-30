@@ -73,6 +73,7 @@ def _window(monkeypatch, run_target):
     w._measuring = lambda key: M._measuring(w, key)
     w._key_of = lambda ch: M._key_of(w, ch)
     w._target_is_empty = lambda ch: M._target_is_empty(w, ch)
+    w._dress_del_button = lambda: M._dress_del_button(w)
     for name in ("_recompute_mic", "_rebuild_map_slots",
                  "_rebuild_session", "_refresh_all"):
         setattr(w, name, lambda *a: None)

@@ -69,7 +69,8 @@ def _window(monkeypatch, keys, cmap, pins=None):
         _add_btn=_Button(), _del_btn=_Button())
     w.parent = types.SimpleNamespace(store=_Store(cmap, pins or {}))
     w._pw_output_channels = lambda node: ["FL", "FR"]
-    for name in ("_measuring", "_key_of", "_target_is_empty"):
+    for name in ("_measuring", "_key_of", "_target_is_empty",
+                 "_dress_del_button"):
         setattr(w, name,
                 (lambda n: lambda *a: getattr(M, n)(w, *a))(name))
     return w

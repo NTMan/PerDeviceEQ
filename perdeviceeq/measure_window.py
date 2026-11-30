@@ -4406,11 +4406,23 @@ class MeasureWindow(Adw.Window):
             "Choose the output a target plays on -- a target already "
             "here MOVES to it" if free else
             "Every output channel already carries a target")
+        self._dress_del_button()
+
+    def _dress_del_button(self):
+        """The x answers for the target IN VIEW, so a pick dresses it
+        too (_select_channel).
+
+        Dressed only with the +, it went on answering for whichever
+        target was in view when the + was last dressed: after a take
+        on FL, picking FR left it dead with "This target has
+        measurements" on a target that had none. The other way round
+        it stood live over a target with takes, and a click did
+        nothing -- _del_pair asks again."""
         rm = getattr(self, "_del_btn", None)
         if rm is None:
             return
         ch = self._selected_ch
-        key = self.ch_keys[ch] if 0 <= ch < len(self.ch_keys) else None
+        key = self._key_of(ch)
         empty = key is not None and self._target_is_empty(ch)
         rm.set_sensitive(empty)
         rm.set_tooltip_text(
@@ -4576,6 +4588,7 @@ class MeasureWindow(Adw.Window):
         # rebuild from somewhere nobody chose.
         self._map_pick = None
         self._rebuild_ack = False
+        self._dress_del_button()
         self._sync_relevel()
         self._sync_level_fader()
         self._ladder_repaint()
