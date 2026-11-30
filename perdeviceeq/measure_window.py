@@ -239,6 +239,12 @@ class MeasureWindow(Adw.Window):
         self._pending_port = None   # an input awaiting its profile
         self._pending_out = None    # an output awaiting its profile
         self._busy = False
+        # THE TARGET A TAKE OR A LEVEL WALK IS SWEEPING, by name, from
+        # the press to the end of the run; None between runs and for a
+        # ladder, which plays nothing. Its output is the run's route:
+        # the target cannot be removed or moved while it is measured
+        # (_measuring).
+        self._run_target = None
         # ONE STOP FOR THE ONE LONG THING THAT CAN BE RUNNING: only a
         # single job runs at a time (_busy guards that), so the flag
         # means "the hand has asked the running job to stop" and every
@@ -4354,6 +4360,11 @@ class MeasureWindow(Adw.Window):
         have = list(self.ch_keys)
         menu = Gio.Menu()
         for target in have + [t for t in eq.TARGETS if t not in have]:
+            # a target being measured is not offered: choosing an
+            # output for it MOVES it, and its sweep is already playing
+            # through the one it has
+            if self._measuring(target):
+                continue
             sub = Gio.Menu()
             for ch in free:
                 item = Gio.MenuItem.new(ch, None)
@@ -4372,12 +4383,24 @@ class MeasureWindow(Adw.Window):
         if rm is None:
             return
         ch = self._selected_ch
-        empty = (0 <= ch < len(self.ch_keys)
-                 and self._target_is_empty(ch))
+        key = self.ch_keys[ch] if 0 <= ch < len(self.ch_keys) else None
+        empty = key is not None and self._target_is_empty(ch)
         rm.set_sensitive(empty)
         rm.set_tooltip_text(
             "Remove this target" if empty else
+            "This target is being measured" if self._measuring(key) else
             "This target has measurements -- delete its takes first")
+
+    def _measuring(self, key):
+        """A take or a level walk is sweeping this target now.
+
+        Its output is the run's route. On a target with no takes yet
+        the x was live through its first sweep, and removing the
+        target there lost the take ("Measurement failed: expected str,
+        bytes or os.PathLike object, not NoneType"); moving it with
+        the + lost it the same way. Both rebuild the session the take
+        is running in."""
+        return key is not None and key == self._run_target
 
     def _target_is_empty(self, ch):
         """Nothing has been measured or typed on this target.
@@ -4385,7 +4408,9 @@ class MeasureWindow(Adw.Window):
         Takes, bands and a balance all count: a target carries the
         takes of this sitting and whatever curve the main window has on
         it, and none of it is something a stray click should be able
-        to erase."""
+        to erase. So does the sweep playing on it now."""
+        if 0 <= ch < len(self.ch_keys) and self._measuring(self.ch_keys[ch]):
+            return False
         if self.session is not None and self.session.takes_of(ch):
             return False
         key = self.ch_keys[ch] if 0 <= ch < len(self.ch_keys) else None
@@ -5361,6 +5386,7 @@ class MeasureWindow(Adw.Window):
         self._stop_asked = False
         self._walk_why = None
         self._arm_walk(level_only)
+        self._run_target = self.ch_keys[ch]
         self._busy = True
         self._set_row_sensitive(False)
         self._update_pult()
@@ -5738,6 +5764,7 @@ class MeasureWindow(Adw.Window):
 
     def _measure_done(self, ch, result):
         self._busy = False
+        self._run_target = None
         self._walk_live = False
         self._map_partial = []
         # AND THE FRAME, by the same law as everywhere in this window:
@@ -5790,6 +5817,9 @@ class MeasureWindow(Adw.Window):
     def _set_row_sensitive(self, on):
         if self.tabs is not None:
             self.tabs.set_sensitive(on)
+        # the + and the x beside the tabs answer for the target a run
+        # is measuring, and a run has just started or ended
+        self._dress_add_button()
 
     # ---- the incremental contract ------------------------------------
     def _ensure_pid(self):

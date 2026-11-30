@@ -64,6 +64,8 @@ def _win(keys, edit_pid=None, profiles=None, takes=()):
     w.parent.store = _Store(profiles)
     w.session = _Obj()
     w.session.takes_of = lambda ch: list(takes)
+    w._run_target = None
+    w._measuring = lambda key: mw.MeasureWindow._measuring(w, key)
     w._target_is_empty = lambda ch: mw.MeasureWindow._target_is_empty(
         w, ch)
     w._pw_output_channels = lambda node: ["FL", "FR"]
