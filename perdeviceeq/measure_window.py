@@ -245,6 +245,12 @@ class MeasureWindow(Adw.Window):
         # the target cannot be removed or moved while it is measured
         # (_measuring).
         self._run_target = None
+        # AND THE CAPTURE COLUMN THE RUN LISTENS ON, over the same span:
+        # the column that captures a take's or a walk's target, the one
+        # a ladder walks. The run's input route: it cannot be taken
+        # back while the run listens there (_listening), and the run's
+        # target cannot be pointed at another one.
+        self._run_col = None
         # ONE STOP FOR THE ONE LONG THING THAT CAN BE RUNNING: only a
         # single job runs at a time (_busy guards that), so the flag
         # means "the hand has asked the running job to stop" and every
@@ -3115,7 +3121,13 @@ class MeasureWindow(Adw.Window):
         going away with it -- an output that leaves is an output
         that leaves, whether a profile switch or a pulled cable
         took it, and the window already has one banner and one
-        heartbeat for that."""
+        heartbeat for that.
+
+        Vetoed while a run is on, as the output's pick is: the list is
+        insensitive then (_lock_baked_rows), this is the second lock
+        on the same door."""
+        if self._busy:
+            return False
         if pw_backend.is_card_entry(node):
             return self._switch_card_for(node)
         if self._mic_gone:
@@ -3387,7 +3399,7 @@ class MeasureWindow(Adw.Window):
         """And takes it back. The record goes with it, calibration and
         sensitivity included: his call, and the price is one file to
         re-choose and one ladder to re-walk."""
-        if col not in self.mic_cols:
+        if col not in self.mic_cols or self._listening(col):
             return
         self.mic_cols = [c for c in self.mic_cols if c != col]
         self.cal.pop(col, None)
@@ -3818,13 +3830,10 @@ class MeasureWindow(Adw.Window):
         rm = Gtk.Button(icon_name="window-close-symbolic",
                         valign=Gtk.Align.CENTER)
         rm.add_css_class("flat")
-        rm.set_tooltip_text(
-            "Take this capture channel back. Its calibration and its "
-            "measured sensitivity go with it.")
-        rm.set_sensitive(self.mic_col is not None)
         rm.connect("clicked", lambda _b: self._undeclare_col(
             self.mic_col))
         end.append(rm)
+        self._col_rm = rm
         add = Gtk.MenuButton(icon_name="tab-new-symbolic",
                              valign=Gtk.Align.CENTER)
         add.add_css_class("flat")
@@ -3843,10 +3852,37 @@ class MeasureWindow(Adw.Window):
         # open this. The popover already offers the whole vocabulary
         # for the same reason.
         add.set_sensitive(bool(self.mic_ch))
-        add.set_popover(self._col_add_popover())
         end.append(add)
+        self._col_add = add
+        self._dress_col_buttons()
         row.set_child(box)
         return row
+
+    def _dress_col_buttons(self):
+        """The x answers for the column in view, the add for every
+        target, and both for the run's input route: the column it
+        listens on cannot be taken back, and its target cannot be
+        pointed at another one. Run at the build, at the start and the
+        end of a run (_set_row_sensitive), and when another column is
+        brought into view."""
+        rm = getattr(self, "_col_rm", None)
+        if rm is not None:
+            held = self._listening(self.mic_col)
+            rm.set_sensitive(self.mic_col is not None and not held)
+            rm.set_tooltip_text(
+                "A run is listening on this capture channel" if held
+                else "Take this capture channel back. Its calibration "
+                "and its measured sensitivity go with it.")
+        add = getattr(self, "_col_add", None)
+        if add is not None:
+            add.set_popover(self._col_add_popover())
+
+    def _listening(self, col):
+        """A take, a level walk or a ladder is listening on this
+        capture column now. Its input route: taken back mid-take, the
+        column left the take stored with no calibration; a ladder
+        walking it wrote its answer to a column that was gone."""
+        return col is not None and col == self._run_col
 
     def _label_of_col(self, col):
         labels = self._mic_labels()
@@ -3861,6 +3897,7 @@ class MeasureWindow(Adw.Window):
             return
         self.mic_col = col
         self._rebuild_cal_row()
+        self._dress_col_buttons()
         self._update_pult()
 
     def _col_add_popover(self):
@@ -3886,6 +3923,11 @@ class MeasureWindow(Adw.Window):
             getattr(box, "set_margin_" + side)(6)
         have = list(self.ch_keys)
         for key in have + [t for t in eq.TARGETS if t not in have]:
+            # a target being measured is not offered: pointing a
+            # capsule at it moves its input, and its sweep is already
+            # being captured on the one it has
+            if self._measuring(key):
+                continue
             mb = Gtk.MenuButton(label=key)
             mb.add_css_class("flat")
             mb.set_direction(Gtk.ArrowType.RIGHT)
@@ -4796,6 +4838,7 @@ class MeasureWindow(Adw.Window):
             self._error("Pick a measurement mic first.")
             return
         self._stop_asked = False
+        self._run_col = self.mic_col
         self._busy = True
         self._set_row_sensitive(False)
         self._update_pult()
@@ -4844,6 +4887,7 @@ class MeasureWindow(Adw.Window):
         M62's IN 1 at full gain in GNOME Settings and in the meter,
         under a fader showing 10, after "Gain left where it was"."""
         self._busy = False
+        self._run_col = None
         self._set_row_sensitive(True)
         self._update_pult()
         v = out["verdict"]
@@ -5159,7 +5203,10 @@ class MeasureWindow(Adw.Window):
         which is an array bound rather than a policy: one line, and
         it cannot be wrong about a rebuilt session."""
         have = bool(self.sources or self.mic_picker.core.node)
-        self.source_dd.set_sensitive(have)
+        # mid-sweep the microphone is no more a choice than the output
+        # is (_update_pult): a pick moves the card's input to the jack
+        # it names and builds a new session, under the capture running
+        self.source_dd.set_sensitive(have and not self._busy)
         self._refresh_gain()
         self.source_dd.set_tooltip_text(None)
 
@@ -5439,6 +5486,7 @@ class MeasureWindow(Adw.Window):
         self._walk_why = None
         self._arm_walk(level_only)
         self._run_target = self.ch_keys[ch]
+        self._run_col = self.mic_of.get(ch)
         self._busy = True
         self._set_row_sensitive(False)
         self._update_pult()
@@ -5818,6 +5866,7 @@ class MeasureWindow(Adw.Window):
     def _measure_done(self, ch, result):
         self._busy = False
         self._run_target = None
+        self._run_col = None
         self._walk_live = False
         self._map_partial = []
         # AND THE FRAME, by the same law as everywhere in this window:
@@ -5871,8 +5920,10 @@ class MeasureWindow(Adw.Window):
         if self.tabs is not None:
             self.tabs.set_sensitive(on)
         # the + and the x beside the tabs answer for the target a run
-        # is measuring, and a run has just started or ended
+        # is measuring, the capture strip's for the column it listens
+        # on, and a run has just started or ended
         self._dress_add_button()
+        self._dress_col_buttons()
 
     # ---- the incremental contract ------------------------------------
     def _ensure_pid(self):

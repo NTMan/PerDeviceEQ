@@ -257,8 +257,9 @@ def test_pointing_a_capsule_reads_the_passports_again():
     """Which column hears a target is a condition of its passport, and
     pointing a capsule, or taking one back, changes it."""
     w = types.SimpleNamespace(mic_ch=2, mic_cols=[0, 1], mic_col=0,
-                              cal={}, _takes_pending=None)
+                              cal={}, _takes_pending=None, _run_col=None)
     synced = []
+    w._listening = lambda col: mw.MeasureWindow._listening(w, col)
     w._stored_takes = lambda: {}
     w._persist_mic = lambda by_hand=False: None
     for name in ("_recompute_mic", "_rebuild_map_slots", "_update_pult"):
