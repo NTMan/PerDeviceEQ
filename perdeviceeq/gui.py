@@ -4185,8 +4185,30 @@ class EqApplication(Adw.Application):
             w.close()
 
 
+def _owner_pid(name):
+    """The pid of the process owning `name` on the session bus, or
+    None when the bus will not say."""
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        res = bus.call_sync(
+            "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus", "GetConnectionUnixProcessID",
+            GLib.Variant("(s)", (name,)), GLib.VariantType("(u)"),
+            Gio.DBusCallFlags.NONE, 1000, None)
+        return int(res.unpack()[0])
+    except Exception:
+        return None
+
+
 def launch_gui():
-    """Entry point used by the launcher: run the Adw application."""
+    """Entry point used by the launcher: run the Adw application.
+
+    A launch while the application is already running only hands the
+    activation to it and ends -- at once, exit 0. Said nowhere, it
+    looked like a program that would not start: a first instance that
+    had died building its window stayed up without one, owning the
+    name, and took every later launch without a word (field). So the
+    launch says where it went."""
     import signal
     try:                      # `kill -USR1 <pid>` dumps a live stack to stderr
         import faulthandler
@@ -4196,4 +4218,17 @@ def launch_gui():
     app = EqApplication()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: app.end_by_signal())
-    return app.run(None)
+    # asked before run(): a remote instance is no longer registered
+    # once run() has handed over, and is_remote then only complains
+    remote = False
+    try:
+        remote = bool(app.register(None)) and app.get_is_remote()
+    except Exception:          # run() reports a failed registration
+        pass
+    rc = app.run(None)
+    if remote:
+        pid = _owner_pid(APP_ID)
+        print("per-device-eq: already running%s; asked it to show its "
+              "window" % (" (pid %d)" % pid if pid else ""),
+              file=sys.stderr)
+    return rc

@@ -115,6 +115,8 @@ listener, headroom that never lies.
     was walked on the output, the microphone and the capture channel in
     the window. Walked on another, the fader is yours, and a line under
     it says which passport and what differs until it is walked again.
+  - A launch while the program is already running says so, with the
+    running one's pid, instead of ending without a word.
 - A reference profile and a comparison of desktop speakers (iLoud Micro
   Monitor, NUX AXON 3, Adam D3V) with and without the sub. Waiting on a
   place for the sub: a room notch of about 20 dB at 40-41 Hz.
