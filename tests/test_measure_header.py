@@ -38,7 +38,14 @@ def test_header_and_name_survive_layout_switch():
     header = b.get_object("header_bar")
     row = b.get_object("transport")
     win = Adw.Window(default_width=480, default_height=600)
-    win.set_content(b.get_object("content"))
+    # A virtual screen can be narrower than the wide layout. Size the
+    # content inside a viewport so the window can stay on that screen.
+    content = b.get_object("content")
+    viewport = Gtk.ScrolledWindow()
+    viewport.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.EXTERNAL)
+    viewport.set_child(content)
+    win.set_content(viewport)
+    channel = b.get_object("channel_host")
     picked = []
     tabs, more = mw.MeasureWindow._channel_strip(
         None, row, picked.append, inline=True)
@@ -50,7 +57,10 @@ def test_header_and_name_survive_layout_switch():
         _until(lambda: more.get_mapped())
         assert row.is_ancestor(header)
         assert not name.is_ancestor(header)
-        assert win.get_width() <= 480
+        assert 0 < content.get_width() <= 480
+        page = name.get_ancestor(Gtk.ScrolledWindow)
+        assert page not in (None, viewport)
+        assert channel.get_ancestor(Gtk.ScrolledWindow) == page
         more.popup()
         pop = more.get_popover()
         _until(pop.get_mapped)
@@ -59,8 +69,13 @@ def test_header_and_name_survive_layout_switch():
         assert picked == [eq.TARGETS[-1]]
         assert tabs.selected == picked[0]
         b.get_object("mlv").set_layout_name("wide")
-        win.set_default_size(1080, 710)
-        _until(lambda: win.get_width() >= 940 and name.get_mapped())
+        content.set_size_request(1080, 710)
+        _until(lambda: content.get_width() >= 940)
+        _until(name.get_mapped)
+        left = name.get_ancestor(Gtk.ScrolledWindow)
+        right = channel.get_ancestor(Gtk.ScrolledWindow)
+        assert left not in (None, viewport)
+        assert right not in (None, viewport, left)
         assert name.get_text() == "Long profile name " * 12
         assert row.get_mapped()
         tabs.rebuild(["FL", "FR"])
