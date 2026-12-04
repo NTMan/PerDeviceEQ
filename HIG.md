@@ -37,10 +37,12 @@ the ComboRows became action rows with flat menu-button
 suffixes, the Capsules row is gone, and one calibration row
 serves the capture channel in view; the ring, its Gtk.Grid
 transport and the left-edge fader are gone too -- the fader is
-a row under Output with the auto-level button beside it, and
-play and stop are a centred box in the last card. The planned
-Profile name row is an editable label in the header. The
-entries below keep their verdicts as history.
+a row under Output. The profile name is a single-line entry above
+the microphone. Both layouts keep targets on the left of the
+header and level search, Play and Stop on the right. A status icon
+sits between them, with a one-line summary in wide windows. A tooltip
+supplies any missing detail. Output tabs belong to the rig. The entries
+below keep their verdicts as history.
 
 - Header bar: undo/redo linked pair -- borrowed (HeaderBar
   history pattern). Sink dropdown + pin toggle: [Mikhail]

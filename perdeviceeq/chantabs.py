@@ -1,12 +1,8 @@
 """One channel row, for both windows.
 
-A tab is a PAIR: a channel of the card and a channel of the profile.
-Which of the two names a window leads with is not a setting -- it falls
-out of the data. The main window's keys are SINK channels, because it
-edits the correction an OUTPUT plays; the measurement window's keys are
-TARGETS, because it measures a side of a transducer. Either way the KEY
-leads and its partner sits under it in small type, and only when the two
-names differ, since FL over FL is noise.
+A channel tab can show its partner underneath if their names differ.
+The measurement header instead puts a count next to each target,
+so the title bar stays one line high.
 
 The row also carries a STATUS BUBBLE per tab. That is the ring's own
 invention and the one thing worth keeping from it: how many clean takes
@@ -66,7 +62,8 @@ class ChannelTabs:
     it meaning "a person did this".
     """
 
-    def __init__(self, box, on_pick):
+    def __init__(self, box, on_pick, *, inline=False):
+        self._inline = inline
         _install_css()
         self.box = box
         self._on_pick = on_pick
@@ -101,6 +98,9 @@ class ChannelTabs:
                 btn = Gtk.ToggleButton()
                 body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
                                spacing=0)
+                if self._inline:
+                    body.set_orientation(Gtk.Orientation.HORIZONTAL)
+                    body.set_spacing(6)
                 body.set_valign(Gtk.Align.CENTER)
                 lbl = Gtk.Label(label=key)
                 body.append(lbl)

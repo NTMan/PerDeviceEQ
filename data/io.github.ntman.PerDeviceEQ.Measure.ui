@@ -1,27 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!--
-  per-device-eq measurement window skeleton (GtkBuilder).
-
-  The DEVICE is fixed (the window measures one sink), so the header just
-  names it. The content is an AdwMultiLayoutView with two declarative
-  arrangements of the same seven blocks, the upstream-blessed way to
-  do adaptive layouts instead of reparenting by hand:
-
-    narrow  one clamped column inside one page scroller: the rig
-            (output and mic with their faders, the calibration
-            library), the measurement group (tabs, capture column,
-            its calibration, the transport), the selected channel's
-            takes, the EQ-range strip. Everything scrolls as one.
-
-    wide    two columns: the left (rig, measurement group)
-            is pinned with no scroll of its own; the right (takes +
-            EQ range) carries the single scroller, its bar at the
-            window edge.
-
-  The breakpoint in code only flips layout-name. Everything dynamic is
-  built in code and dropped into the *_host containers and *_controls
-  boxes (perdeviceeq/measure_window.py).
--->
+<!-- Shared header, one page or two independently scrolling columns. -->
 <interface>
   <requires lib="gtk" version="4.0"/>
   <requires lib="libadwaita" version="1.6"/>
@@ -30,9 +8,9 @@
     <child type="top">
       <object class="AdwHeaderBar" id="header_bar">
         <property name="title-widget">
-          <object class="GtkEditableLabel" id="name_row">
-            <property name="valign">center</property>
-            <property name="max-width-chars">28</property>
+          <object class="GtkBox" id="transport">
+            <property name="spacing">6</property>
+            <property name="hexpand">true</property>
           </object>
         </property>
       </object>
@@ -68,6 +46,11 @@
                       <object class="GtkBox">
                         <property name="orientation">vertical</property>
                         <property name="spacing">18</property>
+                        <child>
+                          <object class="AdwLayoutSlot">
+                            <property name="id">profile</property>
+                          </object>
+                        </child>
                         <child>
                           <object class="AdwLayoutSlot">
                             <property name="id">mic</property>
@@ -124,6 +107,11 @@
                         <property name="margin-end">6</property>
                     <child>
                       <object class="AdwLayoutSlot">
+                        <property name="id">profile</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="AdwLayoutSlot">
                         <property name="id">mic</property>
                       </object>
                     </child>
@@ -163,7 +151,16 @@
           </object>
         </child>
 
-        <!-- the seven blocks, slotted into whichever layout is active -->
+        <!-- Shared children of the two layouts -->
+        <child type="profile">
+          <object class="AdwPreferencesGroup">
+            <child>
+              <object class="AdwEntryRow" id="name_row">
+                <property name="title" translatable="yes">Profile name</property>
+              </object>
+            </child>
+          </object>
+        </child>
         <child type="mic">
           <!-- TWO cards, in the order a rig is set up. The microphone
                is settled FIRST and knows nothing about targets or
@@ -205,8 +202,6 @@
     </child>
   </object>
 
-  <!-- built here, PLACED by the window: it belongs between the targets
-       and the play/stop row, which are built in code -->
   <object class="AdwPreferencesGroup" id="out_group">
     <child>
       <object class="AdwActionRow" id="sink_row">
@@ -222,7 +217,7 @@
       </object>
     </child>
     <child>
-      <object class="AdwPreferencesRow" id="tabs_host">
+      <object class="AdwPreferencesRow" id="outputs_host">
         <property name="activatable">false</property>
       </object>
     </child>

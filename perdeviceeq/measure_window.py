@@ -1,12 +1,8 @@
 # -*- coding: utf-8 -*-
 """GTK4 / libadwaita measurement wizard window (ROADMAP increment 4).
 
-A per-sink modal: pick the measurement mic and its per-channel cal above
-a GNOME-"Test Speakers"-style ring, click a speaker to run one sweep on
-that channel, watch the takes accumulate per channel below (mini FR
-curve, SNR, clip flag) and delete the bad ones, and once each channel has
-three clean takes build a profile and switch the main editor to it so the
-result is heard at once.
+The header acts on the selected profile target. The microphone and
+output cards describe the rig independently of that selection.
 
 This is a thin VIEW: all the real work is in tested, GTK-free modules --
 measure_session (one sweep -> TakeOutcome, spread, discard, quality),
@@ -194,13 +190,7 @@ class MeasureWindow(Adw.Window):
         # sources are read a few lines below, _sink_present later.
         self._pw = pw_backend.backend()
         self._pw_unsub = None
-        # The ring is TARGETS -- the sides of the transducer this
-        # profile describes -- not the channels of whatever card is
-        # selected. It used to be the sink's channels, which is how a
-        # ten-channel card put AUX0 in a take's passport and how a
-        # two-channel one left ten speakers on the ring behind it.
-        # A profile that declares none is born from the SINK, a few
-        # lines below once the graph has been read.
+        # An existing profile owns its target list, even when empty.
         prof = self.edit_prof or {}
         self.ch_keys = list(prof.get("ch_keys")
                             or list((prof.get("channels") or {})))
@@ -217,12 +207,9 @@ class MeasureWindow(Adw.Window):
         debug.timing("pw.update (a dump)", _t)
         self.sources = pw_backend.list_capture_entries_from(
             self._pw.sources)
-        if not self.ch_keys:
-            # BORN FROM THE SINK: the channels this card names
-            # spatially are the ones it has declared, and a profile
-            # measured here describes those sides. A card offering
-            # only AUX0..AUXn has declared nothing, so it starts
-            # empty and the hand pairs it -- once, for that sink.
+        if not edit_pid:
+            # Seed a new profile from named positions. AUX has no
+            # spatial meaning until the user assigns a channel.
             self.ch_keys = eq.spatial_targets(
                 self._pw_output_channels(self.sink_node))
             self.n_ch = len(self.ch_keys)
@@ -309,6 +296,9 @@ class MeasureWindow(Adw.Window):
         debug.timing("_ensure_session", _t)
         _t = time.monotonic()
         self._refresh_all()
+        self.name_row.set_position(0)
+        self.set_focus(self.tabs.widget(self._key_of(self._selected_ch))
+                       or self._add_btn)
         debug.timing("_refresh_all", _t)
         debug.timing("MeasureWindow total", _born)
         self._pw_unsub = self._pw.subscribe(self._on_pw_state)
@@ -333,8 +323,7 @@ class MeasureWindow(Adw.Window):
         self.set_content(b.get_object("content"))
         # ---- adaptive layout. Adw.MultiLayoutView owns both
         # arrangements declaratively (narrow single column / wide two
-        # columns with a pinned left side and the single scroller on
-        # the right); the breakpoint only names which one applies.
+        # independently scrolling columns); the breakpoint only names which one applies.
         # No reparenting in allocation callbacks, no scroller games:
         # the upstream-blessed pattern.
         mlv = b.get_object("mlv")
@@ -343,17 +332,8 @@ class MeasureWindow(Adw.Window):
         bp.add_setter(mlv, "layout-name", "wide")
         self.add_breakpoint(bp)
 
-        # the sink is a choice, not a sentence, and it IS the
-        # window's title -- the same centered picker grammar as
-        # the main window's device picker, minus following. New
-        # profiles arrive with the main window's sink; edits
-        # arrive with the profile's own home; this switches to
-        # any other route without losing the sitting.
         self.gone_banner = b.get_object("gone_banner")
         self.mic_banner = b.get_object("mic_banner")
-        # the output picker sits in the CONTENT now, above its own
-        # fader, and the header carries the profile's name instead --
-        # a control belongs beside the thing it moves
         self.sink_dd = b.get_object("sink_row")
         self.picker = NodeMenu(b.get_object("sink_row_btn"),
                                self._on_sink_pick,
@@ -364,64 +344,31 @@ class MeasureWindow(Adw.Window):
         self.name_row = b.get_object("name_row")
         self.name_row.set_text(
             (self.edit_prof or {}).get("name") or self.sink_desc)
-        # the header used to be the output picker; the picker moved to
-        # its fader, so the header says WHICH PROFILE this is -- edited
-        # below, shown above
-        # the name is edited IN the header, not in a row that repeats
-        # it: one field, in the place the eye already reads for "which
-        # profile is this". A GtkEditableLabel is a Gtk.Editable, so
-        # get_text and set_text read the same as the row's did.
+        self.name_row.set_tooltip_text(self.name_row.get_text())
+        self.name_row.connect("changed", lambda row:
+                              row.set_tooltip_text(row.get_text()))
 
         self._build_mic_controls(b.get_object("source_row"),
                                  b.get_object("source_row_btn"),
                                  b.get_object("mic_group"))
 
-        # the slot itself, with no wrapper of its own: an extra box
-        # with 12 of margin made this card narrower than the rig card
-        # beside it, and two cards on one page must share an edge
-        ring_host = b.get_object("ring_host")
-        ring_host.set_orientation(Gtk.Orientation.VERTICAL)
-        # it carries a single child, so this only ever mattered when
-        # it carried more; kept at the page's own eighteen so it
-        # cannot reintroduce a stray gap if something is added
-        ring_host.set_spacing(18)
-        # EIGHTEEN, the same as the outer column puts between slots.
-        # This box used to hold the ring and a label under it, where a
-        # tight six was right; it holds cards now, and the odd one out
-        # was visible at once -- a wide gap above the targets and a
-        # narrow one below them, in a page whose whole point is that
-        # the cards read as one sequence.
-        ring_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
-                           spacing=18)
-        # the ring centers in the space RIGHT of the fader, and
-        # the status line below shares that axis (its lead bin
-        # is size-grouped with the fader)
-        ring_col.set_hexpand(True)
         self._build_measure_col()
-        # HIS ORDER, and it is a dependency rather than a taste: the
-        # microphone is settled first and knows nothing about targets;
-        # the target comes next, because without one there is nothing
-        # to play to; the output and its level after that; and play
-        # and stop last, when everything is prepared. The output card
-        # is built in the ui file and placed here, since only this
-        # knows where the targets and the transport rows are.
-        # THE TARGETS RIDE IN THE SINK'S CARD, between its picker and
-        # its level, the same shape the microphone's card has: pick the
-        # thing, then say which of its channels, then the one number
-        # that moves. They had a card of their own, which said they
-        # were a third thing beside the microphone and the output --
-        # but a target is a channel OF the sink, so this is where the
-        # eye already looks for it.
-        #
-        # ONE DIFFERENCE FROM THE MIC CARD, and it must not be implied
-        # away: the level below is NOT per target. The mic card's rows
-        # follow the tab above them; the sweep level is one number for
-        # the rig, and its own row says so.
-        b.get_object("tabs_host").set_child(self._tab_box)
-        self._tab_row = b.get_object("tabs_host")
-        ring_col.append(b.get_object("out_group"))
-        ring_col.append(self._act_grp)
-        ring_host.append(ring_col)
+        transport = b.get_object("transport")
+        transport.append(self._tab_box)
+        self._build_status()
+        # Keep the controls at the right edge even when idle.
+        report = Gtk.Box(hexpand=True, halign=Gtk.Align.CENTER)
+        report.append(self._status)
+        transport.append(report)
+        for button in (self.relevel_btn, self.play_btn, self.stop_btn):
+            transport.append(button)
+        self.stop_btn.set_margin_end(12)
+        bp.add_setter(self._status_summary, "visible", True)
+        ring = b.get_object("ring_host")
+        ring.set_orientation(Gtk.Orientation.VERTICAL)
+        ring.set_spacing(18)
+        b.get_object("outputs_host").set_child(self._output_row)
+        ring.append(b.get_object("out_group"))
         # Each fader under the picker it belongs to: the output level
         # below the output, the input gain below the input. They used
         # to flank the ring, and the reason they were kept apart --
@@ -438,7 +385,6 @@ class MeasureWindow(Adw.Window):
         vbox.set_margin_top(6)
         vbox.set_margin_bottom(6)
         vbox.append(self.vol_spin)
-        vbox.append(self.relevel_btn)
         # THE LINE UNDER THE FADER, there only while a passport was
         # walked on another rig than the one in this window. Built as
         # the line under the gain fader is, so the two cards read alike.
@@ -475,35 +421,6 @@ class MeasureWindow(Adw.Window):
         # deleted, so the mic card keeps its shape if it is ever wanted
         # back.
         b.get_object("gain_host").set_visible(False)
-        # the lead bin stays: it kept the status line clear of the
-        # fader column, and with the faders gone from the sides it is
-        # simply empty
-        # The architect's word on the walk: auto-level rides
-        # SECOND, right after the fader -- the two speak the
-        # same language. The widget keeps its settled home
-        # under the fader; the jump is focus-only: Tab off the
-        # fader lands on auto-level, and from there the natural
-        # order takes over.
-
-        def _tab(kv, back_to, fwd_to):
-            def on_key(_c, keyval, _code, state):
-                shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
-                if keyval == Gdk.KEY_Tab and not shift:
-                    return fwd_to()
-                if (keyval == Gdk.KEY_ISO_Left_Tab
-                        or (keyval == Gdk.KEY_Tab and shift)):
-                    return back_to()
-                return False
-            c = Gtk.EventControllerKey()
-            c.connect("key-pressed", on_key)
-            kv.add_controller(c)
-
-        _tab(self.vol_spin,
-             back_to=lambda: False,
-             fwd_to=lambda: self.relevel_btn.grab_focus())
-        _tab(self.relevel_btn,
-             back_to=lambda: self.vol_spin.grab_focus(),
-             fwd_to=lambda: False)
         self._rebuild_map_slots()
 
         _t = time.monotonic()
@@ -554,62 +471,81 @@ class MeasureWindow(Adw.Window):
         self._recompute_mic()
         self._rebuild_cal_row()
 
+    def _channel_strip(self, row, pick, *, inline=False):
+        """Overflow must not set the minimum width of the window."""
+        box = Gtk.Box(valign=Gtk.Align.CENTER)
+        view = Gtk.ScrolledWindow(hexpand=not inline, min_content_width=60,
+                                  propagate_natural_width=inline)
+        view.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
+        view.set_child(box)
+        row.append(view)
+        more = Gtk.MenuButton(icon_name="view-more-symbolic", visible=False,
+                              tooltip_text="All targets" if inline else
+                              "All output channels", valign=Gtk.Align.CENTER)
+        more.add_css_class("flat")
+        row.append(more)
+        adj = view.get_hadjustment()
+
+        def reveal():
+            btn = tabs.widget(tabs.selected)
+            if btn and btn.get_width():
+                ok, rect = btn.compute_bounds(box)
+                if ok:
+                    adj.clamp_page(rect.get_x(), rect.get_x() + rect.get_width())
+            return False
+
+        def select(key):
+            pick(key)
+            GLib.idle_add(reveal)
+
+        tabs = chantabs.ChannelTabs(box, select, inline=inline)
+
+        def overflow(_adj):
+            width = adj.get_page_size()
+            if more.get_visible():
+                width += more.get_width() + row.get_spacing()
+            more.set_visible(adj.get_upper() > width and width > 0)
+            reveal()
+
+        adj.connect("changed", overflow)
+        pop = Gtk.Popover()
+        more.set_popover(pop)
+
+        def choose(_button, key):
+            pop.popdown()
+            if key in tabs.keys and more.get_sensitive():
+                tabs.select(key)
+                select(key)
+
+        def fill(_pop):
+            choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            for key in tabs.keys:
+                btn = Gtk.Button(label=key)
+                btn.add_css_class("flat")
+                if key == tabs.selected:
+                    btn.add_css_class("accent")
+                btn.connect("clicked", choose, key)
+                choices.append(btn)
+            scroll = Gtk.ScrolledWindow(max_content_height=360,
+                                        propagate_natural_height=True,
+                                        propagate_natural_width=True)
+            scroll.set_child(choices)
+            pop.set_child(scroll)
+
+        pop.connect("show", fill)
+        return tabs, more
+
     def _build_measure_col(self):
-        """The rows this window owns: the target tabs, the transport,
-        and the two faders. Each is CARDED by the window, not here.
-
-        This was a RING -- a disc with a speaker per channel placed by
-        compass angle. It went for a reason that killed the idea rather
-        than the drawing: a target is the normalisation of a physical
-        channel, and half the cards in this app answer AUX0..AUX9,
-        which has no place in space at all. A bus number cannot be
-        drawn around a listener. And the ring's own count of tabs came
-        from the CARD, so a two-channel profile on a ten-channel card
-        showed ten speakers -- his first and best argument against it,
-        which no amount of geometry answered.
-
-        What the ring did carry and this keeps: the count bubble in
-        three tones, and the transport standing still while the row
-        above it changes shape.
-        """
-        # THE ROWS, NOT THE CARDS. This builds the tab row, the
-        # transport and the two faders; where each lands is the
-        # window's business, because only it knows the order the page
-        # is read in. The tabs went to the sink's card, the capture
-        # rows to the microphone's, and the transport keeps a card of
-        # its own at the bottom.
-        # the same arrangement as the main window's tab row: the tabs
-        # lead, the two controls sit together at the END, remove before
-        # add. Here they ride the group's header, which is where a
-        # preferences group puts what acts on its rows.
-        row = Gtk.Box(spacing=6)
-        for side in ("start", "end"):
-            getattr(row, "set_margin_" + side)(12)
-        row.set_margin_top(6)
-        row.set_margin_bottom(6)
-        bar = Gtk.Box(spacing=0)
-        bar.set_valign(Gtk.Align.CENTER)
-        self.tabs = chantabs.ChannelTabs(bar, self._on_tab_pick)
-        row.append(bar)
-        # beside the tabs, at the end of their row -- where the main
-        # window has always kept them. In the group's header they read
-        # as acting on the whole card rather than on the tabs
-        pair_box = Gtk.Box(spacing=6, hexpand=True,
-                           valign=Gtk.Align.CENTER,
-                           halign=Gtk.Align.END)
+        """Profile targets in the header, output channels on the rig."""
+        row = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        self.tabs, self._more = self._channel_strip(row, self._on_tab_pick,
+                                                    inline=True)
+        pair_box = Gtk.Box(spacing=3)
         row.append(pair_box)
-        # the same door the main window has, and for the same reason:
-        # a profile with no targets has nowhere to type and nothing to
-        # sweep, so the way in must be here too -- this window is where
-        # New lands
         self._add_btn = Gtk.MenuButton(icon_name="tab-new-symbolic",
                                        valign=Gtk.Align.CENTER)
         self._add_btn.add_css_class("flat")
-        # The action lives on THIS window, under a prefix of its own.
-        # Not "win.": that is the main window's map, whose pair-add
-        # edits the MAIN window's profile -- and an Adw.Window is not
-        # an ApplicationWindow, so it has no action map to add to. A
-        # group inserted here gives one.
+        # Keep this action local to the measurement window.
         pair = Gio.SimpleAction.new("pair-add",
                                     GLib.VariantType.new("s"))
         pair.connect("activate",
@@ -623,17 +559,30 @@ class MeasureWindow(Adw.Window):
         self._del_btn.connect("clicked", lambda _b: self._del_pair())
         pair_box.append(self._del_btn)      # remove, then add
         pair_box.append(self._add_btn)
+        self._tab_box = row
+        self._output_row = Gtk.Box(spacing=6, margin_start=12, margin_end=12,
+                                   margin_top=6, margin_bottom=6)
+        self._outputs, self._output_more = self._channel_strip(
+            self._output_row, self._pick_output)
+        self._unplaced = Gtk.Label(label="No output channel placed yet",
+                                   xalign=0, hexpand=True, wrap=True)
+        self._unplaced.add_css_class("dim-label")
+        self._output_row.append(self._unplaced)
+        self._out_rm = self._pult_btn("window-close-symbolic",
+                                      "Unassign this output channel",
+                                      self._remove_output)
+        self._out_add = Gtk.MenuButton(icon_name="tab-new-symbolic",
+                                       tooltip_text="Assign an output channel",
+                                       valign=Gtk.Align.CENTER)
+        self._out_add.add_css_class("flat")
+        self._output_row.append(self._out_rm)
+        self._output_row.append(self._out_add)
+        place = Gio.SimpleAction.new("place", GLib.VariantType.new("(ss)"))
+        place.connect("activate", lambda _a, v: self._place_output(*v.unpack()))
+        group.add_action(place)
+        self._output_key = None
+        self._cap_rows = []
         self._dress_tabs()
-        self._tab_box = row          # the window cards it, see __init__
-
-        # the capture row belongs UNDER the tabs, his call and his
-        # reason: the column is bound to the target that plays the
-        # sweep, so it reads downwards -- choose the target, then say
-        # what captures it, then what corrects it. ONE column, the
-        # selected tab's: a picker per target laid side by side asked
-        # the eye to match a column to a tab by position, which is
-        # what the tabs are for.
-        self._cap_rows = []          # the rows below the tabs
 
         self.play_btn = self._pult_btn(
             "media-playback-start-symbolic",
@@ -642,72 +591,6 @@ class MeasureWindow(Adw.Window):
             "media-playback-stop-symbolic", "Stop the sweep",
             self._on_stop)
         self.stop_btn.set_sensitive(False)
-        # The transport is the LAST ROW of the card, centred, with
-        # the status line under it -- inside the card, not loose
-        # beneath it. Everything above is settings, touched once and
-        # left; this is what a hand comes back to, so it sits where
-        # the hand ends up. As an ordinary action row it put the
-        # status in a subtitle, and a sentence the window needs to say
-        # does not belong in the small print of a control; a row whose
-        # child is a box gives the buttons and the sentence each a
-        # place of their own.
-        pult = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,
-                       spacing=6)
-        pult.set_halign(Gtk.Align.CENTER)
-        pult.append(self.play_btn)
-        pult.append(self.stop_btn)
-        self.center = Gtk.Label(xalign=0.5)
-        self.center.add_css_class("dim-label")
-        self.center.set_wrap(True)
-        self.center.set_max_width_chars(46)
-        self.center.set_justify(Gtk.Justification.CENTER)
-        act = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        act.set_halign(Gtk.Align.CENTER)
-        for side in ("start", "end"):
-            getattr(act, "set_margin_" + side)(12)
-        act.set_margin_top(12)
-        act.set_margin_bottom(12)
-        act.append(pult)
-        # THE SEARCH, DRAWN AS A SEARCH. A hunt is a walk over LEVEL,
-        # not over frequency, so its honest picture is step against
-        # level: one dot per probe, coloured by what the search made
-        # of it, and a line where it settled. A hand watching this
-        # sees the program searching, sees where it went, and sees
-        # whether it closed cleanly or bounced -- which no curve of
-        # any probe could show. Nothing here changes on its own: the
-        # dots stay after the search until the next search starts.
-        act.append(self.center)
-        # Whether there is enough to fit, under the status line and
-        # inside the card. It hung beneath the card once, prose loose
-        # in a bare column (H7). Closing the window fits, as ever;
-        # this line says when that will happen.
-        self.ready_hint = Gtk.Label(xalign=0.5)
-        self.ready_hint.add_css_class("success")
-        self.ready_hint.set_wrap(True)
-        self.ready_hint.set_max_width_chars(46)
-        self.ready_hint.set_justify(Gtk.Justification.CENTER)
-        self.ready_hint.set_text(
-            "Ready to fit -- close this window to hear your "
-            "best version.")
-        self.ready_hint.set_visible(False)
-        act.append(self.ready_hint)
-        # THE STRIP TAKES THE ROW'S WHOLE WIDTH, not the transport
-        # box's. That box is centred and as wide as its widest child
-        # -- the status sentence -- so a strip inside it stretched
-        # and shrank with every word the status said. A picture whose
-        # size follows the caption is the scale rule broken in a new
-        # place.
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        card.append(act)
-        self._act_row = Adw.PreferencesRow()
-        self._act_row.set_activatable(False)
-        self._act_row.set_child(card)
-        # its OWN card, and the last one. Play and stop are done when
-        # everything else is prepared -- the microphone, the target,
-        # the level -- so they sit at the bottom of the page and
-        # nothing can be added beneath them by accident.
-        self._act_grp = Adw.PreferencesGroup()
-        self._act_grp.add(self._act_row)
 
         # The faders and auto-level were born inside the ring's method
         # and outlive it: the fader is the sweep's level, auto-level
@@ -2323,10 +2206,9 @@ class MeasureWindow(Adw.Window):
                                if self.session else None)
         self._rebuild_page()
         self._update_pult()
-        show = (bool(ready) and not self._busy
-                and self.edit_pid is not None
-                and self._should_autofit(self.edit_pid))
-        self.ready_hint.set_visible(show)
+        self._fit_ready = (ready and not self._busy
+                           and self.edit_pid is not None
+                           and self._should_autofit(self.edit_pid))
         self._dress_status()
         self._refresh_volume()
         self._auto_fit_range()
@@ -2374,7 +2256,7 @@ class MeasureWindow(Adw.Window):
             self._page["take_rows"].clear()
             self._page["title"].set_text("No target")
             self._page["header"].set_markup(
-                "add a target and the output it plays through")
+                "Use + in the header to add a profile target")
             lb.set_visible(False)
             self._page["chevron"].set_visible(False)
             self._face = None
@@ -3054,6 +2936,10 @@ class MeasureWindow(Adw.Window):
         first, rebuilt on the new sink, takes re-adopted."""
         alive = any(s["name"] == self.sink_node for s in st.sinks)
         self._set_sink_gone(not alive)
+        positions = self._positions()
+        if (alive and not self._busy
+                and list(positions.items()) != list(self._shown_positions.items())):
+            self._refresh_all()
 
     def _refresh_sources_from(self, sources):
         """The mic picker wears the sink picker's doctrine: the
@@ -3108,6 +2994,8 @@ class MeasureWindow(Adw.Window):
         self.gone_banner.set_revealed(gone)
         if not gone:
             self._refresh_all()
+        else:
+            self._dress_outputs()
 
     def _on_mic_pick(self, node, desc):
         """A deliberate re-pick from the mic picker: the pick IS
@@ -3270,31 +3158,21 @@ class MeasureWindow(Adw.Window):
         self._ensure_session(arm=False, quiet=True)
         self._refresh_all()
 
-    def _play_map(self):
-        """Which sink channel each target sweeps through, by name.
+    def _positions(self):
+        """Card positions survive a change of profile. A playback
+        fallback (mono spread or AUX order) is not a sweep route."""
+        if not self.sink_node:
+            return {}
+        channels = self._pw_output_channels(self.sink_node)
+        pins = self.parent.store.pins_for(
+            pw_backend.live_device_key(self.sink_node))
+        return {ch: pins.get(ch, ch if ch in eq.TARGETS else None)
+                for ch in channels}
 
-        The binding answers it -- the same pairing the main window
-        edits -- so a target moved onto another output is measured
-        there too, instead of the ring's own position being taken for
-        an output index. None for a target where nothing is paired,
-        and an empty map with no live sink: then no target has an
-        output to aim at, and the session refuses rather than guess
-        one. (Its index-for-index fallback is the command line's,
-        whose targets ARE sink indexes; names are not.)"""
-        node = self.sink_node
-        if not node:
-            return {}
-        try:
-            sink_keys = self._pw_output_channels(node)
-            cmap = self.parent.store.reconcile_map(
-                pw_backend.live_device_key(node),
-                list(self.ch_keys), sink_keys)
-        except Exception as e:
-            debug.log("play map: %s" % e)
-            return {}
-        return {key: next((i for i, s in enumerate(sink_keys)
-                           if cmap.get(s) == key), None)
-                for key in self.ch_keys}
+    def _play_map(self):
+        positions = self._positions()
+        return {key: next((i for i, pos in enumerate(positions.values())
+                           if pos == key), None) for key in self.ch_keys}
 
     def _pw_output_channels(self, node):
         """The sink's channels, off the heartbeat's own snapshot.
@@ -3355,30 +3233,9 @@ class MeasureWindow(Adw.Window):
                 if 0 <= c < self.mic_ch]
 
     def _point_col(self, col, keys):
-        """A hand points a capsule at targets, which is also how the
-        capsule gets declared.
-
-        ONE GESTURE WITH TWO PICKS, mirroring the output's add: there
-        the menu offers target and output together, here capsule and
-        target. Declaring a wire and saying what it captures were two
-        separate acts for one commit, and he was right that they are
-        one -- a wire nobody points at anything is not in use.
-
-        The `keys` may be every target at once, which is the one click
-        a single microphone ever needs: it captures all of them, on a
-        stereo set and on a 7.1 set alike. That is the case 0177 was
-        cut for, and a menu of pairs alone would have asked eight
-        times for it.
-        """
+        """Update the rig without dropping targets from other profiles."""
         if not (0 <= col < self.mic_ch):
             return
-        # A TARGET THE PROFILE DOES NOT HAVE YET IS STILL AN ANSWER.
-        # Which capsule sits in which ear is true before any earphone
-        # is measured, and the rig is set up FIRST -- so a profile
-        # with no sides is exactly the state this gesture is made in.
-        # Refusing the assignment there meant the capsules were
-        # pointed, the targets added afterwards, and both tabs still
-        # read "captures nothing" with nothing to show for the work.
         by_name = dict(self._stored_takes())
         for key in keys:
             by_name[key] = col
@@ -3736,17 +3593,7 @@ class MeasureWindow(Adw.Window):
                 self.mic_group.add(r)
 
     def _rebuild_map_slots(self):
-        """The MICROPHONE's rows: which channel it arrives on, what
-        that channel's sensitivity is, and its calibration.
-
-        They live in the microphone's own card because none of them
-        needs to know a target. A rig is set up in that order -- the
-        microphone first, knowing nothing about routing; then the
-        output, which can only be chosen once there is something to
-        capture it with; then the level. Choosing the capture channel
-        eight times, once per target of a 7.1 set, was the cost of
-        having it under the tabs.
-        """
+        """Refresh the capture channels and their calibration rows."""
         grp = getattr(self, "mic_group", None)
         if grp is None:
             return
@@ -3791,11 +3638,6 @@ class MeasureWindow(Adw.Window):
         keys = [labels[c] if c < len(labels) else "Column %d" % c
                 for c in self.mic_cols]
         self._col_of_label = dict(zip(keys, self.mic_cols))
-        # UNDER EACH TAB, what that capsule captures. The strip already
-        # prints a partner under a key, which is how the targets' strip
-        # names the output each one plays through; here it is the other
-        # end of the same sentence, and it saves a row on a card he is
-        # deliberately keeping short.
         partner = {}
         for lab, c in self._col_of_label.items():
             got = self._takes_of_col(c)
@@ -3842,16 +3684,6 @@ class MeasureWindow(Adw.Window):
             "on the capsule and watch which channel moves. With one "
             "capture channel in use it captures every target and "
             "there is nothing to say.")
-        # THE MICROPHONE IS SETTLED FIRST and is not allowed to need
-        # anything from the step after it: not a target, not a route.
-        # A card with capture channels is the whole precondition. Made
-        # to wait for the profile's targets, this door was shut on the
-        # card that needs it most -- one naming no positions of its
-        # own starts with an empty target list BY DESIGN, and there a
-        # hand cannot say which capsule it is holding until it can
-        # open this. The popover already offers the whole vocabulary
-        # for the same reason.
-        add.set_sensitive(bool(self.mic_ch))
         end.append(add)
         self._col_add = add
         self._dress_col_buttons()
@@ -3875,7 +3707,9 @@ class MeasureWindow(Adw.Window):
                 "and its measured sensitivity go with it.")
         add = getattr(self, "_col_add", None)
         if add is not None:
-            add.set_popover(self._col_add_popover())
+            targets = [key for key in self.ch_keys if not self._measuring(key)]
+            add.set_sensitive(bool(self.mic_ch and targets))
+            add.set_popover(self._col_add_popover(targets))
 
     def _listening(self, col):
         """A take, a level walk or a ladder is listening on this
@@ -3900,34 +3734,13 @@ class MeasureWindow(Adw.Window):
         self._dress_col_buttons()
         self._update_pult()
 
-    def _col_add_popover(self):
-        """The target first, then the capture channel that captures it.
-
-        THE SAME TWO LEVELS THE OUTPUT'S ADD USES, and the same first
-        level: the whole target vocabulary, not just the channels this
-        profile happens to declare. Choosing a microphone and finding
-        its working gain is the FIRST step of setting a rig up, and it
-        must not depend on the profile, which is the step after.
-        An assignment naming a target the profile does not have yet is
-        simply a fact about the rig, waiting: which capsule sits in
-        which ear is true before any earphone is measured.
-
-        The second level is built ON DEMAND, per target, because it
-        carries a live level per channel and this card has sixteen of
-        them -- twenty targets times sixteen channels of metered rows,
-        all at once, for a popover where one row is ever clicked.
-        """
+    def _col_add_popover(self, targets):
+        """Build the live channel meters only when a target opens."""
         pop = Gtk.Popover()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         for side in ("start", "end", "top", "bottom"):
             getattr(box, "set_margin_" + side)(6)
-        have = list(self.ch_keys)
-        for key in have + [t for t in eq.TARGETS if t not in have]:
-            # a target being measured is not offered: pointing a
-            # capsule at it moves its input, and its sweep is already
-            # being captured on the one it has
-            if self._measuring(key):
-                continue
+        for key in targets:
             mb = Gtk.MenuButton(label=key)
             mb.add_css_class("flat")
             mb.set_direction(Gtk.ArrowType.RIGHT)
@@ -4015,27 +3828,60 @@ class MeasureWindow(Adw.Window):
             if sub is not None:
                 sub.popdown()
             pop.popdown()
-            self._point_col(col, [key])
+            if key in self.ch_keys and not self._measuring(key):
+                self._point_col(col, [key])
         return cb
 
+    def _build_status(self):
+        """The header reports progress without adding a control."""
+        self._status_report = ""
+        self._fit_ready = False
+        self._status = Gtk.Box(spacing=6, visible=False, has_tooltip=True,
+                               accessible_role=Gtk.AccessibleRole.STATUS)
+        self._status_spinner = Gtk.Spinner(visible=False, valign=Gtk.Align.CENTER)
+        self._status_icon = Gtk.Image()
+        self._status_summary = Gtk.Label(
+            visible=False, max_width_chars=38,
+            ellipsize=Pango.EllipsizeMode.END)
+        self._status_summary.add_css_class("caption")
+        self._status.append(self._status_spinner)
+        self._status.append(self._status_icon)
+        self._status.append(self._status_summary)
+        self._status.connect("query-tooltip", self._status_tooltip)
+
+    def _status_tooltip(self, _widget, _x, _y, _keyboard, tooltip):
+        label = self._status_summary
+        if (label.get_visible() and not label.get_layout().is_ellipsized()
+                and label.get_text() == self._status_details):
+            return False
+        tooltip.set_text(self._status_details)
+        return True
+
     def _say(self, text):
-        """What the window has to say, on its own line under the
-        transport -- where a sentence can be read."""
-        if getattr(self, "center", None) is not None:
-            self.center.set_text(text or "")
+        if hasattr(self, "_status"):
+            self._status_report = "" if text == "Ready" else (text or "")
             self._dress_status()
 
     def _dress_status(self):
-        """The idle word yields to the fit's line: "Ready" over
-        "Ready to fit" says one word twice about two things. A run's
-        report does not yield -- it is the news, and the fit's line
-        stands under it."""
-        line = getattr(self, "center", None)
-        fit = getattr(self, "ready_hint", None)
-        if line is None or fit is None:
-            return
-        line.set_visible(not (fit.get_visible()
-                              and line.get_text() == "Ready"))
+        report = self._status_report
+        fit = self._fit_ready and not self._busy
+        summary = report or ("Ready to fit" if fit else "")
+        hint = ("Ready to fit — close this window to hear your best version."
+                if fit else "")
+        self._status_details = "\n".join(filter(None, (report, hint)))
+        self._status.update_property([Gtk.AccessibleProperty.LABEL],
+                                     [self._status_details])
+        self._status_summary.set_text(" ".join(summary.split()))
+        self._status_spinner.set_visible(self._busy)
+        self._status_spinner.set_spinning(self._busy)
+        self._status_icon.set_visible(not self._busy)
+        self._status_icon.set_from_icon_name(
+            "object-select-symbolic" if fit else "dialog-information-symbolic")
+        if fit:
+            self._status_icon.add_css_class("success")
+        else:
+            self._status_icon.remove_css_class("success")
+        self._status.set_visible(bool(summary))
 
     def _dress_act_row(self):
         """The play button names its target: a triangle alone leaves
@@ -4357,98 +4203,97 @@ class MeasureWindow(Adw.Window):
 
     # ---- measurement ------------------------------------------------------
     def _dress_tabs(self):
-        """Draw one tab per TARGET, with the sink channel it plays
-        through in small type. The ring built its speakers in the same
-        breath as itself and never had to be told again; a row has to
-        be, because the target list moves with the profile."""
-        if getattr(self, "tabs", None) is None:
+        """Keep hardware and profile selections independent."""
+        if self.tabs is None:
             return
-        keys = list(self.ch_keys)
         pm = self._play_map()
-        # THE SESSION AIMS WHERE THE TABS SAY. One reading of the
-        # pairing feeds both, so a sweep and the output printed under
-        # its tab cannot disagree -- after a + or an x, after the sink
-        # comes back. The session needs nothing else for a new list:
-        # it keeps the takes under the targets' names.
+        self._mapped_targets = {k for k, idx in pm.items() if idx is not None}
         if self.session is not None:
             self.session.set_play_map(pm)
-        sink = []
-        try:
-            sink = self._pw_output_channels(self.sink_node)
-        except Exception:
-            sink = []
-        mate = {}
-        for key in keys:
-            idx = pm.get(key)
-            if idx is not None and 0 <= idx < len(sink):
-                mate[key] = sink[idx]
+        got = self.tabs.rebuild(self.ch_keys, {},
+                                self._key_of(self._selected_ch))
+        if got in self.ch_keys:
+            self._selected_ch = self.ch_keys.index(got)
+        self.tabs.set_sensitive(not self._busy)
+        self._more.set_sensitive(not self._busy)
         self._dress_add_button()
-        got = self.tabs.rebuild(keys, mate,
-                                keys[self._selected_ch]
-                                if 0 <= self._selected_ch < len(keys)
-                                else None)
-        if got in keys:
-            self._selected_ch = keys.index(got)
-        # the passport is per channel, so the row follows the tabs
+        self._dress_outputs()
 
     def _dress_add_button(self):
-        """Offer every target for every free output. The first level is
-        the profile's own channels followed by the rest of the target
-        vocabulary, because a profile with none has to be able to gain
-        its first."""
-        btn = getattr(self, "_add_btn", None)
-        if btn is None:
-            return
-        try:
-            sink = self._pw_output_channels(self.sink_node)
-        except Exception:
-            sink = []
-        cmap, pins = {}, {}
-        if sink:
-            try:
-                cmap = self.parent.store.reconcile_map(
-                    pw_backend.live_device_key(self.sink_node),
-                    list(self.ch_keys), sink)
-                pins = self.parent.store.pins_for(
-                    pw_backend.live_device_key(self.sink_node))
-            except Exception:
-                cmap, pins = {}, {}
-        # AN OUTPUT A TARGET REACHES ONLY BY SPREADING IS FREE. A lone
-        # target spreads over every output (resolve_slots), but it is
-        # measured through one of them, the first (_play_map); the rest
-        # carry it because nothing said where it goes, not because a
-        # hand did. Read as taken, they left the + dead once the x had
-        # removed the second-to-last target -- the one left spread over
-        # the output just freed -- and the way back to two targets was
-        # to remove both. A pinned output stays taken whatever it
-        # carries: a pin is a decision about the card.
-        swept = {next((s for s in sink if cmap.get(s) == k), None)
-                 for k in self.ch_keys}
-        free = [c for c in sink
-                if not cmap.get(c) or (c not in pins and c not in swept)]
-        have = list(self.ch_keys)
+        """A profile target does not require a free output."""
         menu = Gio.Menu()
-        for target in have + [t for t in eq.TARGETS if t not in have]:
-            # a target being measured is not offered: choosing an
-            # output for it MOVES it, and its sweep is already playing
-            # through the one it has
-            if self._measuring(target):
-                continue
-            sub = Gio.Menu()
-            for ch in free:
-                item = Gio.MenuItem.new(ch, None)
+        for target in eq.TARGETS:
+            if target not in self.ch_keys:
+                item = Gio.MenuItem.new(target, None)
                 item.set_action_and_target_value(
-                    "measure.pair-add",
-                    GLib.Variant("s", "%s|%s" % (target, ch)))
-                sub.append_item(item)
-            menu.append_submenu(target, sub)
-        btn.set_menu_model(menu if free else None)
-        btn.set_sensitive(bool(free))
-        btn.set_tooltip_text(
-            "Choose the output a target plays on -- a target already "
-            "here MOVES to it" if free else
-            "Every output channel already carries a target")
+                    "measure.pair-add", GLib.Variant("s", target))
+                menu.append_item(item)
+        self._add_btn.set_menu_model(menu)
+        self._add_btn.set_sensitive(bool(menu.get_n_items()))
+        self._add_btn.set_tooltip_text("Add a profile target")
         self._dress_del_button()
+
+    def _pick_output(self, channel):
+        self._output_key = channel
+
+    def _dress_outputs(self):
+        positions = self._positions()
+        self._shown_positions = positions
+        placed = [ch for ch in positions if positions[ch]]
+        self._output_key = self._outputs.rebuild(
+            placed, positions, self._output_key)
+        self._unplaced.set_visible(not placed)
+        self._output_row.get_first_child().set_visible(bool(placed))
+        if not placed:
+            self._output_more.set_visible(False)
+        menu = Gio.Menu()
+        free = [ch for ch in positions if not positions[ch]]
+        if free:
+            for key in self.ch_keys:
+                sub = Gio.Menu()
+                for channel in free:
+                    item = Gio.MenuItem.new(channel, None)
+                    item.set_action_and_target_value(
+                        "measure.place", GLib.Variant("(ss)", (channel, key)))
+                    sub.append_item(item)
+                menu.append_submenu(key, sub)
+        self._out_add.set_menu_model(menu)
+        self._out_add.set_sensitive(bool(menu.get_n_items()) and not self._busy)
+        self._out_rm.set_sensitive(bool(placed) and not self._busy)
+
+    def _remove_output(self, _btn):
+        self._place_output(self._output_key, None)
+
+    def _place_output(self, channel, position):
+        if self._busy or not self.sink_node:
+            return
+        if position is not None and position not in self.ch_keys:
+            return
+        positions = self._positions()
+        if channel not in positions or (position and positions[channel]):
+            return
+        store = self.parent.store
+        key = pw_backend.live_device_key(self.sink_node)
+        if position:
+            # Move the speaker, including an inferred AUX route. Do not
+            # unassign a second physical speaker just because playback
+            # spreads one correction over both of them.
+            auto = {}
+            if len(self.ch_keys) > 1:
+                auto = dict(zip(positions, eq.resolve_slots(
+                    self.ch_keys, list(positions))))
+            for ch, pos in positions.items():
+                guessed = pos is None and auto.get(ch) == position
+                if ch != channel and (pos == position or guessed):
+                    store.pin_channel(key, ch, None)
+        store.pin_channel(key, channel, position)
+        # The hook needs the map of the playing profile, which may
+        # differ from the one open for measurement.
+        bound = store.get(store.binding_for(key)) or {}
+        keys = list(bound.get("ch_keys") or bound.get("channels") or {})
+        store.reconcile_map(key, keys, list(positions))
+        self._output_key = channel
+        self._refresh_all()
 
     def _dress_del_button(self):
         """The x answers for the target IN VIEW, so a pick dresses it
@@ -4552,13 +4397,9 @@ class MeasureWindow(Adw.Window):
         # and the tabs hand the session the new pairing (_dress_tabs)
         self._refresh_all()
 
-    def _add_pair(self, value):
-        """A pair declares its target: the profile gains that side,
-        empty, and the output is pinned to it. Same rule as the main
-        window -- choosing FL for an output says this profile has an
-        FL side played there."""
-        target, _, sink_ch = (value or "").partition("|")
-        if not (target and sink_ch and self.sink_node):
+    def _add_pair(self, target):
+        """Add an empty profile target without writing a device pin."""
+        if target not in eq.TARGETS or target in self.ch_keys:
             return
         store = self.parent.store
         pid = self._ensure_pid()
@@ -4571,28 +4412,6 @@ class MeasureWindow(Adw.Window):
             body["channels"] = chans
             body["ch_keys"] = keys + [target]
             store.save_user(body)
-        # HERE A TARGET MEASURES THROUGH ONE OUTPUT. The main window
-        # adds a route -- many-to-one is deliberate on a card that sums
-        # its buses -- but a sweep goes somewhere, singular, so
-        # choosing an output for a target that already has one MOVES
-        # it. Without this the pick simply added a second route, the
-        # resolver kept answering with the first, and the tab went on
-        # showing the old output while the hand had said another.
-        # the CURRENT MAP, not the pins: an output can carry a target
-        # because the resolver guessed it, and a guess left standing
-        # answers again the moment it is asked -- so the old output has
-        # to be pinned to nothing, not merely left unpinned
-        try:
-            cur = store.reconcile_map(
-                pw_backend.live_device_key(self.sink_node),
-                list(self.ch_keys),
-                self._pw_output_channels(self.sink_node))
-        except Exception:
-            cur = {}
-        for ch, val in list(cur.items()):
-            if val == target and ch != sink_ch:
-                store.pin_channel(pw_backend.live_device_key(self.sink_node), ch, None)
-        store.pin_channel(pw_backend.live_device_key(self.sink_node), sink_ch, target)
         p = store.get(pid) or {}
         self.ch_keys = list(p.get("ch_keys")
                             or list((p.get("channels") or {})))
@@ -5222,15 +5041,23 @@ class MeasureWindow(Adw.Window):
         takes are per channel, and browsing the neighbor's pile
         must survive a gone device."""
         self._lock_baked_rows()
-        # A SWEEP NEEDS SOMETHING TO MEASURE, which is a fourth end of
-        # the chain and was never checked: with no target the play
-        # button used to be lit and the answer came from the sweep
-        # itself, as a failed measurement.
-        # AND A FIFTH: with two capsules declared, a target nobody
-        # pointed a column at cannot be recorded, and the answer must
-        # not be a sweep that analyses column 0 because that is the
-        # number a missing key returns.
-        live = (self._sink_present() and not self._sink_gone
+        # Browsing a target needs neither an output nor a microphone.
+        # Only the actions that start a sweep require both.
+        target = self._key_of(self._selected_ch)
+        mapped = target in self._mapped_targets
+        for i, key in enumerate(self.ch_keys):
+            btn = self.tabs.widget(key)
+            if btn is None:
+                continue
+            if key not in self._mapped_targets or i not in self.mic_of:
+                btn.add_css_class("dim-label")
+                btn.set_tooltip_text("No output assigned to %s" % key
+                                     if key not in self._mapped_targets else
+                                     "No microphone assigned to %s" % key)
+            else:
+                btn.remove_css_class("dim-label")
+                btn.set_tooltip_text(_speaker_name(key))
+        live = (mapped and self._sink_present() and not self._sink_gone
                 and self._source_present() and not self._mic_gone
                 and bool(self.ch_keys)
                 and self._selected_ch in self.mic_of)
@@ -5242,65 +5069,21 @@ class MeasureWindow(Adw.Window):
                         self._mic_gone, self._busy,
                         self.mic_picker.core.node))
         if not live and not self._busy:
-            # the tracer law, third service: a locked pult
-            # names the missing end out loud -- the field saw
-            # every control gray while "everything is there",
-            # and nothing said WHICH of the four truths failed
-            # or what NAME the window was looking for.
-            # THE LADDER RUNS ALONG THE CHAIN, and the order is the
-            # whole of it: each rung may speak only for the end it
-            # tests, and whatever is left over is not a spare rung to
-            # hang it on. The last one used to be a catch-all, so a
-            # microphone sitting plugged in and answering was
-            # reported OFFLINE because no capsule had been pointed at
-            # the target yet -- and the field went looking for the
-            # breakage in the wrong end of the chain.
+            # Report the first missing step in setup order.
             if not self.ch_keys:
-                miss = ("nothing to measure yet -- add a target and "
-                        "the output it plays through")
-            elif not self._sink_present() or self._sink_gone:
-                miss = "sink offline: %s" % (self.sink_node
-                                             or "?")
+                miss = "Use + in the header to add a profile target"
             elif not self.mic_picker.core.node:
-                # NOTHING was ever chosen for this sink, which is not
-                # a failure and must not read as one. "re-pick" says
-                # something was lost; the reflex it earned in the
-                # field was to go looking for the breakage. That is
-                # an invitation, and it is the only line here that
-                # is. The other half is the field's silent lock: a
-                # remembered mic LABEL that never resolved to a live
-                # node. None is not "gone" (you cannot leave without
-                # being born), so the mic banner sleeps and this
-                # names the state and the way out.
                 miss = ("mic not resolved -- re-pick the mic"
                         if self.memory.mic_for(self.sink_node)
                         else "pick a measurement mic to start")
             elif not self._source_present() or self._mic_gone:
-                miss = ("mic offline: %s"
-                        % self.mic_picker.core.node)
+                miss = "mic offline: %s" % self.mic_picker.core.node
+            elif self._selected_ch not in self.mic_of:
+                miss = "Assign a capture channel to %s" % target
+            elif not self._sink_present() or self._sink_gone:
+                miss = "sink offline: %s" % (self.sink_node or "?")
             else:
-                # WHAT IS LEFT IS THE CAPSULE. The ladder walks the
-                # same truths the live test is made of, in the same
-                # order, so the last rung needs no condition of its
-                # own -- and cannot leave the pult speechless.
-                #
-                # AND WITH NO CAPSULE IN USE AT ALL this is still the
-                # sentence: the rule that one capsule captures every
-                # target answers the question the moment a wire is
-                # named, and until then nothing captures anything.
-                # Asking for mic_cols here made the honest line
-                # unreachable in exactly the case that needed it --
-                # the one a rig with no record of its own lands in.
-                # The range guard rides the NAME rather than the
-                # rung, as the same refusal at the measure door
-                # already does: a target out of range is still a
-                # target nothing captures, and a rung it falls past
-                # would leave the pult with nothing to say.
-                key = (self.ch_keys[self._selected_ch]
-                       if 0 <= self._selected_ch < len(self.ch_keys)
-                       else "it")
-                miss = ("no microphone assigned to %s -- say which "
-                        "capture channel captures it" % key)
+                miss = "Assign an output channel to %s" % target
             debug.mic_trace("pult %r core=%r"
                          % (miss, self.mic_picker.core.node))
             self._say(miss)
@@ -5415,6 +5198,10 @@ class MeasureWindow(Adw.Window):
 
     def _start_measure(self, ch, level_only=False):
         if self._busy:
+            return
+        if (not 0 <= ch < len(self.ch_keys)
+                or self.ch_keys[ch] not in self._mapped_targets):
+            self._error("Assign an output channel to this target first.")
             return
         # A WALK REPLACES THE MAP, PICK OR NO PICK. With a rung chosen
         # it replaces the rungs above it; with none chosen it replaces
@@ -5919,6 +5706,8 @@ class MeasureWindow(Adw.Window):
     def _set_row_sensitive(self, on):
         if self.tabs is not None:
             self.tabs.set_sensitive(on)
+            self._more.set_sensitive(on)
+            self._dress_outputs()
         # the + and the x beside the tabs answer for the target a run
         # is measuring, the capture strip's for the column it listens
         # on, and a run has just started or ended

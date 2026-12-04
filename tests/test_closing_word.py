@@ -285,25 +285,57 @@ def test_a_resumed_search_keeps_the_steps_it_replayed(monkeypatch):
     assert win._walk_settled == 0.19
 
 
-# ---- the fit's line under it --------------------------------------
+# ---- status in the measurement header --------------------------------
 
-def test_the_idle_word_yields_to_the_fit_line_and_a_report_does_not():
-    """"Ready to fit" stands in the action card under the status line.
-    "Ready" over it says one word twice about two things, so the idle
-    word steps back; a run's report stays, it is the news."""
-    from gi.repository import Gtk
+def _status_window():
     w = _Obj()
-    w.center = Gtk.Label(label="Ready")
-    w.ready_hint = Gtk.Label(label="Ready to fit")
-    w.ready_hint.set_visible(False)
+    w._busy = False
+    w._status_tooltip = lambda *args: mw.MeasureWindow._status_tooltip(w, *args)
+    w._dress_status = lambda: mw.MeasureWindow._dress_status(w)
+    w._say = lambda text: mw.MeasureWindow._say(w, text)
+    mw.MeasureWindow._build_status(w)
+    return w
 
-    def dress():
-        mw.MeasureWindow._dress_status(w)
-    dress()
-    assert w.center.get_visible()            # nothing to fit yet
-    w.ready_hint.set_visible(True)
-    dress()
-    assert not w.center.get_visible()        # the idle word yields
-    w.center.set_text("FL: level 24%")
-    dress()
-    assert w.center.get_visible()            # the report stays
+
+def test_fit_status_is_a_passive_indicator():
+    w = _status_window()
+    w._say("Ready")
+    assert not w._status.get_visible()
+    w._fit_ready = True
+    w._dress_status()
+    assert w._status.get_visible()
+    assert w._status.get_accessible_role() == mw.Gtk.AccessibleRole.STATUS
+    assert not w._status.get_focusable()
+    assert w._status_summary.get_text() == "Ready to fit"
+    theme = mw.Gtk.IconTheme.get_for_display(w._status.get_display())
+    assert theme.has_icon(w._status_icon.get_icon_name())
+    assert w._status_icon.has_css_class("success")
+    report = "FL: level 24%\n" + "long report " * 20
+    w._say(report)
+    assert w._status_details.startswith(report + "\nReady to fit")
+    w._busy = True
+    w._say("Measuring FL…")
+    assert w._status_spinner.get_spinning()
+    assert w._status_details == "Measuring FL…"
+    w._busy = w._fit_ready = False
+    w._say("Ready")
+    assert not w._status_spinner.get_spinning()
+    assert not w._status.get_visible()
+
+
+def test_tooltip_only_supplies_missing_information():
+    w = _status_window()
+    tip = mw.Gtk.Label()
+    w._say("FL: level 24%")
+    assert w._status_tooltip(w._status, 0, 0, False, tip)
+    assert tip.get_text() == "FL: level 24%"
+    w._status_summary.set_visible(True)
+    w._status.allocate(360, 32, -1, None)
+    assert not w._status_tooltip(w._status, 0, 0, False, tip)
+    w._status.allocate(54, 32, -1, None)
+    assert w._status_tooltip(w._status, 0, 0, False, tip)
+    w._status.allocate(360, 32, -1, None)
+    w._fit_ready = True
+    w._dress_status()
+    assert w._status_tooltip(w._status, 0, 0, False, tip)
+    assert "close this window" in tip.get_text()

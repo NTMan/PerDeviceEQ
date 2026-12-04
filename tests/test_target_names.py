@@ -64,8 +64,8 @@ class _Store:
     def pin_channel(self, node, ch, target):
         pass
 
-    def reconcile_map(self, node, prof_keys, sink_keys):
-        return {s: k for s, k in zip(sink_keys, prof_keys)}
+    def pins_for(self, node):
+        return {}
 
 
 class _Session:
@@ -102,7 +102,7 @@ def _window(monkeypatch, keys, takes=None):
     # this change has some of them under other signatures or not at
     # all, and it should fail on what it does, not on being built
     for name in ("_measuring", "_key_of", "_target_is_empty",
-                 "_play_map", "_commit_live_take"):
+                 "_positions", "_play_map", "_commit_live_take"):
         setattr(w, name,
                 (lambda n: lambda *a: getattr(M, n)(w, *a))(name))
     return w
@@ -110,8 +110,8 @@ def _window(monkeypatch, keys, takes=None):
 
 def test_the_plus_leaves_the_session_alone(monkeypatch):
     w = _window(monkeypatch, ["FL", "FR"])
-    M._add_pair(w, "C|RL")
-    assert w.ch_keys == ["FL", "FR", "C"]
+    M._add_pair(w, "FC")
+    assert w.ch_keys == ["FL", "FR", "FC"]
     assert w.rebuilt == [], (
         "the + rebuilt the session -- a take running in it is lost")
 
@@ -129,7 +129,11 @@ def test_the_session_aims_where_the_tabs_say(monkeypatch):
     session, so a sweep and the output printed under its tab cannot
     disagree."""
     w = _window(monkeypatch, ["FL", "FR"])
-    w.tabs = types.SimpleNamespace(rebuild=lambda keys, mate, sel: sel)
+    w._busy = False
+    w.tabs = types.SimpleNamespace(rebuild=lambda keys, mate, sel: sel,
+                                   set_sensitive=lambda on: None)
+    w._more = w.tabs
+    w._dress_outputs = lambda: None
     w._dress_add_button = lambda: None
     M._dress_tabs(w)
     assert w.session.maps == [{"FL": 0, "FR": 1}], (

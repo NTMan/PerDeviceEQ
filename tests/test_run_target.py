@@ -117,13 +117,14 @@ def test_the_plus_does_not_offer_to_move_the_target_being_measured(
     offered = _offered(w._add_btn.menu)
     assert "FL" not in offered, (
         "the + offered to move FL to another output during its sweep")
-    assert "FR" in offered, "the other target can still move"
+    assert "FR" not in offered
+    assert "FC" in offered
 
 
-def test_the_plus_offers_every_target_between_runs(monkeypatch):
+def test_the_plus_offers_only_new_targets_between_runs(monkeypatch):
     w = _window(monkeypatch, run_target=None)
     M._dress_add_button(w)
-    assert {"FL", "FR"} <= set(_offered(w._add_btn.menu))
+    assert _offered(w._add_btn.menu) == mw.eq.TARGETS[2:]
 
 
 class _Spin:
@@ -149,7 +150,8 @@ def test_a_run_holds_its_target_from_the_press_to_the_end(monkeypatch):
     monkeypatch.setattr(mw.threading, "Thread", _NoThread)
     seen = []
     w = types.SimpleNamespace(
-        ch_keys=["FL", "FR"], _busy=False, _loud_ack=True,
+        ch_keys=["FL", "FR"], _mapped_targets={"FL", "FR"},
+        _busy=False, _loud_ack=True,
         _rebuild_ack=False, vol_spin=_Spin(30), gain_spin=_Spin(10),
         mic_of={1: 0}, _sink_gone=False, _mic_gone=False,
         _run_target=None)

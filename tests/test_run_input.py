@@ -104,7 +104,20 @@ def test_a_capsule_cannot_be_pointed_at_the_target_being_measured():
     offered = _popover_targets(row)
     assert "FL" not in offered, (
         "the add offered to point a capsule at FL during its sweep")
-    assert "FR" in offered
+    assert offered == ["FR"]
+
+
+def test_capture_menu_tracks_profile_targets():
+    w = _strip_window()
+    row = M._build_col_row(w)
+    assert _popover_targets(row) == ["FL", "FR"]
+    w.ch_keys.clear()
+    w._dress_col_buttons()
+    assert not w._col_add.get_sensitive()
+    w.ch_keys.append("FC")
+    w._dress_col_buttons()
+    assert w._col_add.get_sensitive()
+    assert _popover_targets(row) == ["FC"]
 
 
 def test_the_column_a_run_listens_on_is_not_taken_back():
@@ -191,7 +204,8 @@ def test_a_take_holds_its_column_from_the_press_to_the_end(monkeypatch):
     monkeypatch.setattr(mw.threading, "Thread", _NoThread)
     seen = []
     w = types.SimpleNamespace(
-        ch_keys=["FL", "FR"], _busy=False, _loud_ack=True,
+        ch_keys=["FL", "FR"], _mapped_targets={"FL", "FR"},
+        _busy=False, _loud_ack=True,
         _rebuild_ack=False, vol_spin=types.SimpleNamespace(
             get_value=lambda: 30), gain_spin=types.SimpleNamespace(
             get_value=lambda: 10),

@@ -215,13 +215,11 @@ measurement mic for speakers, plus its per-capsule calibration files.
 
 Mount the device on the rig, then open the profile picker on the output
 you are correcting and press **+** (New) — editing an existing profile
-opens the same window on the profile's *own* device. The window is read
-top to bottom, and that order is a dependency rather than a habit: the
-microphone is settled first and needs to know nothing about what will be
-played; the target comes second, because without one there is nothing to
-play to; the level comes last, when both ends exist. Nothing is guessed
-on your behalf, and every answer is remembered, so the next profile
-measured on the same bench starts at step 4.
+opens the same window on the profile's *own* device. Start with the targets in
+the header. A new profile starts with the output's named positions. On
+an AUX-only device, use **+** to add targets such as FL and FR. **×**
+removes a target with no takes. Enter a name above the microphone.
+The target strip and sweep controls stay in reach while you scroll.
 
 1. **Pick the measurement mic** in *Measurement mic* — the input the
    sweep is captured on.
@@ -242,12 +240,16 @@ measured on the same bench starts at step 4.
    gain of its own, like a UMIK-1, says so under the fader and skips
    this step; one whose gain can only cut, like a UMIK-2's, is held at
    full and skips it too.
-4. **Pick the output** in *Output* — where the sweep is played.
-5. **Declare the channels to measure.** The targets start as the
-   output's named channels. **+** adds one and asks which output channel
-   plays it, and the cross removes a target that has no takes yet. Each
-   capsule's tab prints which targets it captures.
-6. **Measure the level.** The button beside the output's fader searches
+4. **Pick the output** in *Output*. Its tabs show physical channels
+   and their positions. As on the microphone card, **+** lists only
+   the profile's targets. Pick a target and a free channel, for example
+   FL on AUX5 and FR on AUX8. Use **×** to clear an assignment. The
+   device remembers these assignments across profiles.
+5. **Choose a target** in the header. If the tabs overflow, the menu
+   lists all targets in the profile. You can inspect and delete takes
+   even when the target has no output or microphone. Assign both before
+   starting a sweep.
+6. **Measure the level.** The button next to Play in the header searches
    for the playback level with probe sweeps, then walks a ladder upward
    from 12 dB below that level, for the channel in view (see *What the
    rig can still follow*). It is one level for the whole rig: the fader
