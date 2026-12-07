@@ -3,14 +3,14 @@
   per-device-eq GUI skeleton (GtkBuilder). Hierarchy: the OUTPUT DEVICE is the
   primary anchor and lives in the header (dropdown + a pin toggle that makes it
   follow the system default). The PROFILE is subordinate to the device, so the
-  profile picker is the first row in the body. Below it: EQ-wide toggles, the
-  per-channel selector, the graph, and the per-channel section (preamp + bands).
+  profile picker sits below the volume and output routing. The target tabs,
+  graph and band table belong to the correction. Preamp and meters follow.
   The FR graph, band table, channel buttons, picker rows, footer/header buttons
   and the device model are built in code (perdeviceeq/gui.py).
 -->
 <interface>
   <requires lib="gtk" version="4.0"/>
-  <requires lib="libadwaita" version="1.0"/>
+  <requires lib="libadwaita" version="1.7"/>
 
   <!-- profile picker (Weather-style): empty query = favorites, typing = catalog -->
 
@@ -153,7 +153,8 @@
         <property name="vexpand">true</property>
         <child>
           <object class="AdwClamp">
-            <property name="maximum-size">720</property>
+            <property name="maximum-size">880</property>
+            <property name="tightening-threshold">780</property>
             <property name="margin-top">18</property>
             <property name="margin-bottom">18</property>
             <property name="margin-start">12</property>
@@ -163,14 +164,11 @@
                 <property name="orientation">vertical</property>
                 <property name="spacing">18</property>
 
-                <!-- the playback level, with the stretch of it the
-                     rig cannot follow. ABOVE the device card because
-                     it is not about the device's correction: it is
-                     the level the whole chain is driven at, and the
-                     thing a listener reaches for first. Built in
-                     code, hidden until a profile has a map. -->
+                <!-- The device fader stays visible when routing folds. -->
                 <child>
-                  <object class="GtkBox" id="level_slot"/>
+                  <object class="GtkBox" id="level_slot">
+                    <property name="orientation">vertical</property>
+                  </object>
                 </child>
 
                 <!-- the device card: profile picker + trust in the

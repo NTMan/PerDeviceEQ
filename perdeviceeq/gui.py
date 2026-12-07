@@ -48,6 +48,7 @@ from .config import (APP_ID, BYPASS_KEY, BYPASS_ON, CLEAN_ID,
                      load_ui_state, save_ui_state,
                      UI_FILE_CANDIDATES, read_state)
 from . import level_strip
+from .routing import RoutingCard
 from .peq_view import CollapsibleCard, PeqView
 from .preferences import PreferenceLayers
 from .profiles import ProfileStore, RoutingChange, editor_body
@@ -158,7 +159,7 @@ class EqWindow(Adw.ApplicationWindow):
         """Build the window from the .ui design and wire all behavior to it."""
         super().__init__(application=app)
         self.set_title("Per-Device EQ")
-        self.set_default_size(640, 820)
+        self.set_default_size(760, 820)
         self.set_size_request(620, 560)  # floor: the taste table
 
         _born = time.monotonic()
@@ -274,12 +275,10 @@ class EqWindow(Adw.ApplicationWindow):
         self._device_body = card_body
         b.get_object("device_card_slot").append(self.device_card)
         self.level_strip = level_strip.LevelStrip(self._level_dragged)
-        level = b.get_object("level_slot")
-        level.set_spacing(6)
-        level.append(self.level_strip)
-        self.routing = Gtk.MenuButton(label="Routing", valign=Gtk.Align.CENTER,
-                                      tooltip_text="Set output positions for this device")
-        level.append(self.routing)
+        self.routing = RoutingCard(self.level_strip, self._assign_outputs)
+        self.routing.toggle.set_active(bool(self._ui_state.get("routing_card")))
+        self.routing.toggle.connect("toggled", self._routing_toggled)
+        b.get_object("level_slot").append(self.routing)
 
         # ---- the taste card: the layer picker in the header, the
         # active layer's editor underneath ---------------------------
@@ -645,12 +644,11 @@ class EqWindow(Adw.ApplicationWindow):
                     g = snk.get("gain")
                     vol = g[0] if isinstance(g, (tuple, list)) else g
                     break
-        if vol is None:
-            self.view.set_loss(None)
-            return
         try:
             vol = float(vol)
         except (TypeError, ValueError):
+            self._loss_vol = None
+            self.level_strip.set_state(None)
             self.view.set_loss(None)
             return
         if abs(vol - (getattr(self, "_loss_vol", None) or -1)) < 1e-4:
@@ -1477,9 +1475,6 @@ class EqWindow(Adw.ApplicationWindow):
         add = Gio.SimpleAction.new("target-add", GLib.VariantType.new("s"))
         add.connect("activate", lambda _a, p: self._add_target(p.get_string()))
         self.add_action(add)
-        route = Gio.SimpleAction.new("route", GLib.VariantType.new("(ss)"))
-        route.connect("activate", lambda _a, p: self._place_output(*p.unpack()))
-        self.add_action(route)
 
     _WP_RESTART_CMD = "systemctl --user restart wireplumber"
 
@@ -1893,6 +1888,15 @@ class EqWindow(Adw.ApplicationWindow):
             return
         key = self._dev()
         if key == self._dev_seen:
+            # A replug can change the port order without changing the key.
+            outputs = next((s.get("channels") for s in self.sinks
+                            if s["name"] == self.node), None)
+            if outputs and list(outputs) != self.sink_keys:
+                self._flush_pending_save()
+                self.sink_keys = list(outputs)
+                self._sync_map()
+                self._build_channel_bar()
+                self._apply_chain_change()
             return
         if self._dev_seen is None:        # first beat: adopt, do not reload
             self._dev_seen = key
@@ -1975,7 +1979,8 @@ class EqWindow(Adw.ApplicationWindow):
         for s in self.sinks or []:
             self._seen_final[s["name"]] = bool(s.get("final"))
         self.device_card.set_sensitive(self._is_device())
-        self.routing.set_visible(self._is_device())
+        if self._is_device() != bool(self.routing.device):
+            self._dress_routing()
         self.not_device_banner.set_revealed(
             bool(self.node) and self._seen_final.get(self.node) is False)
 
@@ -2581,23 +2586,21 @@ class EqWindow(Adw.ApplicationWindow):
         return eq.output_positions(self.sink_keys,
                                    self.store.pins_for(self._dev()))
 
-    def _dress_routing(self):
-        positions = self._positions()
-        self.routing.set_visible(bool(positions))
-        menu = Gio.Menu()
-        for out, pos in positions.items():
-            choices = Gio.Menu()
-            for key in [""] + eq.TARGETS:
-                item = Gio.MenuItem.new(key or "Unassigned", None)
-                item.set_action_and_target_value(
-                    "win.route", GLib.Variant("(ss)", (out, key)))
-                choices.append_item(item)
-            menu.append_submenu("%s · %s" % (out, pos or "Unassigned"), choices)
-        self.routing.set_menu_model(menu)
+    def _routing_toggled(self, button):
+        self._ui_state["routing_card"] = button.get_active()
+        save_ui_state(self._ui_state)
 
-    def _place_output(self, out, pos):
-        if self.live and self._is_device():
-            self._route_outputs(self._dev(), self.sink_keys, {out: pos or None})
+    def _dress_routing(self):
+        key = self._dev() if self._is_device() else None
+        name = next((s.get("desc") for s in self.sinks
+                     if s["name"] == self.node), None)
+        self.routing.set_device(key, name or self.node or "", self._positions())
+
+    def _assign_outputs(self, key, outputs, assignments):
+        # The system default or the jack can move under an open picker.
+        if (self.live and self._is_device() and key == self._dev() == self._dev_seen
+                and outputs == tuple(self.sink_keys)):
+            self._route_outputs(key, outputs, assignments)
 
     def _route_outputs(self, key, outputs, assignments):
         """Shared by Main and Measure. Settle any earlier band edit

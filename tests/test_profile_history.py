@@ -27,6 +27,7 @@ def win(tmp_path, monkeypatch):
     Adw.init()
     monkeypatch.setattr(gui.config, "CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(gui, "FAVORITES_FILE", str(tmp_path / "favorites.json"))
+    monkeypatch.setattr(gui.config, "UI_STATE_FILE", str(tmp_path / "ui.json"))
     monkeypatch.setattr(profiles, "CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(profiles, "USER_PROFILES_DIR", str(tmp_path / "profiles"))
     monkeypatch.setattr(profiles, "BINDINGS_FILE", str(tmp_path / "bindings.json"))
@@ -425,14 +426,18 @@ def test_blank_user_profile_can_undo_the_implicit_target(win):
     assert w.tabs.keys == ["FL"] and w.view.get_bands() == _bands(4)
 
 
+def _place(w, output, pos):
+    w._route_outputs(w._dev(), w.sink_keys, {output: pos})
+
+
 def test_two_buses_share_one_editor_and_routing_does_not_edit_it(win):
     w = win
     w.sinks[0]["channels"] = ["AUX5", "AUX6", "AUX8"]
     w._load_profile("a")
     assert w.tabs.keys == ["FL"] and len(w.bands) == 1
-    w._place_output("AUX5", "FL")
-    w._place_output("AUX6", "FL")
-    w._place_output("AUX8", "FR")
+    _place(w, "AUX5", "FL")
+    _place(w, "AUX6", "FL")
+    _place(w, "AUX8", "FR")
     assert w.tabs.keys == ["FL"]
     w._on_view_changed(_bands(3), True)
     assert w.graphs["one"].count("gain = 3") == 3
@@ -444,13 +449,15 @@ def test_two_buses_share_one_editor_and_routing_does_not_edit_it(win):
     w._on_balance_changed(-1.25)
     w._land_save()
     body = w._working_body()
-    w.activate_action("win.route", GLib.Variant("(ss)", ("AUX5", "FR")))
+    w.routing.toggle.set_active(True)
+    w.routing.buttons["AUX5"].emit("clicked")
+    w.routing.quick["FR"].emit("clicked")
     assert w.cur_ch == "FR" and w.tabs.keys == ["FL", "FR"]
     assert w._working_body() == body
     assert w._meter_chains()[2] == [-1.25, 0.0, -1.25]
     assert w.graphs["one"].count("gain = 3") == 1
     assert w.store.slots_for("one") == ["FR", "FL", "FR"]
-    w._place_output("AUX6", None)
+    _place(w, "AUX6", None)
     w.tabs.widget("FL").set_active(True)
     assert w.cur_ch == "FL" and w.bands[0].gain == 3
     assert w._auto_preamp_db() == 0
@@ -460,7 +467,7 @@ def test_two_buses_share_one_editor_and_routing_does_not_edit_it(win):
 
 def test_target_lifetime_and_navigation_are_independent_of_outputs(win):
     w = win
-    w._place_output("FR", None)
+    _place(w, "FR", None)
     w._add_target("FR")
     w._add_target("AUX2")
     w._add_target("FR")
@@ -502,8 +509,8 @@ def test_no_accidental_removal_of_balance_take_or_level_map(win):
 def test_route_changes_leave_default_and_profile_history_alone(win):
     w = win
     w._load_profile(gui.CLEAN_ID)
-    w._place_output("FR", None)
-    w._place_output("FL", "SL")
+    _place(w, "FR", None)
+    _place(w, "FL", "SL")
     assert w.current_pid == gui.CLEAN_ID and not w.tabs.keys
     assert w.store.pins_for("one") == {"FR": None, "FL": "SL"}
     w._on_view_changed(_bands(3), True)
@@ -518,8 +525,8 @@ def test_overlay_and_order_survive_swapped_outputs(win):
     w.store.save_user({"id": "b", "name": "B", "ch_keys": ["FR", "FL"],
                        "channels": {"FL": {"bands": _bands(2)}, "FR": {"bands": []}}})
     w._load_profile("b")
-    w._place_output("FL", "FR")
-    w._place_output("FR", "FL")
+    _place(w, "FL", "FR")
+    _place(w, "FR", "FL")
     w._canvas = {"curves": {"FL": {"f": [100], "meas": [3], "spread": [1]}},
                  "band": {}}
     assert w._overlay_curve()[1] == [3]
@@ -541,8 +548,8 @@ def test_history_cannot_orphan_a_new_level_map(win):
 def test_route_undo_distinguishes_unassigned_from_the_device_default(win):
     w = win
     w._load_profile(gui.CLEAN_ID)
-    w._place_output("FR", None)
-    w._place_output("FR", "FL")
+    _place(w, "FR", None)
+    _place(w, "FR", "FL")
     assert w.current_pid == gui.CLEAN_ID and not w.tabs.keys
     w.undo_btn.emit("clicked")
     assert profiles.ProfileStore().pins_for("one") == {"FR": None}
@@ -552,8 +559,8 @@ def test_route_undo_distinguishes_unassigned_from_the_device_default(win):
     disk = profiles.ProfileStore()
     assert not disk.pins_for("one") and not disk.map_for("one")
     _available(w, False, True)
-    w._place_output("FR", "FR")   # already the default
-    w._place_output("missing", None)
+    _place(w, "FR", "FR")   # already the default
+    _place(w, "missing", None)
     _available(w, False, True)
     w._redo()
     assert w._positions()["FR"] is None
@@ -568,7 +575,7 @@ def test_routing_settles_a_pending_fork_and_keeps_the_profile_intact(win):
     w._load_profile(gui.CLEAN_ID)
     w._on_view_changed(_bands(4), True)
     pid = w.current_pid
-    w._place_output("FR", None)
+    _place(w, "FR", None)
     assert w.graphs["one"].count("gain = 4") == 1
     w._undo()
     assert w.current_pid == pid and w.graphs["one"].count("gain = 4") == 2
@@ -584,7 +591,7 @@ def test_routing_settles_a_pending_fork_and_keeps_the_profile_intact(win):
 
 def test_route_replay_uses_the_profile_playing_now_and_keeps_its_tab(win):
     w = win
-    w._place_output("FR", "FL")  # both positions need the same curve in A
+    _place(w, "FR", "FL")  # both positions need the same curve in A
     assert w.ch_map == {"FL": "FL", "FR": "FL"}
     w.store.save_user({"id": "b", "name": "B", "ch_keys": ["FL", "FR"],
                        "channels": {"FL": {"bands": _bands(2)},
@@ -608,7 +615,7 @@ def test_routing_after_a_device_switch_replays_on_the_original_jack(win, monkeyp
     jack = ["one#phones"]
     monkeypatch.setattr(gui.pw_backend, "live_device_key", lambda n: jack[0])
     w._load_profile("a")
-    w._place_output("FR", None)
+    _place(w, "FR", None)
     jack[0] = "one#line"
     w._load_profile("a")
     current = w.graphs["one#line"]
@@ -623,6 +630,115 @@ def test_routing_after_a_device_switch_replays_on_the_original_jack(win, monkeyp
     assert w._positions() == {"FL": "FL", "FR": "FR"}
 
 
+def test_routing_tags_group_select_and_clear_without_editing_default(win):
+    w = win
+    w.sinks[0].update(desc="M62", channels=["AUX5", "AUX6", "AUX8"])
+    w._load_profile(gui.CLEAN_ID)
+    w.level_strip.set_state(.3)
+    r = w.routing
+    assert not r.panel.get_reveal_child() and w.level_strip.get_visible()
+    r.toggle.set_active(True)
+    assert r.caption.get_text() == "Saved for M62"
+    assert set(r.options) == {None, *gui.eq.TARGETS}
+    assert not r.destinations.get_sensitive() and not r.remove_buttons
+    for key in ("AUX5", "AUX6"):
+        r.buttons[key].emit("clicked")
+    assert r.preview.get_text() == "AUX5, AUX6"
+    assert not r.options[None].get_sensitive()
+    _available(w, False, False)
+    r.quick["FL"].emit("clicked")
+    assert r.positions == {"AUX5": "FL", "AUX6": "FL", "AUX8": None}
+    assert set(r.remove_buttons) == {"AUX5", "AUX6"}
+    assert not r.destinations.get_sensitive()
+    r.buttons["AUX6"].emit("clicked")
+    assert not r.quick["FL"].get_sensitive()
+    r.buttons["AUX8"].emit("clicked")
+    assert r.quick["FL"].get_sensitive()
+    r.options["SL"].emit("clicked")
+    assert r.positions == {"AUX5": "FL", "AUX6": "SL", "AUX8": "SL"}
+    assert w.current_pid == gui.CLEAN_ID and not w.tabs.keys
+    w._undo()
+    assert r.positions == {"AUX5": "FL", "AUX6": "FL", "AUX8": None}
+    r.buttons["AUX6"].emit("clicked")
+    r.toggle.set_active(False)
+    assert not r.panel.get_reveal_child() and w.level_strip.get_visible()
+    assert not gui.load_ui_state()["routing_card"]
+    r.toggle.set_active(True)
+    assert not r.destinations.get_sensitive()
+    _available(w, True, True)
+    w._redo()
+    r.buttons["AUX5"].emit("clicked")
+    r.buttons["AUX8"].emit("clicked")
+    r.remove_buttons["AUX6"].emit("clicked")
+    assert r.positions == {"AUX5": "FL", "AUX6": None, "AUX8": "SL"}
+    w._undo()
+    assert r.positions["AUX6"] == "SL"
+    for button in r.buttons.values():
+        button.emit("clicked")
+    r.options[None].emit("clicked")
+    assert not r.remove_buttons and not any(r.positions.values())
+    w._undo()
+    assert r.positions == {"AUX5": "FL", "AUX6": "SL", "AUX8": "SL"}
+
+
+def test_routing_selection_follows_the_device_and_survives_a_profile_switch(win):
+    w = win
+    r = w.routing
+    r.toggle.set_active(True)
+    r.buttons["FL"].emit("clicked")
+    w._load_profile(gui.CLEAN_ID)
+    assert r.buttons["FL"].get_active()
+    r.clear.emit("clicked")
+    assert not r.destinations.get_sensitive()
+    r.buttons["FR"].emit("clicked")
+    assert r._key_press(None, gui.Gdk.KEY_Escape, 0, 0)
+    assert not r.buttons["FR"].get_active()
+    r.buttons["FL"].emit("clicked")
+    old = r.remove_buttons["FL"]
+    w.sinks.append(dict(name="two", desc="DAC", channels=["FL", "FR"]))
+    w._seen_final["two"] = True
+    w.node = "two"
+    w._load_profile("a")
+    assert r.device == "two" and not r.destinations.get_sensitive()
+    old.emit("clicked")
+    assert not w.store.pins_for("one") and not w.store.pins_for("two")
+    r.buttons["FR"].emit("clicked")
+    w.sinks[-1]["channels"] = ["FR", "AUX5"]
+    w._follow_device()
+    assert list(r.positions) == ["FR", "AUX5"]
+    assert not r.destinations.get_sensitive()
+    _available(w, False, False)
+
+
+def test_routing_grid_aligns_five_columns_and_wraps_at_its_measured_width(win):
+    w = win
+    keys = ["AUX%d" % n for n in range(1, 11)]
+    w.sinks[0]["channels"] = keys
+    w._load_profile("a")
+    r = w.routing
+    r.toggle.set_active(True)
+    w._route_outputs("one", keys, dict(zip(keys, gui.eq.TARGETS)))
+    grid = r.groups.get_first_child()
+    assert not grid.get_next_sibling()  # no empty Unassigned section
+    minimum, natural = grid.measure(Gtk.Orientation.HORIZONTAL, -1)[:2]
+
+    def layout(width):
+        height = grid.measure(Gtk.Orientation.VERTICAL, width)[0]
+        grid.allocate(width, height, -1, None)
+        points = []
+        for key in keys:
+            ok, bounds = r.buttons[key].compute_bounds(grid)
+            assert ok
+            points.append((bounds.get_x(), bounds.get_y()))
+        return points
+
+    wide = layout(natural)
+    assert len({x for x, y in wide}) == 5
+    assert len({y for x, y in wide}) == 2
+    assert [x for x, y in wide[:5]] == [x for x, y in wide[5:]]
+    assert len({y for x, y in layout(minimum)}) == len(keys)
+
+
 def test_batch_route_and_auto_reach_the_backend_once(win, monkeypatch):
     w = win
     w.sinks[0]["channels"] = ["AUX5", "AUX6", "AUX8"]
@@ -632,7 +748,11 @@ def test_batch_route_and_auto_reach_the_backend_once(win, monkeypatch):
                         lambda key, value: calls.append((key, value)))
     monkeypatch.setattr(w._pw, "clear_graph",
                         lambda key: calls.append((key, None)))
-    assert w._route_outputs("one", w.sink_keys, {"AUX5": "FL", "AUX6": "FL"})
+    w.routing.toggle.set_active(True)
+    w.routing.buttons["AUX5"].emit("clicked")
+    w.routing.buttons["AUX6"].emit("clicked")
+    assert not calls
+    w.routing.quick["FL"].emit("clicked")
     assert w.preamp == -1 and len(calls) == 1
     assert calls[0][1].count("gain = 1") == 2
     w._undo()
@@ -641,7 +761,7 @@ def test_batch_route_and_auto_reach_the_backend_once(win, monkeypatch):
     w._redo()
     assert w.preamp == -1 and calls[2:] == calls[:1]
     w._undo()
-    w._place_output("AUX8", "FR")
+    _place(w, "AUX8", "FR")
     _available(w, True, False)
     assert w.store.pins_for("one") == {"AUX8": "FR"}
 

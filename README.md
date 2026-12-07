@@ -82,7 +82,7 @@ file next to it is the auto-update channel for
 AppImageUpdate.
 
 **PipeWire ≥ 1.6** (the in-node `audioconvert.filter-graph` is required),
-**WirePlumber**, **GTK 4** with **libadwaita ≥ 1.6**, **PyGObject**,
+**WirePlumber**, **GTK 4** with **libadwaita ≥ 1.7**, **PyGObject**,
 **PyCairo**, **Python 3**. Measuring and the live meter additionally need
 **python3-numpy**, **python3-scipy** and **python3-soundfile**. At runtime
 the app also calls `pw-metadata` and `pw-dump`; if either is missing it says
@@ -477,9 +477,12 @@ reaches all of them at once.
   no output. **+** adds a target and **×** removes an empty one. A direct
   edit on **Default (no EQ)** creates **Custom EQ** with FL as the first
   target. To start with a different target, choose it with **+**.
-- **Routing** assigns speaker positions to the device. Pick an output and
-  its position or **Unassigned**. Named speakers start at their own
-  positions. Assign AUX buses according to their wiring. A single curve
+- Open **Routing** beside the volume slider. Select one or more outputs,
+  then choose **FL**, **FR** or a position under **⋮**. The change takes
+  effect immediately and stays with the device when you switch profiles.
+  **×** clears one output. For several, use **⋮ → Unassigned**.
+  **Esc** clears the selection. Named speakers start at their own positions.
+  Assign AUX buses according to their wiring. A single curve
   plays on every assigned output. With multiple curves, each position
   uses its matching curve. Unassigned outputs keep Taste and Preamp and
   skip the device filters, balance and protective high-pass.

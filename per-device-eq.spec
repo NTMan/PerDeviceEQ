@@ -22,7 +22,7 @@ Requires:       python3
 Requires:       python3-gobject
 Requires:       python3-cairo
 Requires:       gtk4
-Requires:       libadwaita
+Requires:       libadwaita >= 1.7
 Requires:       pipewire
 Requires:       pipewire-utils
 Requires:       wireplumber

@@ -148,14 +148,16 @@ class _Switch:
 def _window(node, sinks):
     win = types.SimpleNamespace(
         node=node, sinks=sinks, _seen_final={},
-        device_card=_Switch(), routing=_Switch(), bypass_row=_Switch(),
+        device_card=_Switch(), routing=types.SimpleNamespace(device=None), bypass_row=_Switch(),
         not_device_banner=_Switch())
     win._is_device = types.MethodType(_method("_is_device"), win)
+    win._dress_routing = lambda: setattr(
+        win.routing, "device", win.node if win._is_device() else None)
     return win
 
 
 def _state(win):
-    assert win.routing.on == win.device_card.on
+    assert bool(win.routing.device) == win.device_card.on
     return (win.device_card.on, win.not_device_banner.on)
 
 
