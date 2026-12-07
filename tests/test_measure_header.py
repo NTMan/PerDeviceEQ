@@ -86,8 +86,10 @@ def test_header_and_name_survive_layout_switch():
 
 def test_unmapped_target_cannot_start_either_sweep():
     errors = []
-    w = SimpleNamespace(_busy=False, ch_keys=["FR"], _mapped_targets=set(),
+    w = SimpleNamespace(_busy=False, ch_keys=["FR"], _mapped_targets={},
+                        _shown_positions={},
                         _error=errors.append)
+    w._output_hint = lambda key: mw.MeasureWindow._output_hint(w, key)
     for level in (False, True):
         mw.MeasureWindow._start_measure(w, 0, level)
     assert len(errors) == 2

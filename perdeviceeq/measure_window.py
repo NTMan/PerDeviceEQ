@@ -233,6 +233,11 @@ class MeasureWindow(Adw.Window):
         # the target cannot be removed or moved while it is measured
         # (_measuring).
         self._run_target = None
+        self._run_output = None
+        self._sweep_choices = {}     # explicit choices in this window only
+        self._sweep_device = None
+        self._mapped_targets = {}
+        self._map_pick = None
         # AND THE CAPTURE COLUMN THE RUN LISTENS ON, over the same span:
         # the column that captures a take's or a walk's target, the one
         # a ladder walks. The run's input route: it cannot be taken
@@ -400,7 +405,6 @@ class MeasureWindow(Adw.Window):
         vcol = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         vcol.append(vbox)
         vcol.append(self.level_note)
-        self._map_pick = None
         self._map_partial = []
         # A WALK OWNS THE CANVAS FROM THE PRESS, not from its first
         # result. The emptiness of _map_partial cannot say that: a
@@ -518,6 +522,19 @@ class MeasureWindow(Adw.Window):
         place.connect("activate", lambda _a, v: self._place_output(*v.unpack()))
         group.add_action(place)
         self._output_key = None
+        self._via = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        self._via_label = Gtk.Label(css_classes=["dim-label"])
+        self._via.append(self._via_label)
+        self._via_output = Gtk.Label()
+        self._via.append(self._via_output)
+        self._via_picker = Gtk.MenuButton(always_show_arrow=True,
+                                          tooltip_text="Choose one output for this sweep")
+        self._via.append(self._via_picker)
+        self._via_action = Gio.SimpleAction.new_stateful(
+            "sweep-via", GLib.VariantType.new("(sss)"),
+            GLib.Variant("(sss)", ("", "", "")))
+        self._via_action.connect("activate", self._pick_sweep)
+        group.add_action(self._via_action)
         self._cap_rows = []
         self._dress_tabs()
 
@@ -654,7 +671,8 @@ class MeasureWindow(Adw.Window):
         base = {"sink": self.sink_node,
                 "source": pw_backend.entry_node(key) if key else None,
                 "route": (src.get("route") or {}).get("description")}
-        now = {k: dict(base, capture_channel=self.mic_of.get(i))
+        now = {k: dict(base, capture_channel=self.mic_of.get(i),
+                       output_channel=self._mapped_targets.get(k))
                for i, k in enumerate(self.ch_keys)}
         return level_run.passport_drift(prof, now, rig=_node_identity)
 
@@ -892,7 +910,11 @@ class MeasureWindow(Adw.Window):
         trow.append(self.ladder_title)
         trow.append(self.ladder_icon)
         trow.append(self.ladder_word)
-        box.append(trow)
+        heading = Adw.WrapBox(child_spacing=12, line_spacing=6)
+        trow.set_hexpand(True)
+        heading.append(trow)
+        heading.append(self._via)
+        box.append(heading)
         self.ladder_area = Gtk.DrawingArea()
         self.ladder_area.set_hexpand(True)
         self.ladder_area.set_content_height(LADDER_ROW_H * 4 + 60)
@@ -1149,6 +1171,11 @@ class MeasureWindow(Adw.Window):
         if not (self.ch_keys and 0 <= self._selected_ch < len(self.ch_keys)):
             return
         name = self.ch_keys[self._selected_ch]
+        output = (self._ladder_record().get("conditions") or {}).get("output_channel")
+        if self._walk_live and self._walk_here():
+            output = self._run_output
+        if output:
+            name += " · " + output
         if self.ladder_title.get_text() != name:
             self.ladder_title.set_text(name)
         word, mark = self._ladder_verdict(self._map_rungs())
@@ -1223,6 +1250,12 @@ class MeasureWindow(Adw.Window):
             return None
         return pick
 
+    def _map_output_changed(self):
+        """A partial walk would keep probes from the previous output."""
+        key = self.ch_keys[self._selected_ch]
+        prof = {level_run.PASSPORT: {key: self._ladder_record()}}
+        return "output" in self._passport_drift(prof).get(key, ())
+
     def _on_ladder_pick(self, _g, _n, _x, y):
         """A row chosen on the canvas is the slot to rebuild from.
 
@@ -1253,6 +1286,10 @@ class MeasureWindow(Adw.Window):
             return
         slot = rows[idx][1]
         if slot is None:
+            return
+        if self._map_output_changed():
+            self._say("This map used another output. Measure the full map "
+                      "or select the original output.")
             return
         self._map_pick = None if self._map_pick == slot else slot
         self._sync_relevel()
@@ -1548,6 +1585,8 @@ class MeasureWindow(Adw.Window):
             if s:
                 head += " S/N %s" % s
             parts.append(head)
+        if take.get("output_channel"):
+            parts.append("Swept via " + take["output_channel"])
         g = take.get("capture_gain") or None
         if g and g[0] is not None:
             parts.append("input gain %d%%%s"
@@ -1657,6 +1696,8 @@ class MeasureWindow(Adw.Window):
         drives = driver is not None and driver[0] == rec.id
         if drives:
             info += "  ·  spread driver"
+        if rec.output_channel:
+            info = "%s  ·  %s" % (rec.output_channel, info)
         group, passport = self._take_passport(self._key_of(ch), rec)
         lbl = Gtk.Label(label=info, xalign=0.0, hexpand=True)
         # the info line must never dictate the window's width:
@@ -2875,7 +2916,8 @@ class MeasureWindow(Adw.Window):
         self._set_sink_gone(not alive)
         positions = self._positions()
         if (alive and not self._busy
-                and list(positions.items()) != list(self._shown_positions.items())):
+                and (self._sweep_device != pw_backend.live_device_key(self.sink_node)
+                     or list(positions.items()) != list(self._shown_positions.items()))):
             self._refresh_all()
 
     def _refresh_sources_from(self, sources):
@@ -2932,7 +2974,8 @@ class MeasureWindow(Adw.Window):
         if not gone:
             self._refresh_all()
         else:
-            self._dress_outputs()
+            self._sweep_choices.clear()
+            self._dress_tabs()
 
     def _on_mic_pick(self, node, desc):
         """A deliberate re-pick from the mic picker: the pick IS
@@ -3106,9 +3149,60 @@ class MeasureWindow(Adw.Window):
         return eq.output_positions(channels, pins)
 
     def _play_map(self):
+        """One physical output per target. Only a sole match is implicit."""
         positions = self._positions()
-        return {key: next((i for i, pos in enumerate(positions.values())
-                           if pos == key), None) for key in self.ch_keys}
+        device = pw_backend.live_device_key(self.sink_node) if self.sink_node else None
+        if device != self._sweep_device:
+            self._sweep_choices.clear()
+            self._sweep_device = device
+        self._sweep_choices = {
+            key: out for key, out in self._sweep_choices.items()
+            if key in self.ch_keys and positions.get(out) == key}
+        chosen = {}
+        for key in self.ch_keys:
+            outputs = [out for out, pos in positions.items() if pos == key]
+            chosen[key] = (outputs[0] if len(outputs) == 1
+                           else self._sweep_choices.get(key))
+        return chosen
+
+    def _pick_sweep(self, _action, value):
+        device, target, output = value.unpack()
+        if (self._busy or not self.sink_node
+                or target != self._key_of(self._selected_ch)
+                or device != self._sweep_device
+                or device != pw_backend.live_device_key(self.sink_node)
+                or self._positions().get(output) != target):
+            return
+        self._sweep_choices[target] = output
+        self._dress_tabs()
+        self._sync_level_fader()
+        self._update_pult()
+
+    def _dress_sweep(self):
+        key = self._key_of(self._selected_ch)
+        outputs = [out for out, pos in self._shown_positions.items()
+                   if key and pos == key]
+        self._via.set_visible(bool(key))
+        self._via_label.set_text("Sweep via" if outputs else "No output assigned")
+        self._via_output.set_visible(len(outputs) == 1)
+        self._via_output.set_text(outputs[0] if len(outputs) == 1 else "")
+        self._via_picker.popdown()
+        self._via_picker.set_visible(len(outputs) > 1)
+        self._via_picker.set_sensitive(not self._busy)
+        if len(outputs) < 2:
+            self._via_picker.set_menu_model(None)
+            return
+        selected = self._mapped_targets.get(key)
+        self._via_picker.set_label(selected or "Choose output…")
+        self._via_action.set_state(GLib.Variant(
+            "(sss)", (self._sweep_device, key, selected or "")))
+        menu = Gio.Menu()
+        for out in outputs:
+            item = Gio.MenuItem.new(out, None)
+            item.set_action_and_target_value(
+                "measure.sweep-via", GLib.Variant("(sss)", (self._sweep_device, key, out)))
+            menu.append_item(item)
+        self._via_picker.set_menu_model(menu)
 
     def _pw_output_channels(self, node):
         """The sink's channels, off the heartbeat's own snapshot.
@@ -4142,10 +4236,23 @@ class MeasureWindow(Adw.Window):
         """Keep hardware and profile selections independent."""
         if self.tabs is None:
             return
-        pm = self._play_map()
-        self._mapped_targets = {k for k, idx in pm.items() if idx is not None}
-        if self.session is not None:
-            self.session.set_play_map(pm)
+        # A worker can be between probes while other targets change.
+        # Keep its route fixed until the entire run has finished.
+        if not self._busy:
+            previous = self._sweep_device
+            pm = self._play_map()
+            mapped = {k: out for k, out in pm.items() if out is not None}
+            key = self._key_of(self._selected_ch)
+            if (previous != self._sweep_device
+                    or self._mapped_targets.get(key) != mapped.get(key)):
+                self._rebuild_ack = False
+                if self._map_pick is not None:
+                    self._map_pick = None
+                    self._sync_relevel()
+                    self._ladder_repaint()
+            self._mapped_targets = mapped
+            if self.session is not None:
+                self.session.set_play_map(pm, self._sweep_device)
         got = self.tabs.rebuild(self.ch_keys, {},
                                 self._key_of(self._selected_ch))
         if got in self.ch_keys:
@@ -4154,6 +4261,7 @@ class MeasureWindow(Adw.Window):
         self._more.set_sensitive(not self._busy)
         self._dress_add_button()
         self._dress_outputs()
+        self._dress_sweep()
 
     def _dress_add_button(self):
         """A profile target does not require a free output."""
@@ -4381,6 +4489,7 @@ class MeasureWindow(Adw.Window):
         self._map_pick = None
         self._rebuild_ack = False
         self._dress_del_button()
+        self._dress_sweep()
         self._sync_relevel()
         self._sync_level_fader()
         self._ladder_repaint()
@@ -4960,6 +5069,11 @@ class MeasureWindow(Adw.Window):
         self._refresh_gain()
         self.source_dd.set_tooltip_text(None)
 
+    def _output_hint(self, key):
+        if key in self._shown_positions.values():
+            return "Choose a sweep output for %s under Sweep via" % key
+        return "Assign an output channel to %s" % key
+
     def _update_pult(self):
         self._sync_inmeter()
         """The pult is the shared gone lock (field verdict): a
@@ -4982,7 +5096,7 @@ class MeasureWindow(Adw.Window):
                 continue
             if key not in self._mapped_targets or i not in self.mic_of:
                 btn.add_css_class("dim-label")
-                btn.set_tooltip_text("No output assigned to %s" % key
+                btn.set_tooltip_text(self._output_hint(key)
                                      if key not in self._mapped_targets else
                                      "No microphone assigned to %s" % key)
             else:
@@ -5014,7 +5128,7 @@ class MeasureWindow(Adw.Window):
             elif not self._sink_present() or self._sink_gone:
                 miss = "sink offline: %s" % (self.sink_node or "?")
             else:
-                miss = "Assign an output channel to %s" % target
+                miss = self._output_hint(target)
             debug.mic_trace("pult %r core=%r"
                          % (miss, self.mic_picker.core.node))
             self._say(miss)
@@ -5076,7 +5190,7 @@ class MeasureWindow(Adw.Window):
                 # below is what a sweep has to get past.
                 channels=self.mic_ch or 1,
                 mute_others=True, device=self.sink_desc,
-                play_map=self._play_map(),
+                play_map=self._play_map(), play_device=self._sweep_device,
                 start_volume=self.memory.volume_for(
                     self.sink_node, self._source_name()))
             try:
@@ -5130,9 +5244,16 @@ class MeasureWindow(Adw.Window):
     def _start_measure(self, ch, level_only=False):
         if self._busy:
             return
-        if (not 0 <= ch < len(self.ch_keys)
-                or self.ch_keys[ch] not in self._mapped_targets):
-            self._error("Assign an output channel to this target first.")
+        if not 0 <= ch < len(self.ch_keys):
+            return
+        target = self.ch_keys[ch]
+        if target not in self._mapped_targets:
+            self._error(self._output_hint(target))
+            return
+        if (self._sweep_device != pw_backend.live_device_key(self.sink_node)
+                or self._play_map().get(target) != self._mapped_targets[target]):
+            self._refresh_all()
+            self._error("The output changed. Check Sweep via before measuring.")
             return
         # A WALK REPLACES THE MAP, PICK OR NO PICK. With a rung chosen
         # it replaces the rungs above it; with none chosen it replaces
@@ -5202,8 +5323,9 @@ class MeasureWindow(Adw.Window):
         self._take_gain = self.gain_spin.get_value() / 100.0
         self._stop_asked = False
         self._walk_why = None
+        self._run_target = target
+        self._run_output = self._mapped_targets[target]
         self._arm_walk(level_only)
-        self._run_target = self.ch_keys[ch]
         self._run_col = self.mic_of.get(ch)
         self._busy = True
         self._set_row_sensitive(False)
@@ -5505,6 +5627,7 @@ class MeasureWindow(Adw.Window):
             # publishes it.
             "conditions": {
                 "sink": self.session.sink_ident.get("name"),
+                "output_channel": self._run_output,
                 "source": src.get("name"),
                 "route": jack,
                 # THE COLUMN THAT HEARD THE WALK, as a take records the
@@ -5544,6 +5667,7 @@ class MeasureWindow(Adw.Window):
             self._assert_entry_route()
             self._assert_capture_gain()
             if self._level_only:
+                _, self._run_output = self.session.prepare_sweep(self._run_target)
                 result["level"], result["found"] = self._hunt_level(ch)
                 # IT TRAVELS WITH THE RESULT, and does not go through
                 # _post_status. That channel is for progress, which is
@@ -5584,6 +5708,7 @@ class MeasureWindow(Adw.Window):
     def _measure_done(self, ch, result):
         self._busy = False
         self._run_target = None
+        self._run_output = None
         self._run_col = None
         self._walk_live = False
         self._map_partial = []
@@ -5639,6 +5764,7 @@ class MeasureWindow(Adw.Window):
             self.tabs.set_sensitive(on)
             self._more.set_sensitive(on)
             self._dress_outputs()
+            self._via_picker.set_sensitive(on)
         # the + and the x beside the tabs answer for the target a run
         # is measuring, the capture strip's for the column it listens
         # on, and a run has just started or ended
@@ -5777,6 +5903,7 @@ class MeasureWindow(Adw.Window):
                 soft_vol=t.get("soft_vol"),
                 noise_dbfs=t.get("noise_dbfs"),
                 capture_channel=t.get("capture_channel"),
+                output_channel=t.get("output_channel"),
                 created_utc=t.get("created_utc"),
                 h2_db=conf(t.get("h2_db")),
                 h3_db=conf(t.get("h3_db")),
@@ -5989,8 +6116,9 @@ class MeasureWindow(Adw.Window):
             body += (
                 "\n\nThe level map of this channel will also be "
                 "measured again from the bottom: all %d of its rungs "
-                "are discarded. To keep the quiet ones, choose the "
-                "rung to rebuild from first." % len(got))
+                "are discarded." % len(got))
+            if not self._map_output_changed():
+                body += " To keep the quiet ones, choose the rung to rebuild from first."
             go = "Play and replace the map"
         dlg = Adw.AlertDialog(
             heading="This will play loudly",

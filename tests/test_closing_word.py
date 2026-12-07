@@ -52,6 +52,7 @@ def _session():
     s.sink_ident = {"name": "sink"}
     s.sweep = None
     s.freqs = None
+    s.prepare_sweep = lambda key: (0, "AUX5")
     s._channel_map = lambda ch: None
     s.set_headroom = lambda *a: None
     s.set_level = lambda *a, **k: None
@@ -72,6 +73,7 @@ def _win():
     w._walk_probes = []
     w._stop_asked = False
     w._level_only = True
+    w._run_target = "FL"
     w._busy = True
     w._map_pick = None
     w._map_partial = []

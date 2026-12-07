@@ -202,9 +202,11 @@ def test_a_ladder_holds_its_column_from_the_press_to_the_end(
 
 def test_a_take_holds_its_column_from_the_press_to_the_end(monkeypatch):
     monkeypatch.setattr(mw.threading, "Thread", _NoThread)
+    monkeypatch.setattr(mw.pw_backend, "live_device_key", lambda node: node)
     seen = []
     w = types.SimpleNamespace(
-        ch_keys=["FL", "FR"], _mapped_targets={"FL", "FR"},
+        ch_keys=["FL", "FR"], _mapped_targets={"FL": "FL", "FR": "AUX6"},
+        _play_map=lambda: {"FR": "AUX6"}, sink_node="sink", _sweep_device="sink",
         _busy=False, _loud_ack=True,
         _rebuild_ack=False, vol_spin=types.SimpleNamespace(
             get_value=lambda: 30), gain_spin=types.SimpleNamespace(
@@ -220,7 +222,9 @@ def test_a_take_holds_its_column_from_the_press_to_the_end(monkeypatch):
                  "_refresh_all"):
         setattr(w, name, lambda *a: None)
     M._start_measure(w, 1)
+    assert w._run_output == "AUX6"
     M._measure_done(w, 1, {"error": mw.sweep_io.MeasureCancelled(),
                            "word": None})
+    assert w._run_output is None
     assert seen == [(False, 1), (True, None)], (
         "the strip was redressed with %r" % seen)

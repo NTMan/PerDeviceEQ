@@ -148,9 +148,11 @@ def test_a_run_holds_its_target_from_the_press_to_the_end(monkeypatch):
     press and live again at the end, so the run's target has to be
     set before the first and cleared before the second."""
     monkeypatch.setattr(mw.threading, "Thread", _NoThread)
+    monkeypatch.setattr(mw.pw_backend, "live_device_key", lambda node: node)
     seen = []
     w = types.SimpleNamespace(
-        ch_keys=["FL", "FR"], _mapped_targets={"FL", "FR"},
+        ch_keys=["FL", "FR"], _mapped_targets={"FL": "FL", "FR": "AUX6"},
+        _play_map=lambda: {"FR": "AUX6"}, sink_node="sink", _sweep_device="sink",
         _busy=False, _loud_ack=True,
         _rebuild_ack=False, vol_spin=_Spin(30), gain_spin=_Spin(10),
         mic_of={1: 0}, _sink_gone=False, _mic_gone=False,
@@ -165,7 +167,9 @@ def test_a_run_holds_its_target_from_the_press_to_the_end(monkeypatch):
         setattr(w, name, lambda *a: None)
     M._start_measure(w, 1)
     assert w._busy
+    assert w._run_output == "AUX6"
     M._measure_done(w, 1, {"error": sweep_io.MeasureCancelled(),
                            "word": None})
+    assert w._run_output is None
     assert seen == [(False, "FR"), (True, None)], (
         "the row was redressed with %r" % seen)

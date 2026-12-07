@@ -253,6 +253,7 @@ class _FixtureRec:
 
     def __init__(self, i, snr, peak, noise, clipped):
         self.id = i
+        self.output_channel = "AUX5" if i == 1 else "AUX6"
         self.snr_db = snr
         self.peak_dbfs = peak
         self.noise_dbfs = noise
@@ -285,7 +286,7 @@ class _FixtureSession:
         # page nothing further
         return list(self._recs) if ch == "FL" else []
 
-    def set_play_map(self, _pm):
+    def set_play_map(self, _pm, _device=None):
         # the tabs hand the session their pairing; a lint tool
         # aims nothing
         pass

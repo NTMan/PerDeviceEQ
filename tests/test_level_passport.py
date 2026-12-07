@@ -39,6 +39,7 @@ def _walker(saved):
     w._walk_phase = None
     w._walk_why = None
     w._walk_probes = []
+    w._run_output = "AUX6"
     w._walk_settled = None
     w._stop_asked = False
     w._map_pick = None
@@ -63,7 +64,7 @@ def _walker(saved):
         sink_ident={"name": "sink"},
         source_ident={"name": "source", "route": "Microphone"},
         _gain_now=None,
-        _channel_map=lambda ch: None,
+        _channel_map=lambda ch: "FLC",
         set_headroom=lambda *a: None)
     w._key_of = lambda ch: mw.MeasureWindow._key_of(w, ch)
     return w
@@ -76,14 +77,15 @@ def test_a_passport_names_the_column_that_heard_the_walk(monkeypatch):
     saved, heard = [], []
 
     def walk(*a, **k):
-        heard.append(k["analyze"])
+        heard.append((k["analyze"], k["play_map"]))
         return [{"level": 0.1, "mag_db": [0.0], "stopped_by": None}]
     monkeypatch.setattr(level_run, "headroom_map", walk)
     monkeypatch.setattr(mw, "GLib", _Idle)
     w = _walker(saved)
     mw.MeasureWindow._walk_map(w, 1, lambda *a: None, 0.12, [])
-    assert heard == [1]
+    assert heard == [(1, "FLC")]
     assert saved, "the walk was not written down"
+    assert saved[-1]["passport"]["FR"]["conditions"]["output_channel"] == "AUX6"
     got = saved[-1]["passport"]["FR"]["conditions"]["capture_channel"]
     assert got == 1, ("the passport names column %r, the walk listened "
                       "on column 1" % got)
@@ -203,6 +205,7 @@ def _reader(node, route, mic_of):
     w = types.SimpleNamespace()
     w.sink_node = "sink"
     w.ch_keys = ["FL", "FR"]
+    w._mapped_targets = {"FL": "AUX5", "FR": "AUX8"}
     w.mic_of = mic_of
     w.mic_col = 0
     key = node + "#analog-input"
@@ -271,3 +274,13 @@ def test_pointing_a_capsule_reads_the_passports_again():
     assert synced == ["point", "take back"], (
         "the fader went on reading the passports against the columns "
         "as they were")
+
+
+def test_only_a_known_change_of_sweep_output_invalidates_the_level():
+    w = _reader(EARS, "Microphone", {0: 0, 1: 1})
+    prof = _walked(EARS, "Microphone", {"FL": 0, "FR": 1})
+    assert mw.MeasureWindow._passport_drift(w, prof) == {}
+    prof["passport"]["FL"]["conditions"]["output_channel"] = "AUX6"
+    assert mw.MeasureWindow._passport_drift(w, prof) == {"FL": {"output"}}
+    w._mapped_targets["FL"] = "AUX6"
+    assert mw.MeasureWindow._passport_drift(w, prof) == {}

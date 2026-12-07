@@ -49,7 +49,7 @@ def _window(selected, x_live, x_tip):
         takes_of=lambda key: ["t1"] if key == "FL" else [])
     for name in ("_sync_relevel", "_sync_level_fader", "_ladder_repaint",
                  "_rebuild_map_slots", "_refresh_gain", "_rebuild_page",
-                 "_update_pult"):
+                 "_dress_sweep", "_update_pult"):
         setattr(w, name, lambda *a: None)
     # the real methods, looked up at the call: a window from before
     # this change lacks one of them, and it should fail on what it does

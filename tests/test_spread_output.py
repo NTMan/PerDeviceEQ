@@ -51,6 +51,7 @@ def _window(monkeypatch, keys, cmap, pins=None):
     w = types.SimpleNamespace(
         ch_keys=list(keys), _selected_ch=0, edit_pid=None,
         sink_node="sink", _run_target=None, session=None,
+        _sweep_choices={}, _sweep_device=None,
         _add_btn=_Button(), _del_btn=_Button())
     store = _Store(cmap, pins or {})
     w.parent = types.SimpleNamespace(store=store, _route_outputs=store.route)
@@ -67,7 +68,7 @@ def _window(monkeypatch, keys, cmap, pins=None):
 
 def test_mono_spread_does_not_redirect_a_right_sweep(monkeypatch):
     w = _window(monkeypatch, ["FR"], {"FL": "FR", "FR": "FR"})
-    assert M._play_map(w) == {"FR": 1}
+    assert M._play_map(w) == {"FR": "FR"}
     M._dress_add_button(w)
     menu = w._add_btn.menu
     assert menu.get_item_attribute_value(0, "label", None).get_string() == "FL"
@@ -79,7 +80,7 @@ def test_a_pin_stays_put_when_its_target_is_absent(monkeypatch):
     assert w._positions() == {"FL": "FR", "FR": None}
     assert M._play_map(w) == {"FC": None}
     w.ch_keys.append("FR")
-    assert M._play_map(w) == {"FC": None, "FR": 0}
+    assert M._play_map(w) == {"FC": None, "FR": "FL"}
 
 
 def test_the_profile_plus_does_not_require_a_free_output(monkeypatch):
@@ -91,16 +92,16 @@ def test_the_profile_plus_does_not_require_a_free_output(monkeypatch):
     assert not w._add_btn.live
 
 
-def test_move_on_aux_keeps_the_output_index_and_profile(monkeypatch):
+def test_move_on_aux_keeps_the_output_name_and_profile(monkeypatch):
     w = _window(monkeypatch, ["FL", "FR"], {"AUX0": "FL", "AUX1": "FR"})
     w._pw_output_channels = lambda node: ["AUX0", "AUX1", "AUX2"]
     assert M._play_map(w) == {"FL": None, "FR": None}
     M._place_output(w, "AUX2", "FL")
-    assert M._play_map(w) == {"FL": 2, "FR": None}
+    assert M._play_map(w) == {"FL": "AUX2", "FR": None}
     assert w.parent.store.pins == {"AUX2": "FL"}
     w._busy = True
     M._place_output(w, "AUX2", None)
-    assert M._play_map(w)["FL"] == 2
+    assert M._play_map(w)["FL"] == "AUX2"
     w._busy = False
     M._place_output(w, "AUX2", None)
     assert M._play_map(w)["FL"] is None
@@ -129,7 +130,25 @@ def test_stereo_profile_on_ten_aux_channels(monkeypatch):
         target = sub.get_item_attribute_value((4, 7)[i], "target", None)
         assert target.unpack() == (channel, w.ch_keys[i])
         M._place_output(w, *target.unpack())
-    assert M._play_map(w) == {"FL": 4, "FR": 7}
+    assert M._play_map(w) == {"FL": "AUX5", "FR": "AUX8"}
     M._place_output(w, "AUX9", "FC")
     assert w._positions()["AUX9"] is None
     assert w._positions()["AUX10"] == "FC"
+
+
+def test_a_sweep_choice_follows_the_wire_only_on_this_device(monkeypatch):
+    pins = {"AUX5": "FL", "AUX6": "FL", "AUX8": "FR"}
+    w = _window(monkeypatch, ["FL", "FR"], {}, pins)
+    outputs = list(pins)
+    w._pw_output_channels = lambda node: outputs
+    assert M._play_map(w) == {"FL": None, "FR": "AUX8"}
+    w._sweep_choices["FL"] = "AUX6"
+    outputs.reverse()
+    assert M._play_map(w)["FL"] == "AUX6"
+    w.sink_node = "other"
+    assert M._play_map(w)["FL"] is None
+    w._sweep_choices["FL"] = "AUX6"
+    w.parent.store.pins["AUX6"] = None
+    assert M._play_map(w)["FL"] == "AUX5"
+    w.parent.store.pins["AUX6"] = "FL"
+    assert M._play_map(w)["FL"] is None

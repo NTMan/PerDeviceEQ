@@ -932,7 +932,7 @@ def test_the_base_rung_has_to_be_heard_itself():
 MAP_METHODS = ("_map_rungs", "_arm_walk", "_map_steps", "_ladder_probes",
                "_ladder_rows", "_draw_ladder", "_ladder_record",
                "_ladder_first", "_ladder_k", "_pick_rung", "_pick_step",
-               "_on_ladder_pick", "_ladder_verdict",
+               "_on_ladder_pick", "_map_output_changed", "_ladder_verdict",
                "_show_ladder_heading", "_wrapped",
                "_walk_here", "_sync_level_fader")
 
@@ -1015,6 +1015,7 @@ def map_window(rungs, partial=None, pick=2, probes=None):
     f._map_pick = None if pick is None else pick + first + 1
     f._busy = False
     f._map_announce = None
+    f._run_output = None
     f._walk_probes = []
     f._ladder_repaint = lambda: False
     class _Lbl:
@@ -1675,3 +1676,20 @@ def test_the_card_draws_no_mean_of_takes_that_do_not_count():
     _freqs, curves, _band = face(apart)
     assert np.allclose(curves[0].values, 0.0)
     assert list(ms.judge(apart)[1]) == [6]
+
+
+def test_a_partial_walk_cannot_mix_two_outputs():
+    f = map_window(map_rungs([6.0, 2.0]), pick=None)
+    f._ladder_record()["conditions"] = {"output_channel": "AUX5"}
+    f._show_ladder_heading()
+    assert f.ladder_title.get_text() == "FL · AUX5"
+    f._ladder_geom = ([("rung", 1)], None)
+    f._passport_drift = lambda prof: {"FL": {"output"}}
+    messages = []
+    f._say = messages.append
+    f._on_ladder_pick(None, 1, 0, 12)
+    assert f._map_pick is None and "another output" in messages[0]
+    f._passport_drift = lambda prof: {}
+    f._sync_relevel = lambda: None
+    f._on_ladder_pick(None, 1, 0, 12)
+    assert f._map_pick == 1

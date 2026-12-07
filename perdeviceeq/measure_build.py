@@ -80,6 +80,7 @@ def take_dict(rec, session_id, key, freqs):
         mag = np.interp(np.log(freqs), np.log(rec.freq_hz), mag)
     out = {"id": _new_id(), "session": session_id, "channel": key,
             "capture_channel": rec.capture_channel,
+            "output_channel": getattr(rec, "output_channel", None),
             "capture_gain": list(rec.capture_gain)
             if rec.capture_gain else None,
             "created_utc": rec.created_utc,

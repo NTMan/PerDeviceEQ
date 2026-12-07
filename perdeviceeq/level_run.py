@@ -1142,7 +1142,7 @@ def passport_drift(prof, now, rig=None):
         was = (rec or {}).get("conditions") or {}
         cur = (now or {}).get(str(ch)) or {}
         kinds = set()
-        if differs(was, cur, "sink"):
+        if differs(was, cur, "sink") or differs(was, cur, "output_channel"):
             kinds.add("output")
         if (differs(was, cur, "source", same)
                 or differs(was, cur, "route")):

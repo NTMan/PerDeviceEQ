@@ -78,7 +78,7 @@ class _Session:
     def takes_of(self, key):
         return list(self.takes.get(key, []))
 
-    def set_play_map(self, pm):
+    def set_play_map(self, pm, device=None):
         self.maps.append(pm)
 
 
@@ -87,6 +87,7 @@ def _window(monkeypatch, keys, takes=None):
     w = types.SimpleNamespace(
         ch_keys=list(keys), n_ch=len(keys), _selected_ch=0,
         edit_pid=None, sink_node="sink", _run_target=None,
+        _sweep_choices={}, _sweep_device=None, _mapped_targets={}, _map_pick=None,
         session=_Session(takes or {}))
     prof = {"id": "p1", "ch_keys": list(keys),
             "channels": {k: {"bands": []} for k in keys}}
@@ -124,19 +125,16 @@ def test_the_x_leaves_the_session_alone(monkeypatch):
         "the x rebuilt the session -- a take running in it is lost")
 
 
-def test_the_session_aims_where_the_tabs_say(monkeypatch):
-    """One reading of the pairing feeds the tab labels and the
-    session, so a sweep and the output printed under its tab cannot
-    disagree."""
+def test_the_session_gets_the_physical_output_names(monkeypatch):
     w = _window(monkeypatch, ["FL", "FR"])
     w._busy = False
     w.tabs = types.SimpleNamespace(rebuild=lambda keys, mate, sel: sel,
                                    set_sensitive=lambda on: None)
     w._more = w.tabs
-    w._dress_outputs = lambda: None
+    w._dress_outputs = w._dress_sweep = lambda: None
     w._dress_add_button = lambda: None
     M._dress_tabs(w)
-    assert w.session.maps == [{"FL": 0, "FR": 1}], (
+    assert w.session.maps == [{"FL": "FL", "FR": "FR"}], (
         "the session was told %r" % w.session.maps)
 
 

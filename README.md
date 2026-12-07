@@ -251,7 +251,13 @@ The target strip and sweep controls stay in reach while you scroll.
 5. **Choose a target** in the header. If the tabs overflow, the menu
    lists all targets in the profile. You can inspect and delete takes
    even when the target has no output or microphone. Assign both before
-   starting a sweep.
+   starting a sweep. **Sweep via** shows the output assigned to this
+   position. If several outputs share it, choose one for the sweep.
+   Measure remembers the choice for this target until you close the
+   window or change devices. Playback routing stays unchanged. Each
+   take and level map records the output used. When you change outputs,
+   you can add takes to the same target, but a new level map needs a
+   full run.
 6. **Measure the level.** The button next to Play in the header searches
    for the playback level with probe sweeps, then walks a ladder upward
    from 12 dB below that level, for the channel in view (see *What the

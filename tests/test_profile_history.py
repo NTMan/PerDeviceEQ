@@ -784,7 +784,7 @@ def test_measure_moves_all_outputs_in_one_step_while_another_profile_plays(win):
     measure.activate_action("measure.place", GLib.Variant("(ss)", ("AUX8", "FL")))
     assert w.current_pid == "a" and measure.edit_pid == "b"
     assert w.store.pins_for("one") == {"AUX5": None, "AUX6": None, "AUX8": "FL"}
-    assert measure._play_map()["FL"] == 2
+    assert measure._play_map()["FL"] == "AUX8"
     assert w.graphs["one"].count("gain = 1") == 1
     moved = w.graphs["one"]
     _close_measure(measure)
@@ -796,3 +796,52 @@ def test_measure_moves_all_outputs_in_one_step_while_another_profile_plays(win):
     w._redo()
     assert w.graphs["one"] == moved and w.current_pid == "a"
     assert profiles.ProfileStore().get("b")["channels"]["FL"]["bands"] == _bands(9)
+
+
+def test_sweep_via_is_local_to_the_target_and_leaves_playback_alone(win):
+    w = win
+    w.sinks[0]["channels"] = ["AUX5", "AUX6", "AUX7", "AUX8"]
+    _enable_measure(w)
+    pins = {"AUX5": "FL", "AUX6": "FL", "AUX8": "FR"}
+    for out, pos in pins.items():
+        w.store.pin_channel("one", out, pos)
+    w._load_profile("a")
+    w.store.save_user({"id": "b", "name": "Measured", "ch_keys": ["FL", "FR"],
+                       "channels": {"FL": {"bands": _bands(9)}, "FR": {"bands": []}}})
+    before = w.graphs["one"]
+    w._edit_profile(w.store.get("b"))
+    m = w._measure_win
+    assert m._via_picker.get_label() == "Choose output…"
+    menu = m._via_picker.get_menu_model()
+    choices = [menu.get_item_attribute_value(i, "target", None)
+               for i in range(menu.get_n_items())]
+    assert [v.unpack() for v in choices] == [("one", "FL", "AUX5"),
+                                             ("one", "FL", "AUX6")]
+    m._source_present = lambda: True
+    m._mic_gone = False
+    m.mic_of = {0: 0, 1: 0}
+    m._update_pult()
+    assert not m.play_btn.get_sensitive() and not m.relevel_btn.get_sensitive()
+    errors = []
+    m._error = errors.append
+    for level in (False, True):
+        m._start_measure(0, level)
+    assert len(errors) == 2 and all("Sweep via" in error for error in errors)
+    m.activate_action("measure.sweep-via", choices[1])
+    assert m._mapped_targets == {"FL": "AUX6", "FR": "AUX8"}
+    assert m.play_btn.get_sensitive() and m.relevel_btn.get_sensitive()
+    m._busy = True
+    m.activate_action("measure.sweep-via", choices[0])
+    m._busy = False
+    assert m._play_map()["FL"] == "AUX6"
+    m._select_channel(1)
+    assert m._via_output.get_text() == "AUX8" and not m._via_picker.get_visible()
+    m.activate_action("measure.sweep-via", choices[0])  # stale FL action
+    m._select_channel(0)
+    assert m._via_picker.get_label() == "AUX6"
+    assert w.store.pins_for("one") == pins and w.graphs["one"] == before
+    _close_measure(m)
+    _available(w, False, False)
+    w._edit_profile(w.store.get("b"))
+    assert w._measure_win._play_map()["FL"] is None
+    _close_measure(w._measure_win)

@@ -802,3 +802,43 @@ def test_the_reader_finds_a_passport_that_came_off_the_disk(store):
                            "passport": _passport(0.7)})
     got = level_run.maps_of(ProfileStore().get(pid))
     assert got["FL"][0]["level"] == 0.7
+
+
+def test_each_take_keeps_its_sweep_output(shim_state, store, tmp_path, monkeypatch):
+    outputs = ["AUX5", "AUX6"]
+    monkeypatch.setattr(ms.pw_backend, "sink_channels", lambda node, dump: list(outputs))
+    monkeypatch.setattr(ms, "_aim_layout", lambda node, dump: ["FL", "FR"])
+    real = ms.run_take
+    played = []
+
+    def record(*a, **kw):
+        played.append(kw["channel_map"])
+        return real(*a, **kw)
+
+    monkeypatch.setattr(ms, "run_take", record)
+    pid = _bare(store)
+    ses = ms.MeasureSession(_cfg(tmp_path, play_map={"FL": "AUX5"}))
+    with ses:
+        first = ses.take("FL", analyze=0).take
+        ids = measure_build.commit_take(store, pid, ses, "FL", "FL", first.id)
+        ses.set_play_map({"FL": "AUX6"})
+        second = ses.take("FL", analyze=0).take
+        measure_build.commit_take(store, pid, ses, "FL", "FL", second.id,
+                                  canvas_session=ids["session"])
+        outputs.reverse()
+        assert ses.prepare_sweep("FL") == (0, "AUX6")
+        assert ses._channel_map("FL") == "FL"
+        ses.set_play_map({"FL": "AUX6"}, "test_sink#old-jack")
+        with pytest.raises(ms.RefusalError, match="device changed"):
+            ses.prepare_sweep("FL")
+        ses.set_play_map({"FL": "AUX6"})
+        monkeypatch.setattr(ms, "_aim_layout", lambda node, dump: ["FL", "FL.2"])
+        with pytest.raises(ms.RefusalError, match="individually"):
+            ses.prepare_sweep("FL")
+        outputs.remove("AUX6")
+        with pytest.raises(ms.RefusalError):
+            ses.take("FL", analyze=0)
+    assert played == ["FL", "FR"]
+    saved = ProfileStore().get(pid)["measurement"]["takes"]
+    assert [(t["channel"], t["output_channel"]) for t in saved] == [
+        ("FL", "AUX5"), ("FL", "AUX6")]

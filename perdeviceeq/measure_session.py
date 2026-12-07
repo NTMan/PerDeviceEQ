@@ -180,16 +180,11 @@ class SessionConfig:
     mute_others: bool = False
     raw_capture_dump: bool = False  # also forced on by DEBUG_RAW_ENV
     start_volume: float = None      # the level sweeps play at
-    # The SINK CHANNEL INDEX each target sweeps through, by the target's
-    # name -- {"FL": 0, "FR": 1}, None for a target that is paired with
-    # no output. The caller owns the pairing -- a target names a side
-    # of a transducer and a sink channel names a route, and which route
-    # carries which side is the binding's business, not the session's.
-    # None for the whole thing keeps the old behaviour: the target IS
-    # the sink channel index, the Nth channel sweeps the Nth output (the
-    # command line measures that way). The pairing can change while the
-    # session lives: set_play_map().
+    # Measure names the physical output, e.g. {"FL": "AUX5", "FR": None}.
+    # Resolve it against the live channel order at the start of a run.
+    # Index mappings and the CLI's unmapped numeric targets still work.
     play_map: dict = None
+    play_device: str = None   # sink and active jack at selection time
 
 
 @dataclass
@@ -229,6 +224,7 @@ class TakeRecord:
     thd_noise_db: object = None     # the floor of the same reading
     hohd_db: object = None          # harmonics of order 8..40 as one
     hohd_floor_db: object = None    # group, and its own noise floor
+    output_channel: str = None      # sink channel at the time of the sweep
 
 
 def spread_trust_bound(spread, n_takes):
@@ -570,6 +566,7 @@ class MeasureSession:
                            "description": cfg.device or cfg.sink}
         self.source_ident = {"name": cfg.source}
         self.sink_layout = []
+        self.output_keys = []
         self.volume_start = None
         self._gain_now = None
         self._raw0 = None
@@ -664,9 +661,7 @@ class MeasureSession:
         # hand here.
         self.source_ident["key"] = pw_backend.device_key(
             self.source_ident["name"], "Input", dump)
-        # the ports, not audio.position: a sweep is aimed by NAME
-        # and the name has to be one the sink's ports answer to
-        self.sink_layout = _aim_layout(self.sink_ident["name"], dump)
+        self._read_outputs(dump)
 
         v0, raw0, muted = sink_volume_state(dump, self.sink["id"])
         if muted:
@@ -813,11 +808,12 @@ class MeasureSession:
             return sum(arr) / len(arr)
         return pick(cv), pick(sv)
 
-    def set_play_map(self, play_map):
+    def set_play_map(self, play_map, device=None):
         """The pairing changed: a target was added, removed or moved to
         another output. Each sweep reads it as it starts, so one already
         playing keeps the output it started on; nothing else here
         depends on it -- the takes are kept under the targets' names."""
+        self.cfg.play_device = device
         self.cfg.play_map = dict(play_map) if play_map is not None \
             else None
 
@@ -828,48 +824,42 @@ class MeasureSession:
         pm = self.cfg.play_map
         if pm is None:
             return channel
-        return pm.get(channel)
+        output = pm.get(channel)
+        if isinstance(output, str):
+            if self.output_keys.count(output) != 1:
+                return None
+            return self.output_keys.index(output)
+        return output
 
-    def _channel_map(self, channel):
-        """The position for pw-play --channel-map, e.g. 'FL'. A mono
-        sweep tagged with one position plays only that speaker, because
-        PipeWire routes it by NAME.
+    def _read_outputs(self, dump):
+        # These two lists can use different names for the same wire.
+        # On the M62 the user chooses an AUX, pw-play may need e.g. SL.
+        name = self.sink_ident["name"]
+        self.output_keys = pw_backend.sink_channels(name, dump)
+        self.sink_layout = _aim_layout(name, dump)
 
-        The name is read from the SINK'S OWN layout rather than from
-        the profile: a card that calls its outputs AUX0..AUX9 matches
-        nothing when handed 'FL', and a sweep that matches nothing is
-        spread over every channel instead of one. None for a mono sink
-        or an index outside the layout -- then the plain mono sweep is
-        the honest thing to play."""
-        n = len(self.sink_layout)
+    def _playback(self, channel, dump):
+        """Validate the route before a sweep can fall back to plain mono."""
         idx = self._sink_index(channel)
-        if idx is None or n <= 1 or not 0 <= idx < n:
-            return None
-        return self.sink_layout[idx].split(".")[0]
+        if self.cfg.play_map is not None:
+            name = self.sink_ident["name"]
+            if (self.cfg.play_device and self.cfg.play_device !=
+                    pw_backend.device_key(name, "Output", dump)):
+                raise RefusalError("The output device changed. Check Sweep via.")
+            if (idx is None or not 0 <= idx < len(self.output_keys)
+                    or len(self.output_keys) != len(self.sink_layout)):
+                raise RefusalError("Check the sweep output for %s." % channel)
+            port = self.sink_layout[idx].split(".")[0]
+            if not port or sum(p.split(".")[0] == port for p in self.sink_layout) != 1:
+                raise RefusalError("Cannot address output %s individually."
+                                   % self.output_keys[idx])
+        output = (self.output_keys[idx]
+                  if idx is not None and 0 <= idx < len(self.output_keys) else None)
+        return idx, output
 
-    def take(self, channel, analyze=None, capture_gain=None):
-        """One sweep played and captured, analyzed on capture column
-        `analyze` but stored under `channel`, the target, so one capture
-        column can feed several targets (e.g. measure the left cup on
-        the right mic). `analyze` defaults to `channel` for a caller
-        that names its targets by sink index, the command line.
-
-        `capture_gain` is what the caller put that column at before
-        calling in, [cubic, kind]; without it the session reads the
-        gain off the graph."""
+    def prepare_sweep(self, channel):
+        """Resolve both endpoints for a take or a complete level walk."""
         cfg = self.cfg
-        a = channel if analyze is None else analyze
-        if not 0 <= a < cfg.channels:
-            raise RefusalError("capture column %d out of range for a "
-                               "%d-channel capture" % (a, cfg.channels))
-        if cfg.play_map is not None and self._sink_index(channel) is None:
-            # a sweep with no output to aim at would be played as plain
-            # mono into EVERY channel, and the curve that came back
-            # would look like a measurement while being a mixture
-            raise RefusalError("%s is paired with no output; pair it "
-                               "before measuring" % channel)
-        if self.wav is None:
-            raise MeasureError("session not entered (use `with session:`)")
         # Names are identity, ids are addresses, and PipeWire
         # recycles addresses on graph churn: the ids resolved at
         # enter time can point at a RECYCLED number by the next
@@ -905,6 +895,50 @@ class MeasureSession:
         # hand here.
         self.source_ident["key"] = pw_backend.device_key(
             self.source_ident["name"], "Input", dump)
+        self._read_outputs(dump)
+        return self._playback(channel, dump)
+
+    def _channel_map(self, channel):
+        """The position for pw-play --channel-map, e.g. 'FL'. A mono
+        sweep tagged with one position plays only that speaker, because
+        PipeWire routes it by NAME.
+
+        The name is read from the SINK'S OWN layout rather than from
+        the profile: a card that calls its outputs AUX0..AUX9 matches
+        nothing when handed 'FL', and a sweep that matches nothing is
+        spread over every channel instead of one. None for a mono sink
+        or an index outside the layout -- then the plain mono sweep is
+        the honest thing to play."""
+        n = len(self.sink_layout)
+        idx = self._sink_index(channel)
+        if idx is None or n <= 1 or not 0 <= idx < n:
+            return None
+        return self.sink_layout[idx].split(".")[0]
+
+    def take(self, channel, analyze=None, capture_gain=None):
+        """One sweep played and captured, analyzed on capture column
+        `analyze` but stored under `channel`, the target, so one capture
+        column can feed several targets (e.g. measure the left cup on
+        the right mic). `analyze` defaults to `channel` for a caller
+        that names its targets by sink index, the command line.
+
+        `capture_gain` is what the caller put that column at before
+        calling in, [cubic, kind]; without it the session reads the
+        gain off the graph."""
+        cfg = self.cfg
+        a = channel if analyze is None else analyze
+        if not 0 <= a < cfg.channels:
+            raise RefusalError("capture column %d out of range for a "
+                               "%d-channel capture" % (a, cfg.channels))
+        if cfg.play_map is not None and cfg.play_map.get(channel) is None:
+            # a sweep with no output to aim at would be played as plain
+            # mono into EVERY channel, and the curve that came back
+            # would look like a measurement while being a mixture
+            raise RefusalError("%s is paired with no output; pair it "
+                               "before measuring" % channel)
+        if self.wav is None:
+            raise MeasureError("session not entered (use `with session:`)")
+        played, output = self.prepare_sweep(channel)
         # what the card's input gain IS at this sweep. The window puts
         # it on the card right before calling in and says what it put:
         # a node read back now can still show the number from before
@@ -913,16 +947,12 @@ class MeasureSession:
         # command line -- leaves the session to read the graph.
         self._gain_now = (list(capture_gain) if capture_gain
                           else pw_backend.gain_of_node(self.source))
-        # the ports, not audio.position: a sweep is aimed by NAME
-        # and the name has to be one the sink's ports answer to
-        self.sink_layout = _aim_layout(self.sink_ident["name"], dump)
         self._pending = None                # a new sweep supersedes it
         self._cancel.clear()                # fresh; cancel() sets it to abort
         raw_path = (os.path.join(self.outdir,
                                  "raw%02d.wav" % (self._take_seq + 1))
                     if cfg.raw_capture_dump else None)
-        cmap = self._channel_map(channel)   # route the sweep to THIS speaker
-        played = self._sink_index(channel)  # read once, as the sweep starts
+        cmap = self._channel_map(channel)
         vol_arg = self._meas_volume_arg()
         auth = pw_backend.backend()
         self.eq_state = auth.moratorium_begin(
@@ -1004,10 +1034,10 @@ class MeasureSession:
                          "search choose one." % pk)
 
         return self._accept(channel, data, chan, pk, clipped, bad, notes,
-                            gains, capture=a)
+                            gains, capture=a, output=output)
 
     def _accept(self, channel, data, chan, pk, clipped, repaired, notes,
-                gains=(None, None), capture=None):
+                gains=(None, None), capture=None, output=None):
         self._take_seq += 1
         path = save_take_wav(self.outdir, self._take_seq, data,
                              self.sweep.fs)
@@ -1028,7 +1058,7 @@ class MeasureSession:
                          t.delay_ms, t.snr_db, pk, clipped, repaired, path,
                          chan_vol=gains[0], soft_vol=gains[1],
                          noise_dbfs=t.noise_dbfs,
-                         capture_channel=capture,
+                         capture_channel=capture, output_channel=output,
                          capture_gain=getattr(self, "_gain_now", None),
                          created_utc=_utc_now(),
                          h2_db=t.h2_db, h3_db=t.h3_db,
