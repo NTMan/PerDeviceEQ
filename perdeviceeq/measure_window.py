@@ -18,6 +18,7 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
+from functools import partial
 
 import numpy as np
 
@@ -6142,8 +6143,9 @@ class MeasureWindow(Adw.Window):
         self._teardown()
         GLib.idle_add(self._parent_reload, pid)
         if fit:                # the parent shows the progress OSD
-            GLib.idle_add(self.parent._start_profile_fit, pid,
-                          bands, f_lo, f_hi)
+            GLib.idle_add(partial(self.parent._start_profile_fit, pid,
+                                  bands, f_lo, f_hi,
+                                  initial=getattr(self, "_minted", None) == pid))
         return False
 
     def _teardown(self):

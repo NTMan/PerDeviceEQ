@@ -61,19 +61,12 @@ def _calls(fn):
             if isinstance(n, ast.Call)}
 
 
-@pytest.mark.parametrize("name", ["_confirm_delete", "_undo"])
-def test_every_deletion_is_handed_to_the_hook(name):
-    """The Remove button, and an undo that buries a profile it made:
-    what delete_user returns goes straight to the hook."""
-    fn = _gui()[name]
-    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call)]
-    deletes = [n for n in calls
-               if ast.unparse(n.func) == "self.store.delete_user"]
-    handed = [a for n in calls
-              if ast.unparse(n.func) == "self._publish_unbound"
-              for a in n.args]
-    assert deletes
-    assert all(any(d is a for a in handed) for d in deletes)
+def test_every_deletion_is_handed_to_the_hook():
+    fns = _gui()
+    for name in ("_confirm_delete", "_replay_profile"):
+        assert "self._remove_profile" in _calls(fns[name])
+    fn = fns["_remove_profile"]
+    assert {"self.store.delete_user", "self._publish_unbound"} <= _calls(fn)
 
 
 def test_the_unbound_follow_the_listener():

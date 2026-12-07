@@ -168,8 +168,6 @@ def test_the_window_saves_the_profile_in_view_through_one_method(name):
 
 
 def test_an_undo_saves_through_it_too():
-    """Its other save brings a deleted profile back from the graveyard,
-    before the state lands on it."""
     saves = [[ast.unparse(a) for a in c.args]
              for c in ast.walk(_gui()["_restore"])
              if isinstance(c, ast.Call)

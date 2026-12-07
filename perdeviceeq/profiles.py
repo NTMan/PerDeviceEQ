@@ -519,6 +519,21 @@ class ProfileStore:
             self.bindings[node] = pid
         self.save_bindings()
 
+    def restore_bindings(self, pid, devices):
+        """Restore bindings dropped by delete_user, including devices
+        outside the editor. Use today's pins and output names when
+        available. The saved names are a fallback for a cleared map."""
+        if not devices or pid == CLEAN_ID or not self.has(pid):
+            return
+        p = self.get(pid)
+        channels = p.get("ch_keys") or list(p.get("channels") or {})
+        for key, outputs in devices.items():
+            self.bindings[key] = pid
+            outputs = list(self.map_for(key)) or outputs
+            if outputs:
+                self.reconcile_map(key, channels, outputs)
+        self.save_bindings()
+
     @staticmethod
     def _listener():
         """The layers that belong to the listener rather than to a device:

@@ -38,11 +38,10 @@ def win():
             _dev_dirty=False, _born_pending=None, state=dict(now))
         w._snapshot = lambda: dict(w.state)
         w._restore = lambda snap: setattr(w, "state", {
-            k: v for k, v in snap.items() if k not in ("sel", "born")})
-        w._snap_alive = lambda snap: True
+            k: v for k, v in snap.items() if k not in ("sel", "change")})
         w._update_undo_buttons = lambda: None
         for name in ("_push_history", "_schedule_save", "_save_now",
-                     "_land_save", "_undo", "_redo"):
+                     "_land_save", "_walk_history", "_undo", "_redo"):
             setattr(w, name,
                     functools.partial(getattr(gui.EqWindow, name), w))
         w._schedule_save()                     # the edit's step waits

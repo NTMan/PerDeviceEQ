@@ -31,6 +31,7 @@ for the band table, per-row sparklines, the online AutoEQ catalog.
 """
 
 import json, math, os, sys, threading, time
+from dataclasses import dataclass, field
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -126,6 +127,32 @@ def _slot_from(chan):
             "balance": eq.balance_db(chan)}
 
 
+@dataclass
+class _ProfileChange:
+    """A creation or deletion owns the saved profile only while it is
+    absent. Ordinary edits never copy the measurement data."""
+    pid: str
+    created: bool
+    device: str = None
+    previous: str = None
+    body: str = None
+    devices: dict = field(default_factory=dict)
+    selected: bool = False
+    favorite: bool = False
+
+
+def _history_content(entry):
+    return {k: v for k, v in entry.items() if k not in ("sel", "change")}
+
+
+def _history_step(hist, index, redo):
+    """The step to cross. Entry zero and selection baselines are
+    starting states for edits, never actions in their own right."""
+    indices = (range(index + 1, len(hist)) if redo
+               else range(index, 0, -1))
+    return next((i for i in indices if not hist[i].get("sel")), None)
+
+
 class EqWindow(Adw.ApplicationWindow):
     def __init__(self, app):
         """Build the window from the .ui design and wire all behavior to it."""
@@ -194,8 +221,7 @@ class EqWindow(Adw.ApplicationWindow):
         self._auto_syncing = False
         self._autofit_syncing = False
         self._clamped_note = None
-        self._graveyard = {}        # deleted profiles, session-kept
-        self._pending_sel = None    # a mid-history switch, deferred
+        self._pending_sel = None    # baseline for the next edit
 
         b = Gtk.Builder.new_from_file(_ui_path())
         self._builder = b
@@ -355,10 +381,10 @@ class EqWindow(Adw.ApplicationWindow):
         and the bypass switch at its end."""
         self.undo_btn = Gtk.Button.new_from_icon_name("edit-undo-symbolic")
         self.undo_btn.set_tooltip_text("Undo (Ctrl+Z)")
-        self.undo_btn.connect("clicked", lambda *_: self._undo())
+        self.undo_btn.set_action_name("win.undo")
         self.redo_btn = Gtk.Button.new_from_icon_name("edit-redo-symbolic")
         self.redo_btn.set_tooltip_text("Redo (Ctrl+Shift+Z)")
-        self.redo_btn.connect("clicked", lambda *_: self._redo())
+        self.redo_btn.set_action_name("win.redo")
         hist_pair = Gtk.Box(spacing=0, valign=Gtk.Align.CENTER)
         hist_pair.add_css_class("linked")
         hist_pair.append(self.undo_btn)
@@ -1195,13 +1221,14 @@ class EqWindow(Adw.ApplicationWindow):
         self._start_profile_fit(self.current_pid, allow_edited=True)
 
     def _start_profile_fit(self, pid, bands=None, f_lo=None,
-                           f_hi=None, allow_edited=False):
+                           f_hi=None, allow_edited=False, initial=False):
         """The one fit runner: the plaque's Re-fit and the closing
-        measurement window both land here. Runs refit_and_save on a
+        measurement window both land here. Runs refit_profile on a
         worker while an OSD overlay with a real per-channel progress
         bar sits over the response plot; the graph is insensitive
         for the duration so a drag cannot race the reload."""
-        if self._fitting or self.store.get(pid) is None:
+        source = self.store.profiles.get(pid)
+        if self._fitting or source is None:
             return
         self._fitting = True
         self.fit_bar.set_fraction(0.0)
@@ -1232,6 +1259,10 @@ class EqWindow(Adw.ApplicationWindow):
             self.fit_overlay.set_visible(False)
             self.view.set_sensitive(True)
             self.refit_btn.set_sensitive(True)
+            # Undo or Delete may have removed the profile while
+            # fitting. Never let a late worker put it back on disk.
+            if self.store.profiles.get(pid) is not source:
+                return False
             if res.get("err") is not None:
                 dlg = Adw.AlertDialog(
                     heading="Could not fit",
@@ -1240,17 +1271,21 @@ class EqWindow(Adw.ApplicationWindow):
                 dlg.set_default_response("close")
                 dlg.set_close_response("close")
                 dlg.present(self)
-            elif self.current_pid == pid:
-                self._load_profile(pid, edit=True)
             else:
-                self._populate_picker()
+                self._save_profile(res["profile"])
+                if self.current_pid == pid:
+                    # The first fit completes New. A later Re-fit
+                    # is an independent edit.
+                    self._load_profile(pid, edit=not initial)
+                else:
+                    self._populate_picker()
             return False
 
         def work():
-            from . import measure_build
+            from . import refit
             try:
-                measure_build.refit_and_save(
-                    self.store, pid, bands=bands, f_lo=f_lo,
+                res["profile"] = refit.refit_profile(
+                    source, bands=bands, f_lo=f_lo,
                     f_hi=f_hi, allow_edited=allow_edited,
                     progress=tick)
             except Exception as e:
@@ -2336,11 +2371,9 @@ class EqWindow(Adw.ApplicationWindow):
         if self._save_source:
             GLib.source_remove(self._save_source)
             self._save_source = 0
-            if self._dev_dirty:
-                self._save_now()
+            self._save_now()
 
-    def _load_profile(self, pid, apply=True, born=False,
-                      edit=False):
+    def _load_profile(self, pid, apply=True, change=None, edit=False):
         """Load profile `pid` into the editor and bind it to the device.
         With apply=True also publish the device's value (_apply_now).
         """
@@ -2404,35 +2437,16 @@ class EqWindow(Adw.ApplicationWindow):
                 and pid not in self.favorites:
             self.favorites.add(pid)
             _save_favorites(self.favorites)
-        # The timeline survives profile switches: the first load
-        # seeds it; a later switch adds a SILENT selection baseline
-        # that undo/redo walk through without counting it a step --
-        # it exists so an edit made here has a pre-state to revert
-        # to, since device snapshots carry one profile, not all.
+        # A selection supplies the pre-edit state only if an edit
+        # follows. Browsing cannot evict edits or cut off Redo.
         if not self._hist:
             self._hist = [self._snapshot()]
             self._hidx = 0
         elif not self._restoring:
-            # A freshly created profile (clone, import) is a real
-            # step: undo deletes it into the graveyard. A plain
-            # switch is a selection baseline -- pushed at the tip,
-            # but DEFERRED when we stand mid-history, so a mere
-            # selection cannot destroy the redo branch; the next
-            # real edit materializes it (and truncates rightfully).
-            if born:
-                self._push_history(born=pid)
-            elif edit:
-                # a re-fit arrives through the load door, but it
-                # is an EDIT: the reloaded bands must count as a
-                # real step, or the arrows stay dark -- the undo
-                # law says selections never light them, and the
-                # dedup (content without marks) refuses a second
-                # push that would upgrade the baseline
-                self._push_history()
-            elif self._hidx < len(self._hist) - 1:
-                self._pending_sel = self._snapshot()
+            if change or edit:
+                self._push_history(change=change)
             else:
-                self._push_history(sel=True)
+                self._pending_sel = self._snapshot()
         self._update_undo_buttons()
         if apply:
             self._apply_now()
@@ -2454,11 +2468,8 @@ class EqWindow(Adw.ApplicationWindow):
         pid = self.store.save_user(body)
         self.favorites.add(pid)
         _save_favorites(self.favorites)
-        # the fork is a BIRTH, and undo buries a birth -- but the entry
-        # that carries the mark is the one this edit is about to push,
-        # so the mark waits for it here. Without this every touch of a
-        # built-in left a profile that no undo could take back.
-        self._born_pending = pid
+        # Keep the fork and the edit that required it in one step.
+        self._born_pending = self._creation(pid)
         self.current_pid = pid
         self._bind(pid)
         self.profile_button.set_label(self._display_name(self.store.get(pid)))
@@ -2570,6 +2581,7 @@ class EqWindow(Adw.ApplicationWindow):
         prof, _, sink = (value or "").partition("|")
         if not (prof and sink and self.node):
             return
+        self._flush_pending_save()
         self._declare_channel(prof)
         self.store.pin_channel(self._dev(), sink, prof)
         self._sync_map()
@@ -2581,6 +2593,11 @@ class EqWindow(Adw.ApplicationWindow):
             self._tab_src[sink] = prof
             self._load_slot(sink)
         self._apply_now()
+        # Adding the first channel to Default can itself create a
+        # profile. No band edit or save timer need follow it.
+        if self._born_pending:
+            self._push_history(change=self._born_pending)
+            self._born_pending = None
 
     def _del_pair(self):
         """Unpair the tab in view: it disappears and the sink channel
@@ -2745,6 +2762,7 @@ class EqWindow(Adw.ApplicationWindow):
         drag asks for none and leaves a step already asked for due."""
         if step:
             self._step_due = True
+            self._update_undo_buttons()
         if self._save_source:
             GLib.source_remove(self._save_source)
         self._save_source = GLib.timeout_add(_SAVE_DEBOUNCE_MS, self._save_now)
@@ -2760,17 +2778,15 @@ class EqWindow(Adw.ApplicationWindow):
         self._save_source = 0
         step, self._step_due = self._step_due, False
         step = step and not self._restoring
-        if self._dev_dirty:
-            self._dev_dirty = False
-            if self._editable(self.current_pid):
-                self._save_profile(self._working_body())
-            if step:
-                self._push_history(born=self._born_pending)
-                self._born_pending = None
-            self._canvas_refresh()
-        elif step:
-            self._push_history(born=self._born_pending)
+        dirty = self._dev_dirty
+        self._dev_dirty = False
+        if dirty and self._editable(self.current_pid):
+            self._save_profile(self._working_body())
+        if step:
+            self._push_history(change=self._born_pending)
             self._born_pending = None
+        if dirty:
+            self._canvas_refresh()
         return GLib.SOURCE_REMOVE
 
     def _land_save(self):
@@ -2875,12 +2891,7 @@ class EqWindow(Adw.ApplicationWindow):
         pid = snap.get("pid")
         if pid and pid != self.current_pid:
             if not self.store.has(pid):
-                body = self._graveyard.get(pid)
-                if body is None:
-                    return           # truly gone; the walk skips these
-                # undo rolls the deletion back: resurrect the body,
-                # then the snapshot state lands on top of it
-                self.store.save_user(json.loads(json.dumps(body)))
+                return
             self.current_pid = pid
             self.profile_button.set_label(
                 self._display_name(self.store.get(pid)))
@@ -2929,130 +2940,115 @@ class EqWindow(Adw.ApplicationWindow):
         self._update_headroom()
         self._canvas_refresh()
 
-    def _push_history(self, sel=False, born=None):
-        """Append a snapshot, dropping any redo tail (cap
-        _HISTORY_CAP). sel=True marks a selection baseline (a state
-        between edits, never an undo step of its own); born=pid
-        marks a profile birth: undo, leaving that entry, buries the
-        profile. A real push first materializes a deferred
-        mid-history switch, so the edit's pre-state is on record.
-        Dedup compares content without the marks.
+    def _creation(self, pid):
+        return _ProfileChange(pid, True, self._dev(), self.current_pid)
 
-        A push that brings no new content -- the state already on
-        record, the entry it stands at or a deferred switch -- is no
-        step: it enters nothing and drops no redo branch. The branch
-        used to go first and the comparison after, so an edit that
-        changed nothing, landing after an undo, took the redo away."""
+    def _remove_profile(self, change):
+        """Keep the full record, including takes, until the inverse
+        operation or until this step falls out of the history."""
+        pid = change.pid
+        change.body = json.dumps(self.store._body(self.store.get(pid)))
+        change.favorite = pid in self.favorites
+        change.selected = self.current_pid == pid
+        keys = self.store.delete_user(pid)
+        # Loading Default can discard the effective map. Keep the
+        # output names so an off-screen device can resolve it again.
+        change.devices = {key: tuple(self.store.map_for(key)) for key in keys}
+        self._publish_unbound(keys)
+        self.favorites.discard(pid)
+        _save_favorites(self.favorites)
+
+    def _replay_profile(self, change, present):
+        """Replay just the profile and its bindings. An inactive
+        deletion can have identical editor snapshots on both sides."""
+        pid = change.pid
+        if present:
+            self.store.save_user(json.loads(change.body))
+            change.body = None
+            if change.favorite:
+                self.favorites.add(pid)
+                _save_favorites(self.favorites)
+            self.store.restore_bindings(pid, change.devices)
+        else:
+            self._remove_profile(change)
+            if change.device in change.devices:
+                outputs = change.devices[change.device]
+                self.store.restore_bindings(change.previous,
+                                            {change.device: outputs})
+
+        # A different output may be in view by now. The previous
+        # profile belongs to the device the creation displaced it on.
+        key = self._dev()
+        if key in change.devices:
+            self._load_profile(self.store.binding_for(key) or CLEAN_ID)
+        elif change.selected and not change.devices:
+            self._load_profile(pid if present else change.previous or CLEAN_ID)
+        if present:
+            self._publish_sharers(pid)
+        elif change.device in change.devices and change.device != key:
+            self._publish_sharers(change.previous, only=change.device)
+        self._populate_picker()
+        self._pending_sel = self._snapshot()
+
+    def _push_history(self, change=None):
+        """Record a settled edit. Compare before dropping the redo
+        branch. Profile creation and deletion count even when the
+        editor is showing another profile and its contents match."""
         snap = self._snapshot()
-        if sel:
-            snap["sel"] = True
-        if born:
-            snap["born"] = born
 
-        def _bare(d):
-            return {k: v for k, v in d.items()
-                    if k not in ("sel", "born")}
         pend = self._pending_sel
-        known = (pend if pend is not None and not sel
-                 else self._hist[self._hidx] if self._hist else None)
-        if known is not None and _bare(known) == _bare(snap):
+        current = _history_content(self._hist[self._hidx])
+        if not change and (pend or current) == snap:
             self._update_undo_buttons()
             return
-        if self._hidx < len(self._hist) - 1:        # drop the redo branch
-            del self._hist[self._hidx + 1:]
+        del self._hist[self._hidx + 1:]
         self._pending_sel = None
-        if pend is not None and not sel:
-            pend = dict(pend)
-            pend["sel"] = True
-            if _bare(self._hist[self._hidx]) != _bare(pend):
-                self._hist.append(pend)
-                self._hidx = len(self._hist) - 1
-        if not self._hist or _bare(self._hist[self._hidx]) \
-                != _bare(snap):
-            self._hist.append(snap)
-            self._hidx = len(self._hist) - 1
-            if len(self._hist) > _HISTORY_CAP:
-                self._hist.pop(0)
-                self._hidx -= 1
+        if pend is not None and current != pend:
+            self._hist.append(dict(pend, sel=True))
+        if change:
+            snap["change"] = change
+        self._hist.append(snap)
+        del self._hist[:-_HISTORY_CAP]
+        self._hidx = len(self._hist) - 1
         self._update_undo_buttons()
-
-    def _snap_alive(self, snap):
-        pid = snap.get("pid")
-        return (not pid or self.store.has(pid)
-                or pid in self._graveyard)
 
     def _undo(self, *_):
-        """ONE step back: restore the previous live entry, sel or
-        not -- undoing an edit lands its pre-state and STAYS on
-        that profile; only dead entries are skipped. A deferred
-        switch is abandoned: undo navigates the recorded branch.
-
-        An edit whose step still waits on the save timer lands first,
-        so Ctrl+Z pressed within 200 ms of it takes it back. Undo used
-        to go back past it to the step before, and the timer then
-        found the restored state on record: the edit was gone, and
-        Redo did not bring it back."""
-        self._land_save()
-        if self._hidx <= 0:
-            return
-        self._pending_sel = None
-        self._restoring = True
-        try:
-            while self._hidx > 0:
-                leaving = self._hist[self._hidx]
-                bpid = leaving.get("born")
-                if bpid and self.store.has(bpid):
-                    # undoing a birth: bury it (redo resurrects)
-                    self._graveyard[bpid] = json.loads(
-                        json.dumps(self.store.get(bpid)))
-                    self._publish_unbound(self.store.delete_user(bpid))
-                    self.favorites.discard(bpid)
-                    _save_favorites(self.favorites)
-                    self._populate_picker()
-                self._hidx -= 1
-                snap = self._hist[self._hidx]
-                if not self._snap_alive(snap):
-                    continue
-                self._restore(snap)
-                break
-        finally:
-            self._restoring = False
-        self._update_undo_buttons()
+        self._walk_history(False)
 
     def _redo(self, *_):
-        """ONE step forward, skipping only dead entries. A waiting step
-        lands first: an edit made after an undo drops the redo branch
-        at once, as it does when the timer lands it."""
+        self._walk_history(True)
+
+    def _walk_history(self, redo):
+        # Ctrl+Z can arrive before the save timer. A pending edit
+        # can also invalidate the redo branch.
         self._land_save()
-        if self._hidx >= len(self._hist) - 1:
+        i = _history_step(self._hist, self._hidx, redo)
+        if i is None:
             return
         self._pending_sel = None
         self._restoring = True
         try:
-            while self._hidx < len(self._hist) - 1:
-                self._hidx += 1
-                snap = self._hist[self._hidx]
-                if not self._snap_alive(snap):
-                    continue
-                self._restore(snap)
-                break
+            change = self._hist[i].get("change")
+            self._hidx = i if redo else i - 1
+            if change:
+                present = change.created if redo else not change.created
+                self._replay_profile(change, present)
+            else:
+                self._restore(self._hist[self._hidx])
         finally:
             self._restoring = False
         self._update_undo_buttons()
 
     def _update_undo_buttons(self):
-        """Selections and dead entries never light the arrows: undo
-        is offered only when a real edit sits at or below the
-        current position (the seed at index 0 is a baseline, not a
-        step), redo -- when one sits ahead."""
-        def _step(rng):
-            return any(not self._hist[i].get("sel")
-                       and self._snap_alive(self._hist[i])
-                       for i in rng)
-        self.undo_btn.set_sensitive(
-            _step(range(1, self._hidx + 1)))
-        self.redo_btn.set_sensitive(
-            _step(range(self._hidx + 1, len(self._hist))))
+        # The header and shortcuts share these actions. While the
+        # timer runs, reflect what pressing the key would commit.
+        pending = False
+        if self._step_due and self._hist:
+            before = self._pending_sel or _history_content(self._hist[self._hidx])
+            pending = self._born_pending is not None or before != self._snapshot()
+        for name, redo in (("undo", False), ("redo", True)):
+            available = _history_step(self._hist, self._hidx, redo) is not None
+            self.lookup_action(name).set_enabled(not redo if pending else available)
 
     # ---- band table --------------------------------------------------------
     def _on_preamp(self, spin):
@@ -3110,7 +3106,7 @@ class EqWindow(Adw.ApplicationWindow):
         self._publish_sharers(pid)
         return pid
 
-    def _publish_sharers(self, pid):
+    def _publish_sharers(self, pid, only=None):
         """A saved profile plays on every device bound to it, not only on
         the one in view: the others get their value from the store, which
         now holds the edit. The listener record works out their preamp
@@ -3125,7 +3121,7 @@ class EqWindow(Adw.ApplicationWindow):
             return
         here = self._dev() if self.node and self._is_device() else None
         keys = [k for k, p in self.store.bindings.items()
-                if p == pid and k != here]
+                if p == pid and k != here and (only is None or k == only)]
         layers = self._listener_layers()
         auth = pw_backend.backend()
         for k in keys:
@@ -3597,8 +3593,9 @@ class EqWindow(Adw.ApplicationWindow):
         self.profile_popover.popdown()      # popovers sit above dialogs in GTK4
         dlg = Adw.AlertDialog(
             heading="Delete profile?",
-            body="“%s” will be permanently deleted from disk. This cannot be undone."
-                 % self._display_name(p))
+            body="“%s” will be deleted from disk. You can undo this "
+                 "until you close the window or the deletion leaves "
+                 "the undo history." % self._display_name(p))
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("delete", "Delete")
         dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -3608,15 +3605,13 @@ class EqWindow(Adw.ApplicationWindow):
         def on_resp(_d, resp):
             if resp != "delete":
                 return
-            # the session graveyard: undo entries made under this
-            # profile can resurrect it, takes and all
-            self._graveyard[pid] = json.loads(
-                json.dumps(self.store.get(pid)))
-            self._publish_unbound(self.store.delete_user(pid))
-            self.favorites.discard(pid)
-            _save_favorites(self.favorites)
+            self._land_save()
+            change = _ProfileChange(pid, False)
+            self._remove_profile(change)
             if self.current_pid == pid:
-                self._load_profile(CLEAN_ID)
+                self._load_profile(CLEAN_ID, change=change)
+            else:
+                self._push_history(change=change)
             self._populate_picker()
         dlg.connect("response", on_resp)
         dlg.present(self)
@@ -3705,6 +3700,7 @@ class EqWindow(Adw.ApplicationWindow):
 
     def _clone_profile(self, p):
         """Deep-copy a profile into a new user profile and switch to it."""
+        self._flush_pending_save()
         src = self.store.get(p["id"])
         # the store's canonical body carries the v3 blocks
         # (provenance, device, fit, measurement) verbatim -- a
@@ -3719,7 +3715,7 @@ class EqWindow(Adw.ApplicationWindow):
         self.favorites.add(pid)
         _save_favorites(self.favorites)
         self.profile_popover.popdown()
-        self._load_profile(pid, born=True)   # a birth: undo removes it
+        self._load_profile(pid, change=self._creation(pid))
 
     def _unique_name(self, base):
         """First of `base`, `base 2`, ... not taken by an existing profile."""
@@ -3756,6 +3752,7 @@ class EqWindow(Adw.ApplicationWindow):
             return
         desc = next((s["desc"] for s in self.sinks
                      if s["name"] == self.node), self.node)
+        self._flush_pending_save()
         self._measure_win = MeasureWindow(self, self.node, desc)
         self._measure_win.connect("close-request", self._on_measure_closed)
         self._measure_win.present()
@@ -3769,9 +3766,16 @@ class EqWindow(Adw.ApplicationWindow):
         device's EQ live otherwise."""
         if win is self._measure_win:
             self._measure_win = None
+            minted = getattr(win, "_minted", None)
+            active = self.store.binding_for(self._dev()) or CLEAN_ID
+            if minted and minted != active:
+                # Measure may have been retargeted without moving
+                # playback. The new profile still belongs to history.
+                self._land_save()
+                self._push_history(change=_ProfileChange(minted, True))
             if self.live and self.node:
-                self._load_profile(
-                    self.store.binding_for(self._dev()) or CLEAN_ID)
+                change = self._creation(active) if active == minted else None
+                self._load_profile(active, change=change)
             self._publish_sharers(getattr(win, "edit_pid", None))
         return False
 
@@ -3901,6 +3905,7 @@ class EqWindow(Adw.ApplicationWindow):
             def picked(_d, resp):
                 if resp != "import":
                     return
+                self._flush_pending_save()
                 pid, lines = pdeq.absorb(self.store, text)
                 if any("nothing imported" in ln for ln in lines):
                     info = Adw.AlertDialog(
@@ -3919,7 +3924,7 @@ class EqWindow(Adw.ApplicationWindow):
                     self.store.save_user(dict(rec, name=fresh))
                 self.favorites.add(pid)
                 _save_favorites(self.favorites)
-                self._load_profile(pid, born=True)
+                self._load_profile(pid, change=self._creation(pid))
             dlg.connect("response", picked)
             dlg.present(self)
         dialog.open(self, None, done)

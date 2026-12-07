@@ -57,12 +57,13 @@ def _win():
             active=lambda: layer, upsert=layer.update))
     for name in ("_sync_map", "_mirror_siblings", "_update_headroom",
                  "_apply_now", "_canvas_refresh", "_ensure_editable",
+                 "_update_undo_buttons",
                  "_update_meter", "_publish_listener"):
         setattr(w, name, lambda: None)
     w._editable = lambda pid: True
     w._working_body = lambda: [b.gain for b in w.bands]
     w._save_profile = w.saves.append
-    w._push_history = lambda born=None: w.steps.append(
+    w._push_history = lambda change=None: w.steps.append(
         ([b.gain for b in w.bands], [b["gain"] for b in layer["bands"]]))
     for name in ("_on_view_changed", "_on_taste_view_changed", "_on_edit",
                  "_schedule_save", "_save_now", "_land_save"):
