@@ -23,8 +23,8 @@ from .config import (SYS_PROFILE_DIRS, USER_PROFILES_DIR, BINDINGS_FILE,
                      LISTENER_KEY, SCHEMA_VERSION, STRIP, V3_BLOCKS,
                      load_ui_state, read_state)
 from .eq import (correction_graph, device_value, gain_graph,
-                 has_correction, listener_value, preamp_db, resolve_slots,
-                 taste_graph)
+                 has_correction, listener_value, playback_slots, preamp_db,
+                 resolve_slots, taste_graph)
 from .preferences import PreferenceLayers
 
 
@@ -380,8 +380,7 @@ class ProfileStore:
         return dict(getattr(self, "maps", {}).get(node) or {})
 
     def set_map(self, node, m):
-        """The effective map, as the hook will read it. Written by
-        reconcile_map; a hand goes through pin_channel."""
+        """Cache the effective targets and the sink's output order."""
         if not node:
             return
         maps = getattr(self, "maps", None)
@@ -419,65 +418,32 @@ class ProfileStore:
             self.save_bindings()
 
     def slots_for(self, node):
-        """The map as profile_graph wants it: one entry per sink channel, in
-        sink order, None where the channel is unpaired -- it has no tab
-        and it plays dry. None for the whole list when the node has no
-        map at all and the caller should fall back to the profile's own
-        layout."""
-        m = getattr(self, "maps", {}).get(node)
-        return list(m.values()) if m else None
+        """Rebuild playback from the stored output order and device pins.
+
+        The login feed can run before the first live reconcile. Cached
+        values may still reflect an earlier profile or guessed AUX order.
+        """
+        outputs = self.map_for(node)
+        if not outputs:
+            return None
+        p = self.profiles.get(self.binding_for(node))
+        if not p:
+            return list(outputs.values())
+        keys = p.get("ch_keys") or list(p.get("channels") or {})
+        return playback_slots(keys, outputs, self.pins_for(node))
 
     def reconcile_map(self, node, prof_keys, sink_keys):
-        """The map for `node` brought up to date with the sink in front of it
-        and the profile on it, without throwing away a deliberate choice.
-
-        A sink can change width under one identity -- the same card in
-        another mode -- and a profile can be swapped for one with different
-        channels. A PINNED entry survives both: the routing is a fact
-        about the CARD, not about whichever profile is loaded, so a pin
-        outlives a profile that does not have the channel it names and
-        comes back into force when one that does is selected. Only a pin
-        whose SINK CHANNEL is gone is forgotten -- that one really is
-        about a thing that no longer exists. Everything unpinned is
-        answered again by resolve_slots.
-
-        The effective map is written back because the hook reads it: at login
-        it applies graphs with no sink to ask, and the map is the only record
-        of how wide each node is.
+        """Refresh the effective targets without changing assignments when
+        the profile changes. Drop only pins for outputs the sink has lost.
         """
-        sink = list(sink_keys or [])
-        have = set(prof_keys or [])
+        sink = list(sink_keys or ())
         pinned = self.pins_for(node)
-        # SPREADING IS A GUESS, A PIN IS A DECISION. One channel
-        # spreads over every output because nothing said where it
-        # goes; once a hand has said, the guess must stop talking.
-        # Otherwise adding a single pair by hand produced a tab on
-        # every free output of the card, all of them showing the same
-        # channel -- eight tabs for one deliberate choice (field).
-        # The one-to-one answers, by name and by position, are
-        # untouched: there a pin ADDS a route rather than multiplying
-        # one, which is the deliberate many-to-one this app supports.
-        placed = {v for v in pinned.values() if v}
-        if len(prof_keys or []) == 1 and prof_keys[0] in placed:
-            auto = [None] * len(sink)
-        else:
-            auto = resolve_slots(prof_keys, sink)
-        out, keep = {}, {}
-        for i, ch in enumerate(sink):
-            if ch not in pinned:
-                out[ch] = auto[i]
-                continue
-            # the pin lives as long as its SINK CHANNEL does. Whether
-            # the profile in front of the card happens to own a channel
-            # of that name decides only whether the pin is USABLE right
-            # now: No EQ owns none at all, and selecting it once wiped
-            # every routing choice on the card off the disk.
-            keep[ch] = pinned[ch]
-            usable = pinned[ch] is None or pinned[ch] in have
-            out[ch] = pinned[ch] if usable else auto[i]
+        keep = {ch: pinned[ch] for ch in sink if ch in pinned}
+        out = dict(zip(sink, resolve_slots(prof_keys, sink, keep)))
         if keep != pinned:
-            self.pins[node] = keep
-            if not keep:
+            if keep:
+                self.pins[node] = keep
+            else:
                 self.pins.pop(node, None)
         # A RECORD IS EARNED, NOT VISITED. The map is not a decision:
         # resolve_slots computes it from the profile's channels and the
@@ -501,7 +467,9 @@ class ProfileStore:
         # mapped -- Clean and No EQ bring none.
         bound = self.bindings.get(node)
         if prof_keys or (bound and bound != CLEAN_ID) or keep:
-            if out != self.map_for(node) or keep != pinned:
+            # Dict equality alone misses a change of port order.
+            old = self.map_for(node)
+            if out != old or list(out) != list(old) or keep != pinned:
                 self.set_map(node, out)
         elif self.map_for(node):
             self.set_map(node, {})       # drops the record and saves

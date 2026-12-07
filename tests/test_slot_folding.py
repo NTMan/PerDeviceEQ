@@ -94,11 +94,9 @@ def test_a_deleted_pair_is_pinned_and_survives_a_reconcile(tmp_path,
     m = st.reconcile_map("n", ["FL"], sink)
     assert m["FC"] is None and m["FR"] == "FL"
     assert eq.paired_tabs(m, sink) == ["FL", "FR", "LFE"]
-    # Add EQ sink names an output for FL, and from then on FL goes
-    # THERE -- the spread was a guess and the guess is over
+    # Reassigning one position leaves all the other speakers in place.
     st.pin_channel("n", "FC", "FL")
-    assert eq.paired_tabs(st.reconcile_map("n", ["FL"], sink),
-                          sink) == ["FC"]
+    assert eq.paired_tabs(st.reconcile_map("n", ["FL"], sink), sink) == sink
 
 
 def test_one_channel_spread_makes_every_tab_a_sibling():
@@ -191,18 +189,14 @@ def test_re_pairing_does_not_reorder_the_profile():
     assert eq.keep_channel_order({"FL": 1, "FR": 1}, []) == ["FL", "FR"]
 
 
-def test_a_pin_stops_the_spread(tmp_path, monkeypatch):
-    """This court used to assert the opposite, and the field overruled
-    it: spreading is the answer to "nothing said where this goes", so
-    once a hand HAS said, it must stop. Adding one pair by hand had put
-    a tab on every free output of the card, all showing one channel."""
+def test_a_single_assigned_bus_gets_one_tab(tmp_path, monkeypatch):
     from perdeviceeq import profiles as P
     monkeypatch.setattr(P, "BINDINGS_FILE", str(tmp_path / "b.json"))
     monkeypatch.setattr(P, "USER_PROFILES_DIR", str(tmp_path / "p"))
     monkeypatch.setattr(P, "CONFIG_DIR", str(tmp_path))
     st = P.ProfileStore()
     sink = ["AUX0", "AUX1", "AUX2"]
-    assert set(st.reconcile_map("n", ["FL"], sink).values()) == {"FL"}
+    assert set(st.reconcile_map("n", ["FL"], sink).values()) == {None}
     st.pin_channel("n", "AUX2", "FL")
     m = st.reconcile_map("n", ["FL"], sink)
     assert m == {"AUX0": None, "AUX1": None, "AUX2": "FL"}
@@ -236,15 +230,8 @@ def test_a_target_is_removable_only_while_it_is_empty():
 
 
 def test_a_one_channel_sink_can_be_pointed_at_another_target():
-    """The resolver picks the FIRST profile channel for a one-channel
-    sink -- a headset in Handsfree gets FL and nothing said FR was
-    wanted. Re-pointing is unpair then pair, so both doors have to
-    exist on a sink that wide."""
-    from perdeviceeq import eq
-    # one hole, a profile with two sides: the guess is the first
-    assert eq.resolve_slots(["FL", "FR"], ["MONO"]) == ["FL"]
-    # a hand's answer overrides it, and that is a pin -- the same
-    # mechanism a wider sink uses, with no special case for width
+    assert eq.resolve_slots(["FL", "FR"], ["MONO"]) == [None]
+    assert eq.resolve_slots(["FL", "FR"], ["MONO"], {"MONO": "FR"}) == ["FR"]
     assert eq.paired_tabs({"MONO": "FR"}, ["MONO"]) == ["MONO"]
     # and unpaired, the sink keeps its channel with no tab on it
     assert eq.paired_tabs({"MONO": None}, ["MONO"]) == []

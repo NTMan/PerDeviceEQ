@@ -47,15 +47,10 @@ def test_a_partial_agreement_is_still_an_agreement():
         ["FL", "FR"] + [None] * 8
 
 
-def test_position_carries_a_card_that_shares_no_names():
-    """AUX0..AUX9 against a stereo profile: matching by name alone would
-    leave the card silently uncorrected."""
-    assert eq.resolve_slots(["FL", "FR"], AUX) == \
-        ["FL", "FR"] + [None] * 8
-
-
-def test_a_sink_narrower_than_the_profile_takes_what_fits():
-    assert eq.resolve_slots(SURROUND, ["AUX0", "AUX1"]) == ["FL", "FR"]
+def test_a_bus_number_does_not_select_a_speaker():
+    assert eq.resolve_slots(["FL", "FR"], AUX) == [None] * len(AUX)
+    assert eq.resolve_slots(SURROUND, ["AUX0", "AUX1"]) == [None, None]
+    assert eq.resolve_slots(["AUX0", "AUX1"], AUX) == [None] * len(AUX)
 
 
 def test_no_sink_no_slots():
@@ -73,15 +68,26 @@ def test_graph_follows_the_sink_not_the_profile():
     assert "filters3" not in g
 
 
-def test_a_slot_with_no_profile_channel_still_gets_a_chain():
-    """Silence is not an option: an unfed sink channel carries the floor
-    like every other, or the composition would be lopsided between
-    channels. The taste is its own graph and reaches all of them."""
+def test_only_assigned_outputs_get_the_floor():
     p = dict(_wide(), floor_off=False, floor_hz=40.0)
-    g = eq.correction_graph(p, slots=["FL", "FR", None, None])
+    slots = eq.playback_slots(["FL", "FR"], ["FL", "AUX0", "SL", "FR"],
+                              {"FR": None})
+    assert slots == ["FL", None, "SL", None]
+    g = eq.correction_graph(p, slots)
     assert _sets(g) == 4
-    assert g.count("bq_highpass") == 16              # the floor on all four
-    assert g.count("gain = -3") == 2                 # correction on two
+    assert g.count("bq_highpass") == 2 * len(eq.FLOOR_QS)
+    assert g.count("gain = -3") == 1
+    assert eq.correction_graph(p, [None, None]) is None
+
+
+def test_auto_preamp_includes_taste_on_unassigned_outputs():
+    p = {"floor_hz": 120, "ch_keys": ["FL"],
+         "channels": {"FL": {"bands": [], "balance": -12}}}
+    assert eq.auto_preamp_db(p, [LSC], ["FL"]) == 0
+    assert eq.auto_preamp_db(p, [LSC], ["FL", None]) == eq.auto_preamp_db({}, [LSC])
+    assert eq.auto_preamp_db(p, [LSC], ["FL", None]) > 0
+    wide = ["FL"] * eq.PARAM_EQ_PORTS + [None]
+    assert eq.auto_preamp_db(p, [LSC], wide) == eq.auto_preamp_db({}, [LSC])
 
 
 def test_the_correction_survives_a_narrow_sink():
@@ -111,12 +117,11 @@ def test_without_slots_nothing_changes():
 
 # ---- one channel is one curve --------------------------------------------
 
-def test_a_single_channel_spreads_over_the_whole_sink():
-    """One curve as a count rather than a flag: a profile with one channel
-    is one curve, and one curve applies to everything the sink has -- not
-    to its first channel while the rest play dry."""
+def test_a_single_curve_reaches_only_assigned_outputs():
     assert eq.resolve_slots(["ALL"], ["FL", "FR"]) == ["ALL", "ALL"]
-    assert eq.resolve_slots(["ALL"], AUX) == ["ALL"] * 10
+    assert eq.resolve_slots(["ALL"], AUX) == [None] * len(AUX)
+    assert eq.resolve_slots(["FL"], ["FL", "FR", "AUX0", "AUX1"],
+                            {"FL": None, "AUX1": "FR"}) == [None, "FL", None, "FL"]
 
 
 def test_a_single_channel_spreads_even_over_its_own_name():
@@ -130,7 +135,7 @@ def test_two_channels_do_not_spread():
     """Two sides on a four-channel sink stay two: guessing which of the
     spare routes wants a copy is not the resolver's business."""
     assert eq.resolve_slots(["L", "R"], ["AUX0", "AUX1", "AUX2", "AUX3"]) \
-        == ["L", "R", None, None]
+        == [None, None, None, None]
 
 
 def test_the_single_curve_reaches_every_chain():

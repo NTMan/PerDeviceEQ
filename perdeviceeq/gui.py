@@ -2392,6 +2392,10 @@ class EqWindow(Adw.ApplicationWindow):
                 dev = next((list(s.get("channels") or [])
                             for s in (self.sinks or [])
                             if s.get("name") == self.node), [])
+                if not dev:
+                    # A missing sink cannot tell us its width. Keep the
+                    # last known port order rather than dropping AUX pins.
+                    dev = list(self.store.map_for(self._dev()))
             pch = list(p.get("ch_keys") or list((p.get("channels") or {}).keys()))
             self.sink_keys = dev or pch or ["FL", "FR"]
             # what this load was made FOR: the heartbeat compares
@@ -2679,7 +2683,7 @@ class EqWindow(Adw.ApplicationWindow):
         """Recompute which profile channel feeds each tab.
 
         The answer depends on how many channels the profile HAS -- one
-        spreads over the whole sink, two or more match by name -- so it
+        spreads over assigned outputs, two or more match by name -- so it
         goes stale the moment that set changes, and it changes more
         often than a profile switch. The first band typed under No EQ
         forks a brand-new ONE-channel profile; undo lands on another
@@ -2850,14 +2854,13 @@ class EqWindow(Adw.ApplicationWindow):
         return {self._dev(): (body, self._graph_slots(body))}
 
     def _graph_slots(self, body):
-        """One entry per channel the CARD has: the profile channel that
-        feeds it, or None. An unpaired channel has no tab, but it is
-        still in the graph and still carries the floor and the taste."""
-        if getattr(self, "ch_map", None):
-            return [self.ch_map.get(k) for k in self.sink_keys]
-        return eq.resolve_slots(
-            (body.get("ch_keys") or list((body.get("channels") or {}))),
-            self.sink_keys)
+        """Use the same assignments as the login feed, including the floor."""
+        if not (self.live and self.node):
+            return body.get("ch_keys") or list(body.get("channels") or {})
+        # An empty target can be absent from the folded editor body.
+        # Counting only visible targets could turn stereo into mono.
+        return eq.playback_slots(self._profile_channels(), self.sink_keys,
+                                 self.store.pins_for(self._dev()))
 
     # ---- undo / redo -------------------------------------------------------
     def _snapshot(self):
@@ -3218,17 +3221,6 @@ class EqWindow(Adw.ApplicationWindow):
         self._apply_now()               # clipping is live: right now
         self._save_preamp_state()       # and it survives a restart
 
-    def _floor_tail(self):
-        """The sealed protection stages as Band objects, built
-        from the same body the wire gets (_working_body carries
-        fit.zone and the protection keys). The tier-1 estimate
-        and Safe must see what the chain actually plays -- the
-        architect's question ("пол не влияет на preamp -- баг
-        или фича?") was a bug report: Safe was overcharging
-        loudness exactly where he fights for it."""
-        return [eq.Band.from_dict(b)
-                for b in eq.floor_bands(self._working_body())]
-
     def _auto_preamp_db(self):
         """Preamp that zeroes the tier-1 estimate (eq.auto_preamp_db):
         the max over every chain of the device's correction with the
@@ -3266,11 +3258,17 @@ class EqWindow(Adw.ApplicationWindow):
     _CLIP_EPS_DB = 0.05     # "crossed 0 dBFS" once it can show as +0.1 dB
 
     def _applied_chains(self):
-        """(key, slot) pairs the device actually runs: one per channel
-        tab. With no channels at all the profile plays nothing of its
-        own, and the estimate still needs a chain to stand on."""
-        return ([(k, self._slot(k)) for k in self.ch_keys]
-                or [(self.cur_ch, self._slot(self.cur_ch))])
+        """Per-output balance and bands shared by headroom and the meter."""
+        body = self._working_body()
+        slots = self._graph_slots(body)
+        chains = eq._chains(body, slots)
+        taste = [eq.Band.from_dict(b) for b in self.pref_layers.active_bands()]
+        result = []
+        for i, key in enumerate(self.sink_keys):
+            balance, bands = chains[i] if i < len(chains) else (0.0, [])
+            filters = [eq.Band.from_dict(b) for b in bands]
+            result.append((key, balance, filters + taste))
+        return result or [(self.cur_ch, 0.0, taste)]
 
     def _update_headroom(self):
         """Tier-1 clip estimate, no capture running:  monitor_peak +
@@ -3294,13 +3292,8 @@ class EqWindow(Adw.ApplicationWindow):
         if (self.preamp_auto and not self._loading
                 and not self._restoring):
             self._land_safe()       # AUTO: the preamp follows Safe
-        tail = [eq.Band.from_dict(b)
-                for b in self.pref_layers.active_bands()]
-        tail += self._floor_tail()
-        bounds = {k: eq.headroom_bound_db(
-                      self.preamp + s.get("balance", 0.0),
-                      s["bands"] + tail)
-                  for k, s in self._applied_chains()}
+        bounds = {k: eq.headroom_bound_db(self.preamp + balance, bands)
+                  for k, balance, bands in self._applied_chains()}
         bound, key = max(((v, k) for k, v in bounds.items()),
                          key=lambda t: t[0])
         over = bound > self._CLIP_EPS_DB
@@ -3351,16 +3344,9 @@ class EqWindow(Adw.ApplicationWindow):
         if self.bypass_row.get_active():
             return (0.0, [[] for _ in self.sink_keys],
                     [0.0 for _ in self.sink_keys])
-        tail = [eq.Band.from_dict(b)
-                for b in self.pref_layers.active_bands()]
-        # an unpaired channel plays the tail alone, exactly as the
-        # published graph gives it
-        paired = [k in self.ch_keys for k in self.sink_keys]
-        return (self.preamp,
-                [((self._slot(k)["bands"] if p else []) + tail)
-                 for k, p in zip(self.sink_keys, paired)],
-                [(self._slot(k).get("balance", 0.0) if p else 0.0)
-                 for k, p in zip(self.sink_keys, paired)])
+        chains = self._applied_chains()
+        return (self.preamp, [bands for _, _, bands in chains],
+                [balance for _, balance, _ in chains])
 
     def _update_meter(self):
         """Single choke point (first line of _apply_now): keep the engine's

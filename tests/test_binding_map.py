@@ -10,7 +10,7 @@ import os
 
 import pytest
 
-from perdeviceeq import profiles as P
+from perdeviceeq import eq, profiles as P
 
 
 NODE = "alsa_output.usb-Topping_M62-00.HiFi__Line1__sink"
@@ -92,7 +92,6 @@ def test_one_node_s_map_does_not_reach_another(store):
 def test_a_card_that_names_a_channel_has_declared_it():
     """FL beside FL is read, not guessed, so a profile born on this
     sink starts with the sides the card names -- in sink order."""
-    from perdeviceeq import eq
     assert eq.spatial_targets(["FL", "FR"]) == ["FL", "FR"]
     assert eq.spatial_targets(
         ["FL", "FR", "FC", "LFE", "SL", "SR"]) == \
@@ -102,7 +101,6 @@ def test_a_card_that_names_a_channel_has_declared_it():
 def test_a_card_that_declares_nothing_gets_nothing():
     """AUX0 is a bus, not a place. A ten-channel card offering only
     buses starts empty and the hand pairs it, once."""
-    from perdeviceeq import eq
     assert eq.spatial_targets(
         ["AUX0", "AUX1", "AUX2", "AUX3"]) == []
     assert eq.spatial_targets([]) == []
@@ -149,18 +147,29 @@ def test_a_first_bind_answers_itself(store):
     assert m == {"FL": "FL", "FR": "FR"}
 
 
-def test_a_card_with_no_shared_names_falls_to_position(store):
-    m = store.reconcile_map(NODE, ["FL", "FR"], ["AUX0", "AUX1", "AUX2"])
-    assert m == {"AUX0": "FL", "AUX1": "FR", "AUX2": None}
+def test_aux_buses_need_positions_even_for_a_single_curve(store):
+    sink = ["AUX0", "AUX1", "AUX2"]
+    for keys in (["FL"], ["FL", "FR"]):
+        assert store.reconcile_map(NODE, keys, sink) == dict.fromkeys(sink)
+    store.pin_channel(NODE, "AUX2", "FR")
+    assert store.reconcile_map(NODE, ["FL"], sink) == {
+        "AUX0": None, "AUX1": None, "AUX2": "FL"}
+    assert store.reconcile_map(NODE, ["FL", "FR"], sink) == {
+        "AUX0": None, "AUX1": None, "AUX2": "FR"}
 
 
-def test_a_deliberate_choice_survives(store):
-    """A third route fed by the left side as well: reconciling must not
-    undo a choice a hand made."""
-    store.reconcile_map(NODE, ["FL", "FR"], ["AUX0", "AUX1", "AUX2"])
-    store.pin_channel(NODE, "AUX2", "FL")
-    m = store.reconcile_map(NODE, ["FL", "FR"], ["AUX0", "AUX1", "AUX2"])
-    assert m == {"AUX0": "FL", "AUX1": "FR", "AUX2": "FL"}
+def test_multiple_outputs_can_share_a_position(store):
+    sink = ["AUX%d" % i for i in range(1, 11)]
+    pins = {"AUX5": "FL", "AUX6": "FL", "AUX8": "FR"}
+    for ch, pos in pins.items():
+        store.pin_channel(NODE, ch, pos)
+    expected = dict.fromkeys(sink)
+    expected.update(pins)
+    assert store.reconcile_map(NODE, ["FL", "FR"], sink) == expected
+    assert store.reconcile_map(NODE, ["FL"], sink) == {
+        ch: "FL" if ch in pins else None for ch in sink}
+    assert store.reconcile_map(NODE, [], sink) == dict.fromkeys(sink)
+    assert P.ProfileStore().reconcile_map(NODE, ["FL", "FR"], sink) == expected
 
 
 def test_a_widened_sink_keeps_what_was_and_answers_the_rest(store):
@@ -177,11 +186,10 @@ def test_a_narrowed_sink_drops_the_channels_it_no_longer_has(store):
         {"FL": "FL", "FR": "FR"}
 
 
-def test_a_target_the_new_profile_lacks_is_answered_again(store):
-    """A map pointing at SL is meaningless once a stereo profile is bound."""
-    store.set_map(NODE, {"AUX0": "SL", "AUX1": "RC"})
-    assert store.reconcile_map(NODE, ["FL", "FR"], ["AUX0", "AUX1"]) == \
-        {"AUX0": "FL", "AUX1": "FR"}
+def test_reordered_outputs_keep_the_new_wire_order(store):
+    store.reconcile_map(NODE, ["FL", "FR"], ["FL", "FR"])
+    store.reconcile_map(NODE, ["FL", "FR"], ["FR", "FL"])
+    assert list(P.ProfileStore().map_for(NODE)) == ["FR", "FL"]
 
 
 def test_reconciling_an_unchanged_map_writes_nothing(store, tmp_path):
@@ -208,7 +216,9 @@ def test_the_hook_s_graph_is_cut_by_the_stored_map(store):
     store.set_binding(NODE, pid)
     layers = ([], None)
     assert store.device_value(NODE, layers).count("filters") == 4
-    store.set_map(NODE, {"AUX0": "FL", "AUX1": "FR"})
+    store.pin_channel(NODE, "AUX0", "FL")
+    store.pin_channel(NODE, "AUX1", "FR")
+    store.reconcile_map(NODE, ["FL", "FR", "FC", "LFE"], ["AUX0", "AUX1"])
     g = store.device_value(NODE, layers)
     assert g.count("filters") == 2
     assert g.count("gain = -3") == 2
@@ -244,7 +254,7 @@ def test_a_pin_survives_a_reload(store):
     s = P.ProfileStore()
     assert s.pins_for(NODE) == {"AUX2": "FL"}
     assert s.reconcile_map(NODE, ["FL", "FR"], ["AUX0", "AUX1", "AUX2"]) == \
-        {"AUX0": "FL", "AUX1": "FR", "AUX2": "FL"}
+        {"AUX0": None, "AUX1": None, "AUX2": "FL"}
 
 
 def test_a_pin_whose_channel_is_gone_is_forgotten(store):
@@ -260,7 +270,7 @@ def test_a_pin_outlives_a_profile_that_lacks_its_channel(store):
     every routing choice on the card off the disk (field report)."""
     store.pin_channel(NODE, "AUX0", "SL")
     m = store.reconcile_map(NODE, ["FL", "FR"], ["AUX0", "AUX1"])
-    assert m["AUX0"] == "FL"                  # unusable: resolver answers
+    assert m["AUX0"] is None
     assert store.pins_for(NODE) == {"AUX0": "SL"}
     m = store.reconcile_map(NODE, ["SL"], ["AUX0", "AUX1"])
     assert m["AUX0"] == "SL"                  # the profile is back
@@ -287,64 +297,47 @@ def test_unpinning_returns_the_channel_to_the_resolver(store):
 
 def test_pins_are_written_beside_the_map(store, tmp_path):
     store.set_binding(NODE, "abc123")
-    store.reconcile_map(NODE, ["FL", "FR"], ["AUX0", "AUX1"])
-    store.pin_channel(NODE, "AUX1", None)
+    store.reconcile_map(NODE, ["FL", "FR"], ["FL", "FR"])
+    store.pin_channel(NODE, "FR", None)
     rec = _written(tmp_path)[NODE]
-    assert rec["map"] == {"AUX0": "FL", "AUX1": "FR"}
-    assert rec["pinned"] == {"AUX1": None}
+    assert rec["map"] == {"FL": "FL", "FR": "FR"}
+    assert rec["pinned"] == {"FR": None}
 
 
-def test_a_hand_made_pair_does_not_spread(store):
-    """One channel spreads because nothing said where it goes. Once a
-    hand has said, the guess stops: adding a single pair by hand used
-    to put a tab on every free output of the card, all showing the
-    same channel -- eight tabs for one deliberate choice (field)."""
-    sink = ["AUX%d" % i for i in range(6)]
-    # nothing pinned: the spread is the whole point of one channel
-    assert set(store.reconcile_map(NODE, ["FL"], sink).values()) == {"FL"}
-    store.pin_channel(NODE, "AUX0", "FL")
-    m = store.reconcile_map(NODE, ["FL"], sink)
-    assert m["AUX0"] == "FL"
-    assert all(m[k] is None for k in sink[1:])
+def test_named_outputs_spread_until_explicitly_cleared(store):
+    sink = ["FL", "FR"]
+    store.pin_channel(NODE, "FR", "FR")
+    assert store.reconcile_map(NODE, ["FL"], sink) == {"FL": "FL", "FR": "FL"}
+    store.pin_channel(NODE, "FL", None)
+    store.pin_channel(NODE, "FR", "FL")
+    assert store.reconcile_map(NODE, ["FL"], sink) == {"FL": None, "FR": "FL"}
+    store.pin_channel(NODE, "FL", "FL")
+    store.pin_channel(NODE, "FR", "FR")
+    assert store.reconcile_map(NODE, ["FL"], sink) == {"FL": "FL", "FR": "FL"}
 
 
-def test_two_channels_still_take_a_pin_as_an_extra_route(store):
-    """The one-to-one answers are untouched: with two channels a pin
-    ADDS a route rather than multiplying one, which is the deliberate
-    many-to-one a summing card wants."""
-    store.pin_channel(NODE, "AUX2", "FL")
-    m = store.reconcile_map(NODE, ["FL", "FR"], ["AUX0", "AUX1", "AUX2"])
-    assert m == {"AUX0": "FL", "AUX1": "FR", "AUX2": "FL"}
-
-
-def test_moving_a_target_leaves_its_old_output_behind(store):
-    """What the measurement window does when a target already has an
-    output: it MOVES, it does not gain a second route. The main window
-    adds one -- many-to-one is deliberate on a card that sums its buses
-    -- but a sweep goes somewhere singular, and while the old route
-    stood the resolver kept answering with it and the tab kept showing
-    it (field)."""
-    sink = ["AUX%d" % i for i in range(8)]
-    m = store.reconcile_map(NODE, ["FL", "FR"], sink)
-    assert m["AUX0"] == "FL"                     # the resolver's guess
-
-    def move(target, to):                        # what _add_pair does
-        # the CURRENT MAP, not the pins: AUX0 carries FL because the
-        # resolver GUESSED it, and a guess left standing answers again
-        cur = store.reconcile_map(NODE, ["FL", "FR"], sink)
-        for ch, val in list(cur.items()):
-            if val == target and ch != to:
-                store.pin_channel(NODE, ch, None)
-        store.pin_channel(NODE, to, target)
-
-    move("FL", "AUX6")
-    m = store.reconcile_map(NODE, ["FL", "FR"], sink)
-    assert m["AUX6"] == "FL"
-    assert m["AUX0"] is None                     # not a second route
-    assert m["AUX1"] == "FR"                     # the other side stands
-    move("FL", "AUX7")
-    m = store.reconcile_map(NODE, ["FL", "FR"], sink)
-    assert m["AUX7"] == "FL" and m["AUX6"] is None
+def test_login_rebuilds_old_aux_guesses_without_writing(store, tmp_path):
+    pid = store.save_user({"name": "Single", "floor_hz": 80,
+                           "ch_keys": ["FL"],
+                           "channels": {"FL": {"bands": [PK], "balance": -1}}})
+    store.set_binding(NODE, pid)
+    store.set_map(NODE, {"AUX0": "FL", "AUX1": "FL", "AUX2": None})
+    store.pin_channel(NODE, "AUX1", None)
+    store.pin_channel(NODE, "AUX2", "FR")
+    before = _written(tmp_path)
+    login = P.ProfileStore()
+    slots = [None, None, "FL"]
+    assert login.slots_for(NODE) == slots
+    taste = [dict(PK, type="LSC", freq=30, gain=9)]
+    layers = (taste, None)
+    wire = login.wire_state(layers)
+    expected = login.device_value(NODE, layers, {NODE: (login.get(pid), slots)})
+    assert wire[NODE] == expected
+    assert expected.count("bq_highpass") == len(eq.FLOOR_QS)
+    assert expected.count("gain = -3") == 1
+    assert _written(tmp_path) == before
+    login.pin_channel(NODE, "AUX2", None)
+    assert login.wire_state(layers)[NODE] is None
 
 
 def test_every_caller_asks_the_same_door_for_a_device_key():

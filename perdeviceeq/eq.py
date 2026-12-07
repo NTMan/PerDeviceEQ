@@ -197,44 +197,38 @@ def floor_bands(p):
              "enabled": True} for q in FLOOR_QS]
 
 
-def resolve_slots(prof_keys, sink_keys):
-    """Which profile channel feeds each channel of the sink: a list as long
-    as `sink_keys`, holding a profile channel name or None.
+def output_positions(sink_keys, pins=None):
+    """Physical positions in sink order, shared by playback and sweeps.
 
-    A profile's channels name the SIDES of a transducer, a sink's channels
-    name ROUTES, and the two vocabularies agree only by luck.
-
-    ONE channel spreads, and it is asked first, before any name is looked
-    at: a profile with a single channel is a single curve -- one ear
-    measured, or an imported correction that never had sides -- and the
-    honest reading is that it applies to everything the sink has. Deciding
-    by name first would send a lone channel called FL to FL alone and
-    leave the other side dry, which is not what measuring one ear means.
-
-    With two or more channels, names decide, since FL is FL wherever it
-    appears and a partial agreement is still an agreement -- a sink
-    channel with no namesake gets None and carries the tail alone. When
-    NOTHING agrees, which is what a card handing out AUX0..AUX9 does to a
-    stereo profile, fall back to position: side one to route one, side two
-    to route two, the rest None. Matching by name alone would leave such a
-    card silently uncorrected, and silence is the failure mode this whole
-    area is being cured of.
-
-    This is the default policy and it lives here only until the binding
-    stores a map of its own; the graph builder below takes the answer, not
-    the question.
+    A named speaker declares its position. A bus needs an assignment.
+    An explicit None clears even a named speaker's default.
     """
-    sink = list(sink_keys or [])
-    prof = list(prof_keys or [])
-    if not sink:
-        return []
-    if len(prof) == 1:
-        return [prof[0]] * len(sink)
-    have = set(prof)
-    by_name = [k if k in have else None for k in sink]
-    if any(x is not None for x in by_name):
-        return by_name
-    return [prof[i] if i < len(prof) else None for i in range(len(sink))]
+    pins = pins or {}
+    return {ch: pins.get(ch, ch if ch in TARGETS else None)
+            for ch in sink_keys or ()}
+
+
+def playback_slots(prof_keys, sink_keys, pins=None):
+    """Select a chain for each output. Only assigned outputs get the floor.
+
+    A single curve covers every assigned position. With several curves
+    a position missing from the profile keeps just the speaker protection.
+    Leave that position's name in the graph so _chains can distinguish it
+    from an unassigned output.
+    """
+    positions = output_positions(sink_keys, pins)
+    keys = list(prof_keys or ())
+    if len(keys) == 1:
+        return [keys[0] if pos else None for pos in positions.values()]
+    return list(positions.values())
+
+
+def resolve_slots(prof_keys, sink_keys, pins=None):
+    """Profile targets available for editing, in physical output order."""
+    keys = list(prof_keys or ())
+    have = set(keys)
+    return [key if key in have else None
+            for key in playback_slots(keys, sink_keys, pins)]
 
 
 def auto_preamp_db(p, taste=None, slots=None):
@@ -245,10 +239,8 @@ def auto_preamp_db(p, taste=None, slots=None):
     Rounded UP to the 0.1 dB step the spin can express, so the result lands
     at or below 0 dBFS.
 
-    The chains are the ones the correction graph carries (_chains). With
-    `slots` that is one per sink channel, and a channel no profile channel
-    feeds still carries the floor and the taste: leaving it out let such a
-    channel rise above 0 dB while the preamp was set for the others.
+    Count unassigned outputs too. They carry the taste without any
+    attenuation from the device's bands, balance or high-pass filter.
 
     The number is curve_max_db's over each chain with the taste appended:
     the same grid and the same band centres, read from the curves kept per
@@ -263,6 +255,9 @@ def auto_preamp_db(p, taste=None, slots=None):
     """
     t = _curve_of(taste)
     peaks = [_peak(_curve_of(c), t) + bal for bal, c in _chains(p, slots)]
+    if slots and len(slots) > PARAM_EQ_PORTS:
+        # Channels beyond the last EQ bank still receive the shared taste.
+        peaks.append(_peak(_curve_of([]), t))
     return max(0.0, math.ceil(max(peaks) * 10.0 - 1e-9) / 10.0)
 
 
@@ -310,19 +305,7 @@ def spatial_targets(sink_keys):
 
 
 def keep_channel_order(channels, stored_keys):
-    """The profile's channel ORDER, kept.
-
-    The editor assembles a body by folding its tabs, and the tabs are in
-    the SINK's order -- so re-pairing a channel onto a later output
-    silently rewrites the profile's key order. That is not cosmetic:
-    resolve_slots falls back to POSITION when no name matches, first
-    profile channel to first sink channel, so a reordered profile
-    reassigns every output. Pairing must not be able to do that; a
-    profile's order is its own.
-
-    Returns the folded keys in the stored order, with anything new
-    appended in the order the fold produced it.
-    """
+    """Keep the profile's order and append newly declared targets."""
     have = list(channels or [])
     out = [k for k in (stored_keys or []) if k in have]
     return out + [k for k in have if k not in out]
@@ -370,7 +353,7 @@ def sibling_tabs(ch, ch_map, keys):
     itself excluded.
 
     Many-to-one is ordinary, not exotic: a profile with ONE channel
-    spreads over the whole sink, so every tab on a ten-channel node feeds
+    spreads over assigned outputs, so several tabs may feed
     from that one side, and a card that sums its buses can point two
     routes at one side deliberately. Such tabs are several views of ONE
     correction, so an edit on any of them is an edit on all -- and the
@@ -389,9 +372,8 @@ def profile_graph(p, slots=None):
     chain led by its channel's balance (a flat gain, emitted the way the
     preamp is), then its bands, then the floor.
 
-    `slots` is the resolved answer from resolve_slots: one entry per SINK
-    channel, a profile channel name or None. Given it, the graph is that
-    wide and no wider. A profile legitimately holds more channels than the
+    `slots` comes from playback_slots, one name per output and None for
+    an unassigned output. A profile can hold more channels than the
     sink in front of it -- profiles.save_user never strips a stored
     channel, so a pair measured on one card keeps its keys after a visit
     to another -- but param_eq is handed a fixed channel count and refuses
@@ -418,20 +400,22 @@ def _chains(p, slots=None):
     """(balance dB, band list) of each chain a correction graph built from
     `p` carries, in the order profile_graph emits them.
 
-    For each slot -- or each profile channel, when there are no slots --
-    the balance and the bands of the profile channel it names, nothing for
-    a slot no profile channel feeds, then the floor. With no channel at
-    all there is one chain of the floor: the shared form. Never more than
-    PARAM_EQ_PORTS, which is all one param_eq carries.
+    A named slot carries the floor even without matching bands. An
+    unassigned slot is transparent. With no layout use the shared floor.
     """
     tail = floor_bands(p)
     chans = p.get("channels") or {}
     keys = list(slots) if slots else (p.get("ch_keys") or list(chans.keys()))
     if not keys:
         return [(0.0, tail)]
-    return [(balance_db(chans.get(k)) if k else 0.0,
-             list((chans.get(k) or {}).get("bands", []) if k else []) + tail)
-            for k in keys][:PARAM_EQ_PORTS]
+    chains = []
+    for key in keys[:PARAM_EQ_PORTS]:
+        if key is None:
+            chains.append((0.0, []))
+        else:
+            channel = chans.get(key) or {}
+            chains.append((balance_db(channel), list(channel.get("bands", [])) + tail))
+    return chains
 
 
 # ---- what a node plays: three graphs (hook protocol 5) ----------------------

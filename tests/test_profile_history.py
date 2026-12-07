@@ -296,3 +296,30 @@ def test_first_pair_on_default_creates_a_profile(win):
     w._redo()
     w._redo()
     assert w.current_pid == pid and w.bands[0].gain == 3
+
+
+def test_switching_profiles_while_disconnected_keeps_the_aux_layout(win):
+    w = win
+    w.sinks[0]["channels"] = ["AUX0", "AUX1", "AUX2"]
+    w.store.pin_channel("one", "AUX1", "FR")
+    w._load_profile("a")
+    assert w.ch_map == {"AUX0": None, "AUX1": "FL", "AUX2": None}
+    assert w._held()["one"][1] == [None, "FL", None]
+    w.sinks = []
+    w._load_profile(gui.CLEAN_ID)
+    w._load_profile("a")
+    assert w.store.pins_for("one") == {"AUX1": "FR"}
+    assert w._held()["one"][1] == [None, "FL", None]
+    assert w.store.slots_for("one") == w._held()["one"][1]
+
+
+def test_an_unrouted_empty_target_does_not_turn_stereo_into_mono(win):
+    w = win
+    w.sinks[0]["channels"] = ["FL", "SL", "AUX0"]
+    w.store.save_user({"id": "b", "name": "B", "ch_keys": ["FL", "FR"],
+                       "channels": {"FL": {"bands": _bands(2)}, "FR": {"bands": []}}})
+    w._load_profile("b")
+    assert w.ch_map == {"FL": "FL", "SL": None, "AUX0": None}
+    assert w._held()["one"][1] == ["FL", "SL", None]
+    assert w._held()["one"][1] == w.store.slots_for("one")
+    assert w.graphs["one"].count("gain = 2") == 1

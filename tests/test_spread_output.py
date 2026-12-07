@@ -104,7 +104,7 @@ def test_move_on_aux_keeps_the_output_index_and_profile(monkeypatch):
     assert M._play_map(w) == {"FL": None, "FR": None}
     M._place_output(w, "AUX2", "FL")
     assert M._play_map(w) == {"FL": 2, "FR": None}
-    assert w.parent.store.pins == {"AUX0": None, "AUX2": "FL"}
+    assert w.parent.store.pins == {"AUX2": "FL"}
     w._busy = True
     M._place_output(w, "AUX2", None)
     assert M._play_map(w)["FL"] == 2

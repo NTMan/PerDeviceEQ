@@ -3161,14 +3161,13 @@ class MeasureWindow(Adw.Window):
 
     def _positions(self):
         """Card positions survive a change of profile. A playback
-        fallback (mono spread or AUX order) is not a sweep route."""
+        spread never selects a sweep output."""
         if not self.sink_node:
             return {}
         channels = self._pw_output_channels(self.sink_node)
         pins = self.parent.store.pins_for(
             pw_backend.live_device_key(self.sink_node))
-        return {ch: pins.get(ch, ch if ch in eq.TARGETS else None)
-                for ch in channels}
+        return eq.output_positions(channels, pins)
 
     def _play_map(self):
         positions = self._positions()
@@ -4276,16 +4275,8 @@ class MeasureWindow(Adw.Window):
         store = self.parent.store
         key = pw_backend.live_device_key(self.sink_node)
         if position:
-            # Move the speaker, including an inferred AUX route. Do not
-            # unassign a second physical speaker just because playback
-            # spreads one correction over both of them.
-            auto = {}
-            if len(self.ch_keys) > 1:
-                auto = dict(zip(positions, eq.resolve_slots(
-                    self.ch_keys, list(positions))))
             for ch, pos in positions.items():
-                guessed = pos is None and auto.get(ch) == position
-                if ch != channel and (pos == position or guessed):
+                if ch != channel and pos == position:
                     store.pin_channel(key, ch, None)
         store.pin_channel(key, channel, position)
         # The hook needs the map of the playing profile, which may

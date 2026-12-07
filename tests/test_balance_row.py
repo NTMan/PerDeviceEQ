@@ -149,14 +149,20 @@ def test_a_file_of_bands_leaves_the_balance():
 
 
 def test_the_meter_hears_each_channels_balance():
-    win = _win({"FL": gui._slot_from({"bands": [PK], "balance": -1.3}),
-                "FR": gui._slot_from({"bands": [PK]})},
-               bypass_row=_Row(False), sink_keys=["FL", "FR", "LFE"],
-               ch_keys=["FL", "FR"], preamp=-4.0,
-               pref_layers=types.SimpleNamespace(active_bands=lambda: []))
+    body = {"ch_keys": ["FL", "FR"], "floor_hz": 80,
+            "channels": {"FL": {"bands": [PK], "balance": -1.3},
+                         "FR": {"bands": [PK]}}}
+    win = _win({}, bypass_row=_Row(False), sink_keys=["FL", "FR", "AUX0"],
+               live=True, node="sink", preamp=-4.0, _dev=lambda: "sink",
+               store=types.SimpleNamespace(pins_for=lambda node: {}),
+               _working_body=lambda: body, _profile_channels=lambda: body["ch_keys"],
+               pref_layers=types.SimpleNamespace(active_bands=lambda: [PK]))
+    win._graph_slots = lambda p: gui.EqWindow._graph_slots(win, p)
+    win._applied_chains = lambda: gui.EqWindow._applied_chains(win)
     pre, chains, bals = gui.EqWindow._meter_chains(win)
     assert pre == -4.0 and bals == [-1.3, 0.0, 0.0]
-    assert chains[2] == []             # unpaired: the tail alone
+    assert [b.type for b in chains[0]] == ["PK"] + ["HP"] * 4 + ["PK"]
+    assert [b.to_dict() for b in chains[2]] == [PK]  # taste alone
     win.bypass_row = _Row(True)
     assert gui.EqWindow._meter_chains(win) == (
         0.0, [[], [], []], [0.0, 0.0, 0.0])

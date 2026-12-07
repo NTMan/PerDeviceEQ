@@ -470,12 +470,13 @@ reaches all of them at once.
   and asks before discarding them. Prefer making taste adjustments in the
   **Taste** layer, not in the device correction: corrections stay
   measured, and every device keeps sounding equally right.
-- **Per-channel EQ:** each tab pairs one of the output's channels with a
-  channel of the profile. A profile with one channel plays on all of
-  them; otherwise channels pair by name, or by position when no names
-  match. **+** plays a profile channel on another output channel; the
-  cross on a tab leaves that output without the correction, though it
-  still gets the floor, the taste and the preamp.
+- **Per-channel EQ** uses the speaker positions assigned to the device.
+  Named outputs such as FL and FR start at their own positions. Assign
+  AUX buses with **+**. Their numbers carry no information about wiring.
+  A single profile curve plays on every assigned output. With multiple
+  curves, each position uses its matching curve. **×** clears the
+  assignment. Unassigned outputs keep Taste and Preamp and skip the
+  device filters, balance and protective high-pass.
 - **Balance:** the row above a channel's band table is its level
   against the other channels. The fit sets it when every channel was
   measured through one capsule with one calibration, bringing the
