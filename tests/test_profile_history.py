@@ -514,6 +514,104 @@ def _close_measure(measure):
         ctx.iteration(False)
 
 
+def test_measure_cannot_replay_the_deletion_of_its_profile(win):
+    w = win
+    _enable_measure(w)
+    w._on_balance_changed(-1)
+    _delete(w, "a")
+    w._undo()
+    _tips(w, "Change Balance (FL)", "Delete Profile “A”")
+    w._edit_profile(w.store.get("a"))
+    m = w._measure_win
+    _tips(w)
+    w._redo()  # even a direct call must respect the boundary
+    w._undo()
+    assert w.store.has("a") and w.slots["FL"]["balance"] == -1
+    m._busy = True
+    m.close()
+    assert w._measure_win is m
+    _tips(w)
+    m._busy = False
+    _close_measure(m)
+    _tips(w, "Change Balance (FL)", "Delete Profile “A”")
+    w._redo()
+    assert not w.store.has("a")
+
+
+def test_measure_routing_uses_its_own_part_of_the_timeline(win):
+    w = win
+    _enable_measure(w)
+    w._on_view_changed(_bands(3), True)  # save timer is still pending
+    w._edit_profile(w.store.get("a"))
+    m = w._measure_win
+    _tips(w)
+    m._assign_outputs("one", ("FL", "FR"), {"FL": None})
+    _tips(w, "Change Output Routing")
+    w._on_measure()                     # present the same window again
+    assert w._measure_win is m
+    _tips(w, "Change Output Routing")
+    w._undo()
+    _tips(w, None, "Change Output Routing")
+    assert not w.store.pins_for("one")
+    assert m.routing.positions["FL"] == "FL"
+    assert m._mapped_targets == {"FL": "FL"}
+    w._undo()
+    assert w.bands[0].gain == 3
+    w._redo()
+    assert m.routing.positions["FL"] is None
+    assert not m._mapped_targets
+    w._undo()
+    _close_measure(m)
+    _tips(w, "Edit Filter (FL)", "Change Output Routing")
+    w._edit_profile(w.store.get("a"))
+    _tips(w)
+    w._redo()
+    assert not w.store.pins_for("one")
+    _close_measure(w._measure_win)
+    w._undo()
+    assert w.bands[0].gain == 1
+    w._redo()
+    w._redo()
+    assert w.bands[0].gain == 3 and w.store.pins_for("one") == {"FL": None}
+
+
+def test_new_hides_previous_steps_and_records_creation_on_close(win):
+    w = win
+    _enable_measure(w)
+    w._on_balance_changed(-1)
+    w._on_measure()
+    m = w._measure_win
+    _tips(w)
+    w._undo()
+    assert w.slots["FL"]["balance"] == -1
+    _close_measure(m)
+    pid = w.current_pid
+    assert pid != "a"
+    w._undo()
+    assert not w.store.has(pid) and w.current_pid == "a"
+    assert w.slots["FL"]["balance"] == -1
+    w._undo()
+    assert w.slots["FL"]["balance"] == 0
+
+
+def test_first_real_measure_edit_replaces_hidden_redo(win):
+    w = win
+    _enable_measure(w)
+    w._on_view_changed(_bands(3), True)
+    w._undo()
+    w._edit_profile(w.store.get("a"))
+    m = w._measure_win
+    _tips(w)
+    m._assign_outputs("one", ("FL", "FR"), {"FR": None})
+    _tips(w, "Change Output Routing")
+    _close_measure(m)
+    _tips(w, "Change Output Routing")
+    w._undo()
+    w._redo()
+    _tips(w, "Change Output Routing")
+    assert w.bands[0].gain == 1
+
+
 def test_measure_takes_chevron(win):
     from perdeviceeq.measure_session import TakeRecord
 

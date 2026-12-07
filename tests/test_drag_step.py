@@ -66,7 +66,8 @@ def _win():
     w._save_profile = w.saves.append
     w._snapshot = lambda: {"slots": {"FL": {"bands": w._working_body()}},
                            "taste": {"layers": [dict(layer)]}}
-    w._hist, w._hidx, w._pending_sel = [w._snapshot()], 0, None
+    w._history = gui.History()
+    w._history.baseline = w._snapshot()
     w._push_history = lambda label, change=None: w.steps.append(
         ([b.gain for b in w.bands], [b["gain"] for b in layer["bands"]]))
     for name in ("_on_view_changed", "_on_taste_view_changed", "_on_edit",

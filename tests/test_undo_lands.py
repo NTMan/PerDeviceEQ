@@ -33,11 +33,16 @@ def win():
 
     def make(hist, hidx, now):
         w = types.SimpleNamespace(
-            _hist=[dict(h) for h in hist], _hidx=hidx, _pending_sel=None,
+            _history=gui.History(),
             _restoring=False, _step_due=None, _save_source=0,
             _dev_dirty=False, _born_pending=None, state=dict(now))
+        w._history.baseline = hist[0]
+        for state in hist[1:]:
+            w._history.push("Edit Filter (FL)", state)
+        for _ in range(len(hist) - 1 - hidx):
+            w._history.move(False)
         w._snapshot = lambda: dict(w.state)
-        w._restore = lambda snap: setattr(w, "state", gui._history_content(snap))
+        w._restore = lambda snap: setattr(w, "state", dict(snap))
         w._update_undo_buttons = lambda: None
         for name in ("_push_history", "_schedule_save", "_save_now",
                      "_land_save", "_walk_history", "_undo", "_redo"):
@@ -52,14 +57,11 @@ def win():
             GLib.source_remove(w._save_source)
 
 
-def _bands(w):
-    return [h["bands"][0] for h in w._hist]
-
-
 def test_an_undo_at_once_takes_back_the_waiting_edit(win):
     w = win([A, B], 1, C)
     w._undo()
-    assert w.state == B and _bands(w) == [1.0, 2.0, 3.0]
+    assert w.state == B
+    assert w._history.peek(False).before == A
     w._redo()
     assert w.state == C
 
@@ -70,4 +72,6 @@ def test_a_redo_at_once_meets_the_edit_made_after_an_undo(win):
     stays."""
     w = win([A, B], 0, C)
     w._redo()
-    assert w.state == C and _bands(w) == [1.0, 3.0]
+    assert w.state == C and w._history.peek(True) is None
+    w._undo()
+    assert w.state == A

@@ -42,6 +42,7 @@ from . import (__version__, chantabs, config, debug, eq, focus,
                level_run, pw_backend, integration)
 
 import numpy as np
+from .history import History
 from .picker import NodeMenu
 from .config import (APP_ID, BYPASS_KEY, BYPASS_ON, CLEAN_ID,
                      FAVORITES_FILE, LISTENER_KEY, STRIP,
@@ -56,7 +57,6 @@ from .profiles import ProfileStore, RoutingChange, editor_body
 DB_MAX = 24.0
 FMIN, FMAX = config.FMIN, config.FMAX
 _SAVE_DEBOUNCE_MS = 200
-_HISTORY_CAP = 100
 # How long the application, its windows gone, waits for what they
 # wished to reach the server (EqApplication.do_shutdown). Nobody sees
 # the wait; the bound keeps a server that does not answer from keeping
@@ -143,18 +143,6 @@ class _ProfileChange:
     favorite: bool = False
 
 
-def _history_content(entry):
-    return {k: v for k, v in entry.items() if k not in ("sel", "change", "label")}
-
-
-def _history_step(hist, index, redo):
-    """The step to cross. Entry zero and selection baselines are
-    starting states for edits, never actions in their own right."""
-    indices = (range(index + 1, len(hist)) if redo
-               else range(index, 0, -1))
-    return next((i for i in indices if not hist[i].get("sel")), None)
-
-
 class EqWindow(Adw.ApplicationWindow):
     def __init__(self, app):
         """Build the window from the .ui design and wire all behavior to it."""
@@ -212,10 +200,7 @@ class EqWindow(Adw.ApplicationWindow):
         self.connect("unmap", lambda *_: self._update_meter())
         self.connect("close-request", self._on_close)
 
-        # undo/redo history (serialized snapshots); the timeline
-        # is GLOBAL -- device and taste edits interleave in it
-        self._hist = []
-        self._hidx = -1
+        self._history = History()
         self._restoring = False
         self._dev_dirty = False     # a device-side edit awaits saving
         self.preamp_auto = True     # preamp follows Safe (Next #4)
@@ -223,7 +208,6 @@ class EqWindow(Adw.ApplicationWindow):
         self._auto_syncing = False
         self._autofit_syncing = False
         self._clamped_note = None
-        self._pending_sel = None    # baseline for the next edit
 
         b = Gtk.Builder.new_from_file(_ui_path())
         self._builder = b
@@ -555,7 +539,7 @@ class EqWindow(Adw.ApplicationWindow):
     def _filter_step(self, layer=None):
         # A new graph handle is already in the live bands at release.
         # Compare with the start of the step, even after a long drag.
-        before = self._pending_sel or self._hist[self._hidx]
+        before = self._history.baseline
         if layer is None:
             old = before["slots"].get(self.cur_ch, {})
             count = len(self.bands)
@@ -2422,16 +2406,11 @@ class EqWindow(Adw.ApplicationWindow):
                 and pid not in self.favorites:
             self.favorites.add(pid)
             _save_favorites(self.favorites)
-        # A selection supplies the pre-edit state only if an edit
-        # follows. Browsing cannot evict edits or cut off Redo.
-        if not self._hist:
-            self._hist = [self._snapshot()]
-            self._hidx = 0
-        elif not self._restoring:
+        if not self._restoring:
             if change or edit:
                 self._push_history(edit, change=change)
             else:
-                self._pending_sel = self._snapshot()
+                self._history.baseline = self._snapshot()
         self._update_undo_buttons()
         if apply:
             self._apply_now()
@@ -2663,7 +2642,9 @@ class EqWindow(Adw.ApplicationWindow):
                         and pw_backend.live_device_key(s["name"]) == key), None)
         outputs = outputs or self.store.map_for(key) or change.outputs
         self._apply_routing(change, outputs, forward=redo)
-        self._pending_sel = self._snapshot()
+        if self._measure_win is not None:
+            self._measure_win._refresh_routing()
+        self._history.baseline = self._snapshot()
 
     def _schedule_save(self, step):
         """Keep the action name until the save timer lands. Live drag
@@ -2671,7 +2652,7 @@ class EqWindow(Adw.ApplicationWindow):
         if step:
             # Preview the same step that Ctrl+Z would commit now.
             # Ignore empty edits when naming the next change.
-            before = self._pending_sel or _history_content(self._hist[self._hidx])
+            before = self._history.baseline
             if self._born_pending:
                 step = self._born_pending.label
             elif before == self._snapshot():
@@ -2913,31 +2894,12 @@ class EqWindow(Adw.ApplicationWindow):
         elif change.device in change.devices and change.device != key:
             self._publish_sharers(change.previous, only=change.device)
         self._populate_picker()
-        self._pending_sel = self._snapshot()
+        self._history.baseline = self._snapshot()
 
     def _push_history(self, label=None, change=None):
-        """Record a settled edit. Compare before dropping the redo
-        branch. Profile lifetime and routing changes count even when
-        the editor is showing another profile and its contents match."""
-        snap = self._snapshot()
-
-        pend = self._pending_sel
-        current = _history_content(self._hist[self._hidx])
-        if not change and (pend or current) == snap:
-            self._update_undo_buttons()
-            return
-        del self._hist[self._hidx + 1:]
-        self._pending_sel = None
-        if pend is not None and current != pend:
-            self._hist.append(dict(pend, sel=True))
-        if change:
-            snap["change"] = change
         if isinstance(change, _ProfileChange):
             label = change.label
-        snap["label"] = label
-        self._hist.append(snap)
-        del self._hist[:-_HISTORY_CAP]
-        self._hidx = len(self._hist) - 1
+        self._history.push(label, self._snapshot(), change)
         self._update_undo_buttons()
 
     def _undo(self, *_):
@@ -2950,21 +2912,19 @@ class EqWindow(Adw.ApplicationWindow):
         # Ctrl+Z can arrive before the save timer. A pending edit
         # can also invalidate the redo branch.
         self._land_save()
-        i = _history_step(self._hist, self._hidx, redo)
-        if i is None:
+        step = self._history.move(redo)
+        if step is None:
             return
-        self._pending_sel = None
         self._restoring = True
         try:
-            change = self._hist[i].get("change")
-            self._hidx = i if redo else i - 1
+            change = step.change
             if isinstance(change, RoutingChange):
                 self._replay_routing(change, redo)
             elif change:
                 present = change.created if redo else not change.created
                 self._replay_profile(change, present)
             else:
-                self._restore(self._hist[self._hidx])
+                self._restore(self._history.baseline)
         finally:
             self._restoring = False
         self._update_undo_buttons()
@@ -2978,8 +2938,8 @@ class EqWindow(Adw.ApplicationWindow):
             if self._step_due:
                 label = None if redo else self._step_due
             else:
-                i = _history_step(self._hist, self._hidx, redo)
-                label = self._hist[i]["label"] if i is not None else None
+                step = self._history.peek(redo)
+                label = step.label if step is not None else None
             self.lookup_action(name).set_enabled(label is not None)
             title = name.title()
             if label:
@@ -3617,11 +3577,16 @@ class EqWindow(Adw.ApplicationWindow):
                      if s["name"] == node),
                     ((p.get("device") or {}).get("label")
                      or p.get("name") or node))
-        self._measure_win = MeasureWindow(self, node, desc,
-                                          edit_pid=pid)
-        self._measure_win.connect("close-request",
-                                  self._on_measure_closed)
-        self._measure_win.present()
+        self._present_measure(MeasureWindow(self, node, desc, edit_pid=pid))
+
+    def _present_measure(self, win):
+        # Both entry points settle pending Main edits before opening.
+        # Presenting an existing window again keeps its original session.
+        self._measure_win = win
+        self._history.begin_session()
+        self._update_undo_buttons()
+        win.connect("close-request", self._on_measure_closed)
+        win.present()
 
     def _make_clone_cb(self, p):
         """Factory: duplicate the row's profile."""
@@ -3684,9 +3649,7 @@ class EqWindow(Adw.ApplicationWindow):
         desc = next((s["desc"] for s in self.sinks
                      if s["name"] == self.node), self.node)
         self._flush_pending_save()
-        self._measure_win = MeasureWindow(self, self.node, desc)
-        self._measure_win.connect("close-request", self._on_measure_closed)
-        self._measure_win.present()
+        self._present_measure(MeasureWindow(self, self.node, desc))
 
     def _on_measure_closed(self, win, *_):
         """Drop the reference when the measure window closes.
@@ -3696,6 +3659,9 @@ class EqWindow(Adw.ApplicationWindow):
         applied EQ match -- measuring or switching can leave the previous
         device's EQ live otherwise."""
         if win is self._measure_win:
+            # Measure's own close handler runs first and can veto a
+            # close during a sweep. Only a successful close gets here.
+            self._history.end_session()
             self._measure_win = None
             minted = getattr(win, "_minted", None)
             active = self.store.binding_for(self._dev()) or CLEAN_ID
@@ -3707,6 +3673,8 @@ class EqWindow(Adw.ApplicationWindow):
             if self.live and self.node:
                 change = self._creation(active) if active == minted else None
                 self._load_profile(active, change=change)
+            else:
+                self._update_undo_buttons()
             self._publish_sharers(getattr(win, "edit_pid", None))
         return False
 
