@@ -15,6 +15,7 @@ guarantees a save/load round-trip never strips them.
 No GTK. Filesystem + JSON only.
 """
 
+from dataclasses import dataclass
 import hashlib
 import os, sys, json, uuid
 
@@ -22,9 +23,9 @@ from .config import (SYS_PROFILE_DIRS, USER_PROFILES_DIR, BINDINGS_FILE,
                      BYPASS_KEY, BYPASS_ON, CONFIG_DIR, CLEAN_ID,
                      LISTENER_KEY, SCHEMA_VERSION, STRIP, V3_BLOCKS,
                      load_ui_state, read_state)
-from .eq import (correction_graph, device_value, gain_graph,
-                 has_correction, listener_value, playback_slots, preamp_db,
-                 resolve_slots, taste_graph)
+from .eq import (TARGETS, correction_graph, device_value, gain_graph,
+                 has_correction, listener_value, output_positions,
+                 playback_slots, preamp_db, resolve_slots, taste_graph)
 from .preferences import PreferenceLayers
 
 
@@ -135,6 +136,20 @@ def editor_body(body, stored, *, complete=False):
                         for k in SHAPE_KEYS)):
             out["fit"] = dict(fit, edited=True)   # pre-hash fits
     return out
+
+
+@dataclass(frozen=True)
+class RoutingChange:
+    """One device gesture, including all the outputs moved together.
+
+    `after` names exactly the affected outputs. A missing key in `before`
+    means the speaker used its default. An explicit None means the user
+    had cleared that assignment. Undo must preserve the distinction.
+    """
+    device: str
+    outputs: tuple
+    before: dict
+    after: dict
 
 
 class ProfileStore:
@@ -403,6 +418,36 @@ class ProfileStore:
                 self.pins.pop(node, None)
             self.save_bindings()
 
+    def plan_routing(self, node, outputs, assignments):
+        """Validate a whole gesture against the displayed device layout."""
+        if not node or not assignments:
+            return None
+        pins = self.pins_for(node)
+        positions = output_positions(outputs, pins)
+        if any(ch not in positions or (pos is not None and pos not in TARGETS)
+               for ch, pos in assignments.items()):
+            return None
+        after = {ch: pos for ch, pos in assignments.items()
+                 if positions[ch] != pos}
+        if not after:
+            return None
+        before = {ch: pins[ch] for ch in after if ch in pins}
+        return RoutingChange(node, tuple(positions), before, after)
+
+    def apply_routing(self, change, outputs, *, forward):
+        """Merge just this gesture into today's pins and resolve the
+        profile currently bound to the device. Save the pins and the
+        effective map together, even when a single curve hides the move.
+        """
+        key = change.device
+        pins = self.pins_for(key)
+        for ch in change.after:
+            pins.pop(ch, None)
+        pins.update(change.after if forward else change.before)
+        profile = self.get(self.binding_for(key))
+        targets = profile.get("ch_keys") or list(profile.get("channels") or {})
+        return self.reconcile_map(key, targets, outputs, pins=pins)
+
     def slots_for(self, node):
         """Rebuild playback from the stored output order and device pins.
 
@@ -418,13 +463,15 @@ class ProfileStore:
         keys = p.get("ch_keys") or list(p.get("channels") or {})
         return playback_slots(keys, outputs, self.pins_for(node))
 
-    def reconcile_map(self, node, prof_keys, sink_keys):
+    def reconcile_map(self, node, prof_keys, sink_keys, *, pins=None):
         """Refresh the effective targets without changing assignments when
         the profile changes. Drop only pins for outputs the sink has lost.
         """
         sink = list(sink_keys or ())
         pinned = self.pins_for(node)
-        keep = {ch: pinned[ch] for ch in sink if ch in pinned}
+        if pins is None:
+            pins = pinned
+        keep = {ch: pins[ch] for ch in sink if ch in pins}
         out = dict(zip(sink, resolve_slots(prof_keys, sink, keep)))
         if keep != pinned:
             if keep:
@@ -457,7 +504,7 @@ class ProfileStore:
             old = self.map_for(node)
             if out != old or list(out) != list(old) or keep != pinned:
                 self.set_map(node, out)
-        elif self.map_for(node):
+        elif self.map_for(node) or keep != pinned:
             self.set_map(node, {})       # drops the record and saves
         return out
 

@@ -50,7 +50,7 @@ from .config import (APP_ID, BYPASS_KEY, BYPASS_ON, CLEAN_ID,
 from . import level_strip
 from .peq_view import CollapsibleCard, PeqView
 from .preferences import PreferenceLayers
-from .profiles import ProfileStore, editor_body
+from .profiles import ProfileStore, RoutingChange, editor_body
 
 DB_MAX = 24.0
 FMIN, FMAX = config.FMIN, config.FMAX
@@ -2459,7 +2459,7 @@ class EqWindow(Adw.ApplicationWindow):
         self._sess_samples = 0
         for bar in self._bal:
             bar.reset_session()
-        self._update_headroom()
+        self._update_headroom(applying=True)
         self._apply_now()
 
     def _build_target_controls(self):
@@ -2596,16 +2596,47 @@ class EqWindow(Adw.ApplicationWindow):
         self.routing.set_menu_model(menu)
 
     def _place_output(self, out, pos):
-        positions = self._positions()
-        if out not in positions or (pos and pos not in eq.TARGETS):
+        if self.live and self._is_device():
+            self._route_outputs(self._dev(), self.sink_keys, {out: pos or None})
+
+    def _route_outputs(self, key, outputs, assignments):
+        """Shared by Main and Measure. Settle any earlier band edit
+        before changing the playback graph and adding one history step.
+        """
+        change = self.store.plan_routing(key, outputs, assignments)
+        if change is None:
+            return False
+        self._land_save()
+        self._apply_routing(change, change.outputs, forward=True)
+        self._push_history(change=change)
+        return True
+
+    def _apply_routing(self, change, outputs, *, forward):
+        key = change.device
+        effective = self.store.apply_routing(change, outputs, forward=forward)
+        if key != self._dev() or not self._is_device():
+            self._publish_sharers(self.store.binding_for(key), only=key)
             return
-        if positions[out] == (pos or None):
-            return
-        self.store.pin_channel(self._dev(), out, pos or None)
-        self._sync_map()
+        if self.sink_keys != list(outputs):
+            self.sink_keys = list(outputs)
+            self._rebuild_meter_rows(pw_backend.backend().meter_available())
+        self.ch_map = effective
         self._dress_routing()
         self._label_targets()
         self._apply_chain_change()
+
+    def _replay_routing(self, change, redo):
+        """Follow the original device and jack without switching the UI.
+        A replug can change port order. Use the last known layout when
+        offline, even after undoing the only pin on an unbound device.
+        """
+        key = change.device
+        outputs = next((s["channels"] for s in self.sinks
+                        if s.get("channels")
+                        and pw_backend.live_device_key(s["name"]) == key), None)
+        outputs = outputs or self.store.map_for(key) or change.outputs
+        self._apply_routing(change, outputs, forward=redo)
+        self._pending_sel = self._snapshot()
 
     def _schedule_save(self, step=True):
         """(Re)arm the save debounce timer. step: the edit asks for an
@@ -2846,8 +2877,8 @@ class EqWindow(Adw.ApplicationWindow):
 
     def _push_history(self, change=None):
         """Record a settled edit. Compare before dropping the redo
-        branch. Profile creation and deletion count even when the
-        editor is showing another profile and its contents match."""
+        branch. Profile lifetime and routing changes count even when
+        the editor is showing another profile and its contents match."""
         snap = self._snapshot()
 
         pend = self._pending_sel
@@ -2884,7 +2915,9 @@ class EqWindow(Adw.ApplicationWindow):
         try:
             change = self._hist[i].get("change")
             self._hidx = i if redo else i - 1
-            if change:
+            if isinstance(change, RoutingChange):
+                self._replay_routing(change, redo)
+            elif change:
                 present = change.created if redo else not change.created
                 self._replay_profile(change, present)
             else:
@@ -3033,7 +3066,7 @@ class EqWindow(Adw.ApplicationWindow):
         # would ever do it, and the stale warning outlives Safe
         self._update_headroom()
 
-    def _land_safe(self):
+    def _land_safe(self, *, publish=True):
         """Impose the Safe value: -(max of the summed EQ curve),
         dueling boosts and cuts cancelling in the sum; ONE shared
         value for all channels (the worst channel's requirement),
@@ -3047,7 +3080,8 @@ class EqWindow(Adw.ApplicationWindow):
             self._put_preamp(v)
         finally:
             self._preamp_syncing = False
-        self._apply_now()          # Auto stores nothing: it is derived
+        if publish:
+            self._apply_now()
 
     def _clamp_to_session(self):
         """A latched over-0 peak pulls the preamp down -- silently
@@ -3121,7 +3155,7 @@ class EqWindow(Adw.ApplicationWindow):
             result.append((key, balance, filters + taste))
         return result or [(self.cur_ch, 0.0, taste)]
 
-    def _update_headroom(self):
+    def _update_headroom(self, *, applying=False):
         """Tier-1 clip estimate, no capture running:  monitor_peak +
         max(total EQ curve)  per applied chain, with the monitor peak pinned
         to 0 dBFS (legal full-scale content) until the live meter (tier 2)
@@ -3141,8 +3175,10 @@ class EqWindow(Adw.ApplicationWindow):
             self.preamp_sub.set_tooltip_text(None)
             return
         if (self.preamp_auto and not self._loading
-                and not self._restoring):
-            self._land_safe()       # AUTO: the preamp follows Safe
+                and (applying or not self._restoring)):
+            # A chain edit sends the whole device value once, including
+            # the new Auto gain. This also applies during routing replay.
+            self._land_safe(publish=not applying)
         bounds = {k: eq.headroom_bound_db(self.preamp + balance, bands)
                   for k, balance, bands in self._applied_chains()}
         bound, key = max(((v, k) for k, v in bounds.items()),

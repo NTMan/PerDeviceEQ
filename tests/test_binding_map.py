@@ -352,7 +352,7 @@ def test_every_caller_asks_the_same_door_for_a_device_key():
     import pathlib
     src = pathlib.Path(__file__).resolve().parents[1] / "perdeviceeq"
     takers = ("binding_for", "set_binding", "pin_channel",
-              "reconcile_map", "map_for", "slots_for")
+              "reconcile_map", "map_for", "slots_for", "plan_routing")
     bad = []
     for f in ("gui.py", "measure_window.py"):
         text = (src / f).read_text(encoding="utf-8")
@@ -504,3 +504,58 @@ def test_the_backend_counts_only_what_it_could_send():
     b = B()
     assert b.publish_state({"a": "g", "b": "g", "c": None}) == (1, 2)
     assert ("c", None) in b.pushed        # the clear still went out
+
+
+def test_routing_is_one_write_even_when_the_effective_map_is_unchanged(
+        store, tmp_path, monkeypatch):
+    pid = store.save_user({"name": "Single", "ch_keys": ["FL"],
+                           "channels": {"FL": {"bands": [PK]}}})
+    store.set_binding(NODE, pid)
+    outputs = ["FL", "FR", "AUX5", "AUX6"]
+    store.pin_channel(NODE, "FR", None)
+    store.pin_channel(NODE, "AUX5", "FL")
+    store.pin_channel(NODE, "AUX6", "FL")
+    store.reconcile_map(NODE, ["FL"], outputs)
+    before = _written(tmp_path)[NODE]
+    writes = []
+    save = store.save_bindings
+
+    def record():
+        save()
+        writes.append(_written(tmp_path)[NODE])
+
+    monkeypatch.setattr(store, "save_bindings", record)
+    change = store.plan_routing(NODE, outputs, {"FL": "SL", "AUX5": "FR",
+                                                "AUX6": "FR", "FR": None})
+    assert change.before == {"AUX5": "FL", "AUX6": "FL"}
+    assert not writes
+    store.apply_routing(change, outputs, forward=True)
+    after = dict(before, pinned={"FL": "SL", "FR": None, "AUX5": "FR", "AUX6": "FR"})
+    assert writes == [after]
+    store.apply_routing(change, outputs, forward=False)
+    assert writes == [after, before]
+    store.apply_routing(change, outputs, forward=True)
+    assert writes == [after, before, after]
+
+
+def test_routing_replay_keeps_unrelated_pins_and_current_output_order(store):
+    outputs = ["FL", "FR", "AUX5", "AUX6"]
+    store.pin_channel(NODE, "FL", None)
+    change = store.plan_routing(NODE, outputs, {"FL": "FR", "AUX5": "SL"})
+    store.apply_routing(change, outputs, forward=True)
+    store.pin_channel(NODE, "AUX6", "FC")
+    current = ["AUX6", "FR", "FL"]
+    store.apply_routing(change, current, forward=False)
+    assert P.ProfileStore().pins_for(NODE) == {"FL": None, "AUX6": "FC"}
+    store.apply_routing(change, current, forward=True)
+    disk = P.ProfileStore()
+    assert disk.pins_for(NODE) == {"FL": "FR", "AUX6": "FC"}
+    assert list(disk.map_for(NODE)) == current
+
+
+def test_a_stale_or_unchanged_gesture_writes_nothing(store, tmp_path):
+    for edits in ({}, {"FL": "FL"}, {"AUX5": None}, {"FL": "FR", "AUX9": None},
+                  {"FL": "AUX5"}, {"FR": "SL", "FL": "unknown"}):
+        assert store.plan_routing(NODE, ["FL", "FR", "AUX5"], edits) is None
+    assert not store.pins_for(NODE)
+    assert not (tmp_path / "bindings.json").exists()

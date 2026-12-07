@@ -243,8 +243,11 @@ The target strip and sweep controls stay in reach while you scroll.
 4. **Pick the output** in *Output*. Its tabs show physical channels
    and their positions. As on the microphone card, **+** lists only
    the profile's targets. Pick a target and a free channel, for example
-   FL on AUX5 and FR on AUX8. Use **×** to clear an assignment. The
-   device remembers these assignments across profiles.
+   FL on AUX5 and FR on AUX8. **Move** transfers a position from the
+   listed outputs to the chosen channel. **×** clears one assignment.
+   Changes take effect on the device immediately, including during
+   playback of another profile. After closing Measure, use **Undo**
+   in the main window to reverse the entire move in one step.
 5. **Choose a target** in the header. If the tabs overflow, the menu
    lists all targets in the profile. You can inspect and delete takes
    even when the target has no output or microphone. Assign both before
@@ -480,6 +483,8 @@ reaches all of them at once.
   plays on every assigned output. With multiple curves, each position
   uses its matching curve. Unassigned outputs keep Taste and Preamp and
   skip the device filters, balance and protective high-pass.
+  **Undo** and **Redo** follow the device and port you changed, even
+  if you have since selected another output or profile.
 - **Balance:** the row above a channel's band table is its level
   against the other channels. The fit sets it when every channel was
   measured through one capsule with one calibration, bringing the

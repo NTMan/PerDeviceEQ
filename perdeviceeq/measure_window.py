@@ -4192,7 +4192,13 @@ class MeasureWindow(Adw.Window):
                     item.set_action_and_target_value(
                         "measure.place", GLib.Variant("(ss)", (channel, key)))
                     sub.append_item(item)
-                menu.append_submenu(key, sub)
+                old = [ch for ch, pos in positions.items() if pos == key]
+                label = key
+                if old:
+                    source = (", ".join(old) if len(old) <= 2
+                              else "%d outputs" % len(old))
+                    label = "Move %s from %s" % (key, source)
+                menu.append_submenu(label, sub)
         self._out_add.set_menu_model(menu)
         self._out_add.set_sensitive(bool(menu.get_n_items()) and not self._busy)
         self._out_rm.set_sensitive(bool(placed) and not self._busy)
@@ -4208,20 +4214,16 @@ class MeasureWindow(Adw.Window):
         positions = self._positions()
         if channel not in positions or (position and positions[channel]):
             return
-        store = self.parent.store
-        key = pw_backend.live_device_key(self.sink_node)
+        # This menu moves a sweep position to a free output. Clearing
+        # the old outputs and assigning the new one is a single gesture.
+        assignments = {channel: position}
         if position:
-            for ch, pos in positions.items():
-                if ch != channel and pos == position:
-                    store.pin_channel(key, ch, None)
-        store.pin_channel(key, channel, position)
-        # The hook needs the map of the playing profile, which may
-        # differ from the one open for measurement.
-        bound = store.get(store.binding_for(key)) or {}
-        keys = list(bound.get("ch_keys") or bound.get("channels") or {})
-        store.reconcile_map(key, keys, list(positions))
-        self._output_key = channel
-        self._refresh_all()
+            assignments.update({ch: None for ch, pos in positions.items()
+                                if pos == position})
+        key = pw_backend.live_device_key(self.sink_node)
+        if self.parent._route_outputs(key, list(positions), assignments):
+            self._output_key = channel
+            self._refresh_all()
 
     def _dress_del_button(self):
         """The x answers for the target IN VIEW, so a pick dresses it

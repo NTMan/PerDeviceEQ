@@ -38,17 +38,9 @@ class _Store:
     def __init__(self, cmap, pins):
         self.cmap, self.pins = cmap, pins
 
-    def binding_for(self, node):
-        return None
-
-    def get(self, pid):
-        return None
-
-    def reconcile_map(self, node, prof_keys, sink_keys):
-        return dict(self.cmap)
-
-    def pin_channel(self, node, channel, target):
-        self.pins[channel] = target
+    def route(self, node, channels, assignments):
+        self.pins.update(assignments)
+        return True
 
     def pins_for(self, node):
         return dict(self.pins)
@@ -60,7 +52,8 @@ def _window(monkeypatch, keys, cmap, pins=None):
         ch_keys=list(keys), _selected_ch=0, edit_pid=None,
         sink_node="sink", _run_target=None, session=None,
         _add_btn=_Button(), _del_btn=_Button())
-    w.parent = types.SimpleNamespace(store=_Store(cmap, pins or {}))
+    store = _Store(cmap, pins or {})
+    w.parent = types.SimpleNamespace(store=store, _route_outputs=store.route)
     w._pw_output_channels = lambda node: ["FL", "FR"]
     for name in ("_measuring", "_key_of", "_target_is_empty",
                  "_dress_del_button"):

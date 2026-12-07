@@ -55,7 +55,8 @@ def _win():
             graph=types.SimpleNamespace(queue_draw=lambda: None)),
         pref_layers=types.SimpleNamespace(
             active=lambda: layer, upsert=layer.update))
-    for name in ("_dress_remove_target", "_update_headroom",
+    w._update_headroom = lambda **kw: None
+    for name in ("_dress_remove_target",
                  "_apply_now", "_canvas_refresh", "_ensure_editable",
                  "_update_undo_buttons",
                  "_update_meter", "_publish_listener"):

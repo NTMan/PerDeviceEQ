@@ -377,14 +377,26 @@ def test_default_first_edit_has_a_target_and_one_undo_step(win, edit):
     assert profiles.ProfileStore().get(pid) == p
 
 
-def test_custom_eq_survives_opening_and_closing_measure(win):
-    w = win
+def _enable_measure(w):
     w.sinks[0].update(desc="M62", final=True)
     w._pw.sinks = w.sinks
     w._pw.sources = []
     w._pw.last_dump = []
     w._pw.subscribe = lambda cb: lambda: None
     w._pw.start = lambda: None
+
+
+def _close_measure(measure):
+    measure.close()
+    # Measure schedules a second reload on idle.
+    ctx = GLib.MainContext.default()
+    while ctx.pending():
+        ctx.iteration(False)
+
+
+def test_custom_eq_survives_opening_and_closing_measure(win):
+    w = win
+    _enable_measure(w)
     w._load_profile(gui.CLEAN_ID)
     w._on_view_changed(_bands(2), True)
     pid = w.current_pid
@@ -394,11 +406,7 @@ def test_custom_eq_survives_opening_and_closing_measure(win):
     measure = w._measure_win
     assert measure.tabs.keys == ["FL"]
     assert measure.edit_prof["channels"]["FL"]["bands"] == _bands(4)
-    measure.close()
-    # Measure schedules a second reload on idle.
-    ctx = GLib.MainContext.default()
-    while ctx.pending():
-        ctx.iteration(False)
+    _close_measure(measure)
     assert w._measure_win is None
     assert w.tabs.keys == ["FL"] and w.view.get_bands() == _bands(4)
     assert profiles.ProfileStore().get(pid)["channels"] == {"FL": {"bands": _bands(4)}}
@@ -528,3 +536,143 @@ def test_history_cannot_orphan_a_new_level_map(win):
     w._undo()
     assert w.tabs.keys == ["FL", "FR"]
     assert profiles.ProfileStore().get("a")["passport"] == passport
+
+
+def test_route_undo_distinguishes_unassigned_from_the_device_default(win):
+    w = win
+    w._load_profile(gui.CLEAN_ID)
+    w._place_output("FR", None)
+    w._place_output("FR", "FL")
+    assert w.current_pid == gui.CLEAN_ID and not w.tabs.keys
+    w.undo_btn.emit("clicked")
+    assert profiles.ProfileStore().pins_for("one") == {"FR": None}
+    assert w._positions() == {"FL": "FL", "FR": None}
+    w.activate_action("win.undo", None)
+    assert w._positions() == {"FL": "FL", "FR": "FR"}
+    disk = profiles.ProfileStore()
+    assert not disk.pins_for("one") and not disk.map_for("one")
+    _available(w, False, True)
+    w._place_output("FR", "FR")   # already the default
+    w._place_output("missing", None)
+    _available(w, False, True)
+    w._redo()
+    assert w._positions()["FR"] is None
+    w._redo()
+    assert w._positions()["FR"] == "FL"
+    assert w.current_pid == gui.CLEAN_ID and not w.tabs.keys
+    assert not w.store.binding_for("one")
+
+
+def test_routing_settles_a_pending_fork_and_keeps_the_profile_intact(win):
+    w = win
+    w._load_profile(gui.CLEAN_ID)
+    w._on_view_changed(_bands(4), True)
+    pid = w.current_pid
+    w._place_output("FR", None)
+    assert w.graphs["one"].count("gain = 4") == 1
+    w._undo()
+    assert w.current_pid == pid and w.graphs["one"].count("gain = 4") == 2
+    w._undo()
+    assert w.current_pid == gui.CLEAN_ID and not w.store.has(pid)
+    _available(w, False, True)
+    w._redo()
+    assert w.current_pid == pid and w.store.pins_for("one") == {}
+    w._redo()
+    assert w.store.pins_for("one") == {"FR": None}
+    assert profiles.ProfileStore().get(pid)["channels"]["FL"]["bands"] == _bands(4)
+
+
+def test_route_replay_uses_the_profile_playing_now_and_keeps_its_tab(win):
+    w = win
+    w._place_output("FR", "FL")  # both positions need the same curve in A
+    assert w.ch_map == {"FL": "FL", "FR": "FL"}
+    w.store.save_user({"id": "b", "name": "B", "ch_keys": ["FL", "FR"],
+                       "channels": {"FL": {"bands": _bands(2)},
+                                    "FR": {"bands": _bands(6)}}})
+    w._load_profile("b")
+    w.tabs.widget("FR").set_active(True)
+    assert w.preamp == -2
+    w._undo()
+    assert w.current_pid == "b" and w.cur_ch == "FR"
+    assert w.preamp == -6 and w.ch_map["FR"] == "FR"
+    assert w.graphs["one"].count("gain = 6") == 1
+    w._redo()
+    assert w.current_pid == "b" and w.tabs.selected == "FR"
+    assert w.preamp == -2 and w.ch_map["FR"] == "FL"
+    assert w.graphs["one"].count("gain = 2") == 2
+    assert profiles.ProfileStore().get("b")["channels"]["FR"]["bands"] == _bands(6)
+
+
+def test_routing_after_a_device_switch_replays_on_the_original_jack(win, monkeypatch):
+    w = win
+    jack = ["one#phones"]
+    monkeypatch.setattr(gui.pw_backend, "live_device_key", lambda n: jack[0])
+    w._load_profile("a")
+    w._place_output("FR", None)
+    jack[0] = "one#line"
+    w._load_profile("a")
+    current = w.graphs["one#line"]
+    w._undo()
+    assert not w.store.pins_for("one#phones")
+    assert w.graphs["one#phones"].count("gain = 1") == 2
+    assert w.graphs["one#line"] == current
+    w._redo()
+    assert w.graphs["one#phones"].count("gain = 1") == 1
+    assert w.store.pins_for("one#phones") == {"FR": None}
+    assert w.graphs["one#line"] == current and not w.store.pins_for("one#line")
+    assert w._positions() == {"FL": "FL", "FR": "FR"}
+
+
+def test_batch_route_and_auto_reach_the_backend_once(win, monkeypatch):
+    w = win
+    w.sinks[0]["channels"] = ["AUX5", "AUX6", "AUX8"]
+    w._load_profile("a")
+    calls = []
+    monkeypatch.setattr(w._pw, "publish_graph",
+                        lambda key, value: calls.append((key, value)))
+    monkeypatch.setattr(w._pw, "clear_graph",
+                        lambda key: calls.append((key, None)))
+    assert w._route_outputs("one", w.sink_keys, {"AUX5": "FL", "AUX6": "FL"})
+    assert w.preamp == -1 and len(calls) == 1
+    assert calls[0][1].count("gain = 1") == 2
+    w._undo()
+    assert w.preamp == 0 and calls[1:] == [("one", None)]
+    _available(w, False, True)
+    w._redo()
+    assert w.preamp == -1 and calls[2:] == calls[:1]
+    w._undo()
+    w._place_output("AUX8", "FR")
+    _available(w, True, False)
+    assert w.store.pins_for("one") == {"AUX8": "FR"}
+
+
+def test_measure_moves_all_outputs_in_one_step_while_another_profile_plays(win):
+    w = win
+    w.sinks[0]["channels"] = ["AUX5", "AUX6", "AUX8"]
+    _enable_measure(w)
+    w.store.pin_channel("one", "AUX5", "FL")
+    w.store.pin_channel("one", "AUX6", "FL")
+    w._load_profile("a")
+    w.store.save_user({"id": "b", "name": "Measured", "ch_keys": ["FL", "FR"],
+                       "channels": {"FL": {"bands": _bands(9)}, "FR": {"bands": []}}})
+    before = w.graphs["one"]
+    w._edit_profile(w.store.get("b"))
+    measure = w._measure_win
+    menu = measure._out_add.get_menu_model()
+    assert menu.get_item_attribute_value(0, "label", None).get_string() == (
+        "Move FL from AUX5, AUX6")
+    measure.activate_action("measure.place", GLib.Variant("(ss)", ("AUX8", "FL")))
+    assert w.current_pid == "a" and measure.edit_pid == "b"
+    assert w.store.pins_for("one") == {"AUX5": None, "AUX6": None, "AUX8": "FL"}
+    assert measure._play_map()["FL"] == 2
+    assert w.graphs["one"].count("gain = 1") == 1
+    moved = w.graphs["one"]
+    _close_measure(measure)
+    assert w.current_pid == "a" and w.graphs["one"] == moved
+    w._undo()
+    assert w.graphs["one"] == before
+    assert w.store.pins_for("one") == {"AUX5": "FL", "AUX6": "FL"}
+    _available(w, False, True)
+    w._redo()
+    assert w.graphs["one"] == moved and w.current_pid == "a"
+    assert profiles.ProfileStore().get("b")["channels"]["FL"]["bands"] == _bands(9)
