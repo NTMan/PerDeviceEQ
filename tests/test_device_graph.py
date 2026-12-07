@@ -322,15 +322,15 @@ def test_the_window_wishes_in_the_order_it_makes_them():
 def test_an_edit_is_heard_when_it_is_made():
     """The publish rode the debounced save, so an edit in the main window
     was heard only after 200 ms of stillness: a slow drag of a band stayed
-    silent until the hand stopped. The edit publishes, once the siblings
-    hold the slot; the save keeps the disk and the timeline."""
+    silent until the hand stopped. The edit publishes the current profile
+    before the save timer takes care of disk and history."""
     fns = _gui()
 
     def lines(fn, name):
         return [c.lineno for c in ast.walk(fns[fn])
                 if isinstance(c, ast.Call) and ast.unparse(c.func) == name]
 
-    published = lines("_on_edit", "self._apply_now")
-    assert published
-    assert lines("_on_edit", "self._mirror_siblings")[0] < published[0]
+    published = lines("_on_edit", "self._apply_chain_change")
+    assert lines("_apply_chain_change", "self._apply_now")
+    assert published[0] < lines("_on_edit", "self._schedule_save")[0]
     assert lines("_save_now", "self._apply_now") == []

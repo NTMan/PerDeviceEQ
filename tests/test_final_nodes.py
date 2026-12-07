@@ -138,6 +138,9 @@ class _Switch:
     def set_sensitive(self, on):
         self.on = on
 
+    def set_visible(self, on):
+        self.on = on
+
     def set_revealed(self, on):
         self.on = on
 
@@ -145,13 +148,14 @@ class _Switch:
 def _window(node, sinks):
     win = types.SimpleNamespace(
         node=node, sinks=sinks, _seen_final={},
-        device_card=_Switch(), bypass_row=_Switch(),
+        device_card=_Switch(), routing=_Switch(), bypass_row=_Switch(),
         not_device_banner=_Switch())
     win._is_device = types.MethodType(_method("_is_device"), win)
     return win
 
 
 def _state(win):
+    assert win.routing.on == win.device_card.on
     return (win.device_card.on, win.not_device_banner.on)
 
 

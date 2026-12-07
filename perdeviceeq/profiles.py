@@ -88,7 +88,7 @@ def playback_sha256(p):
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def editor_body(body, stored):
+def editor_body(body, stored, *, complete=False):
     """The editor rebuilds only the PLAYBACK body (it edits sound,
     not history). This reattaches the stored profile's v3 blocks so
     a debounced save can never strip a canvas, and keeps the fit's
@@ -107,36 +107,22 @@ def editor_body(body, stored):
         block = (stored or {}).get(key)
         if isinstance(block, dict) and block and key not in out:
             out[key] = block
-    # ...and never strip a CHANNEL THAT WAS EARNED. The editor's view is keyed
-    # by the SINK's live map, so a profile visited through a
-    # mono flap (LDAC falling to HFP, a DAC in a mono state)
-    # assembles a body with only the sink's keys -- one
-    # autosave then buried the stored FL/FR band lists. The
-    # profile owns its layout; the sink owns only the route:
-    # stored channels the view does not carry ride through
-    # every save, and ch_keys keeps them reachable.
-    #
-    # Earned, though, and not merely present. A key also enters
-    # a profile by ACCIDENT: the editor seeds a slot for every
-    # channel the sink offers, so opening a stereo pair's
-    # profile on a ten-channel card wrote ten empty slots, and
-    # this rule then kept them for good. Two visits to a card
-    # that renames its channels left twenty keys under a
-    # correction that has two, and the graph built from them
-    # was refused whole. A channel is kept when it carries
-    # bands or when a take measured it; an empty slot nobody
-    # touched is not a layout, it is a leftover.
-    sch = (stored or {}).get("channels") or {}
-    mine = out.get("channels") or {}
-    keep = {k: v for k, v in sch.items()
-            if k not in mine and _channel_is_earned(k, v, out, stored)}
-    if keep:
-        out["channels"] = {**keep, **mine}
-        keys = list(out.get("ch_keys") or [])
-        keys += [k for k in ((stored or {}).get("ch_keys")
-                             or sch.keys())
-                 if k not in keys and k in out["channels"]]
-        out["ch_keys"] = keys
+    # Partial bodies can omit channels with real work on them. Main
+    # supplies the full target list, including empty targets. In that
+    # case merging old channels would undo an explicit removal or
+    # resurrect the first band after Undo on a blank user profile.
+    if not complete:
+        sch = (stored or {}).get("channels") or {}
+        mine = out.get("channels") or {}
+        keep = {k: v for k, v in sch.items()
+                if k not in mine and _channel_is_earned(k, v, out, stored)}
+        if keep:
+            out["channels"] = {**keep, **mine}
+            keys = list(out.get("ch_keys") or [])
+            keys += [k for k in ((stored or {}).get("ch_keys")
+                                 or sch.keys())
+                     if k not in keys and k in out["channels"]]
+            out["ch_keys"] = keys
     fit = out.get("fit")
     if isinstance(fit, dict):
         ref = fit.get("output_sha256")

@@ -41,9 +41,7 @@ class _Row:
 
 
 def _win(slots, **kw):
-    w = types.SimpleNamespace(slots=slots, **kw)
-    w._slot = lambda ch: slots.setdefault(ch, gui._new_slot())
-    return w
+    return types.SimpleNamespace(slots=slots, **kw)
 
 
 def test_the_row_stands_above_the_header():
@@ -109,12 +107,13 @@ def test_the_tab_in_view_shows_its_balance():
         set_floor=lambda f: None, set_zone=lambda z: None,
         set_preamp=lambda p: None)
     win = _win({"FR": gui._slot_from({"bands": [PK], "balance": -0.4})},
-               _loading=False, tabs=None, preamp=-3.0, current_pid="p",
+               _loading=False, tabs=types.SimpleNamespace(select=lambda ch: None),
+               preamp=-3.0, current_pid="p",
                _put_preamp=lambda v: None,
                store=types.SimpleNamespace(get=lambda pid: {"name": "P"}),
                view=view, _sync_view_curves=lambda: None,
                _update_headroom=lambda: None,
-               _dress_pair_controls=lambda: None)
+               _dress_remove_target=lambda: None)
     gui.EqWindow._load_slot(win, "FR")
     assert win.cur_ch == "FR"
     assert shown == {"bands": [PK], "balance": -0.4}
@@ -155,7 +154,7 @@ def test_the_meter_hears_each_channels_balance():
     win = _win({}, bypass_row=_Row(False), sink_keys=["FL", "FR", "AUX0"],
                live=True, node="sink", preamp=-4.0, _dev=lambda: "sink",
                store=types.SimpleNamespace(pins_for=lambda node: {}),
-               _working_body=lambda: body, _profile_channels=lambda: body["ch_keys"],
+               _working_body=lambda: body,
                pref_layers=types.SimpleNamespace(active_bands=lambda: [PK]))
     win._graph_slots = lambda p: gui.EqWindow._graph_slots(win, p)
     win._applied_chains = lambda: gui.EqWindow._applied_chains(win)

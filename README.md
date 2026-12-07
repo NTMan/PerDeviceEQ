@@ -276,7 +276,7 @@ band until you drag them, and **Bands** sets the fit's filter budget.
 Close the window and the fit runs right on the main window's graph with
 a per-channel progress bar, lands gain-staged (Safe preamp), and the
 profile is playing. The **Auto** button above the graph re-fits after you
-add or remove takes later, and the Device card's header line says how far
+add or remove takes later, and the Correction card's header line says how far
 the fit can be trusted and whether it is stale.
 
 ### What a take confesses
@@ -447,8 +447,8 @@ reaches all of them at once.
   to one of them, and a correction there would play on top of the
   device's own. A null sink is not listed either. When the default is
   one of these, the window still follows it and shows it as it is, with
-  the Device card unavailable: there is nothing to correct on it.
-- **Profile picker** (the button in the Device card's header): switch the
+  the Correction card unavailable: there is nothing to correct on it.
+- **Profile picker** (the button in the Correction card's header): switch the
   profile bound to the current output and port; **+** measures a new one,
   the folder icon imports a profile shared by someone else, and each row
   can be duplicated, edited or removed. `Default (no EQ)` means no
@@ -470,13 +470,16 @@ reaches all of them at once.
   and asks before discarding them. Prefer making taste adjustments in the
   **Taste** layer, not in the device correction: corrections stay
   measured, and every device keeps sounding equally right.
-- **Per-channel EQ** uses the speaker positions assigned to the device.
-  Named outputs such as FL and FR start at their own positions. Assign
-  AUX buses with **+**. Their numbers carry no information about wiring.
-  A single profile curve plays on every assigned output. With multiple
-  curves, each position uses its matching curve. **×** clears the
-  assignment. Unassigned outputs keep Taste and Preamp and skip the
-  device filters, balance and protective high-pass.
+- **Correction** has one tab per profile target, including targets with
+  no output. **+** adds a target and **×** removes an empty one. A direct
+  edit on **Default (no EQ)** creates **Custom EQ** with FL as the first
+  target. To start with a different target, choose it with **+**.
+- **Routing** assigns speaker positions to the device. Pick an output and
+  its position or **Unassigned**. Named speakers start at their own
+  positions. Assign AUX buses according to their wiring. A single curve
+  plays on every assigned output. With multiple curves, each position
+  uses its matching curve. Unassigned outputs keep Taste and Preamp and
+  skip the device filters, balance and protective high-pass.
 - **Balance:** the row above a channel's band table is its level
   against the other channels. The fit sets it when every channel was
   measured through one capsule with one calibration, bringing the

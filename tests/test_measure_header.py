@@ -13,7 +13,7 @@ except ValueError as exc:
     pytest.skip(str(exc), allow_module_level=True)
 
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
-from perdeviceeq import eq, measure_window as mw  # noqa: E402
+from perdeviceeq import chantabs, eq, measure_window as mw  # noqa: E402
 
 
 def _until(condition):
@@ -47,8 +47,8 @@ def test_header_and_name_survive_layout_switch():
     win.set_content(viewport)
     channel = b.get_object("channel_host")
     picked = []
-    tabs, more = mw.MeasureWindow._channel_strip(
-        None, row, picked.append, inline=True)
+    tabs, more = chantabs.channel_strip(
+        row, picked.append, targets=True, inline=True)
     tabs.rebuild(eq.TARGETS)
     for key in tabs.keys:
         tabs.set_status(key, "12", "done")

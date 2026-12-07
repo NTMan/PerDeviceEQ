@@ -227,3 +227,68 @@ class ChannelTabs:
         self._selected = key
         if self._on_pick is not None:
             self._on_pick(key)
+
+
+def channel_strip(row, pick, *, targets=False, inline=False):
+    """Overflow must not set the minimum width of the window."""
+    box = Gtk.Box(valign=Gtk.Align.CENTER)
+    view = Gtk.ScrolledWindow(hexpand=not inline, min_content_width=60,
+                              propagate_natural_width=inline)
+    view.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
+    view.set_child(box)
+    row.append(view)
+    more = Gtk.MenuButton(icon_name="view-more-symbolic", visible=False,
+                          tooltip_text="All targets" if targets else
+                          "All output channels", valign=Gtk.Align.CENTER)
+    more.add_css_class("flat")
+    row.append(more)
+    adj = view.get_hadjustment()
+
+    def reveal():
+        btn = tabs.widget(tabs.selected)
+        if btn and btn.get_width():
+            ok, rect = btn.compute_bounds(box)
+            if ok:
+                adj.clamp_page(rect.get_x(), rect.get_x() + rect.get_width())
+        return False
+
+    def select(key):
+        pick(key)
+        GLib.idle_add(reveal)
+
+    tabs = ChannelTabs(box, select, inline=inline)
+
+    def overflow(_adj):
+        width = adj.get_page_size()
+        if more.get_visible():
+            width += more.get_width() + row.get_spacing()
+        more.set_visible(adj.get_upper() > width and width > 0)
+        GLib.idle_add(reveal)
+
+    adj.connect("changed", overflow)
+    pop = Gtk.Popover()
+    more.set_popover(pop)
+
+    def choose(_button, key):
+        pop.popdown()
+        if key in tabs.keys and more.get_sensitive():
+            tabs.select(key)
+            select(key)
+
+    def fill(_pop):
+        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for key in tabs.keys:
+            btn = Gtk.Button(label=key)
+            btn.add_css_class("flat")
+            if key == tabs.selected:
+                btn.add_css_class("accent")
+            btn.connect("clicked", choose, key)
+            choices.append(btn)
+        scroll = Gtk.ScrolledWindow(max_content_height=360,
+                                    propagate_natural_height=True,
+                                    propagate_natural_width=True)
+        scroll.set_child(choices)
+        pop.set_child(scroll)
+
+    pop.connect("show", fill)
+    return tabs, more

@@ -50,12 +50,12 @@ def _win():
     w = types.SimpleNamespace(
         _loading=False, _restoring=False, _step_due=False,
         _save_source=0, _dev_dirty=False, _born_pending=None,
-        current_pid="p", bands=[], _bal=[], saves=[], steps=[],
+        current_pid="p", cur_ch="FL", bands=[], _bal=[], saves=[], steps=[],
         view=types.SimpleNamespace(
             graph=types.SimpleNamespace(queue_draw=lambda: None)),
         pref_layers=types.SimpleNamespace(
             active=lambda: layer, upsert=layer.update))
-    for name in ("_sync_map", "_mirror_siblings", "_update_headroom",
+    for name in ("_dress_remove_target", "_update_headroom",
                  "_apply_now", "_canvas_refresh", "_ensure_editable",
                  "_update_undo_buttons",
                  "_update_meter", "_publish_listener"):
@@ -66,6 +66,7 @@ def _win():
     w._push_history = lambda change=None: w.steps.append(
         ([b.gain for b in w.bands], [b["gain"] for b in layer["bands"]]))
     for name in ("_on_view_changed", "_on_taste_view_changed", "_on_edit",
+                 "_apply_chain_change",
                  "_schedule_save", "_save_now", "_land_save"):
         setattr(w, name, functools.partial(getattr(gui.EqWindow, name), w))
     return w

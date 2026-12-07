@@ -126,3 +126,12 @@ def test_a_target_carrying_bands_is_not_removed():
     _del(w)
     assert w.ch_keys == ["FL", "FR"]
     assert w.parent.store.saved == []
+
+
+def test_a_level_map_without_takes_keeps_its_target():
+    profile = {"ch_keys": ["FL", "FR"], "channels": {"FR": {"bands": []}},
+               "passport": {"FR": {"rungs": [{"level": .2}]}}}
+    w = _win(["FL", "FR"], edit_pid="p1", profiles={"p1": profile})
+    _del(w)
+    assert w.ch_keys == ["FL", "FR"]
+    assert not w.parent.store.saved

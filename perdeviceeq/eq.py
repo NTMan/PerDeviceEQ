@@ -224,7 +224,7 @@ def playback_slots(prof_keys, sink_keys, pins=None):
 
 
 def resolve_slots(prof_keys, sink_keys, pins=None):
-    """Profile targets available for editing, in physical output order."""
+    """Matching profile targets in physical output order."""
     keys = list(prof_keys or ())
     have = set(keys)
     return [key if key in have else None
@@ -261,28 +261,6 @@ def auto_preamp_db(p, taste=None, slots=None):
     return max(0.0, math.ceil(max(peaks) * 10.0 - 1e-9) / 10.0)
 
 
-def profile_slots(slots, ch_map):
-    """The editor's slots keyed by PROFILE channel.
-
-    The tabs are keyed by SINK channel, because that is what a person sees
-    and turns; the profile's channels carry its own names. While a card
-    calls its outputs FL and FR the two coincide and nobody notices. Point
-    AUX0 at FL and they part: the tab is AUX0, the correction is FL's.
-
-    A mapped tab folds onto the profile channel it feeds -- several tabs
-    may feed from one side, which is the same correction seen twice, so
-    the last one written wins and they stay identical. A tab the map does
-    not answer for keeps its own name: bands drawn there are a correction
-    somebody typed, and the profile is the only house there is. With no
-    map at all (no live sink to ask) that is every tab, which is also what
-    an offline window has always done.
-    """
-    out = {}
-    for ch, slot in (slots or {}).items():
-        out[(ch_map or {}).get(ch) or ch] = slot
-    return out
-
-
 # The target vocabulary: a target is the NORMALISATION of a physical
 # channel, so it comes from the standard enumeration and not from
 # whatever a card calls its buses. Two channels answer for an earphone
@@ -302,69 +280,6 @@ def spatial_targets(sink_keys):
     obvious", but "did the card say".
     """
     return [k for k in (sink_keys or []) if k in TARGETS]
-
-
-def keep_channel_order(channels, stored_keys):
-    """Keep the profile's order and append newly declared targets."""
-    have = list(channels or [])
-    out = [k for k in (stored_keys or []) if k in have]
-    return out + [k for k in have if k not in out]
-
-
-def paired_tabs(ch_map, sink_keys):
-    """The sink channels that have a TAB: the ones some profile channel
-    feeds.
-
-    A tab is a PAIR, not a channel of the card. A sink channel the map
-    answers None for is unpaired -- either because the resolver found
-    nothing for it or because a hand deleted its pair -- and an unpaired
-    channel plays dry and has nothing to show, so it gets no tab and no
-    slot. With no map at all (no live sink to ask) every channel is its
-    own pair, which is what an offline window has always shown.
-    """
-    m = ch_map or {}
-    if not m:
-        return list(sink_keys or [])
-    return [k for k in (sink_keys or []) if m.get(k)]
-
-
-def tabs_needing_fill(tabs, have, sources, ch_map):
-    """Which tabs must be read from the profile again: the ones with no
-    slot yet, and the ones whose SOURCE changed.
-
-    A tab's bands are a view of the profile channel that feeds it, so
-    the slot has to follow that channel and not merely exist. Re-pair a
-    tab to another channel and its old bands are the wrong ones; delete
-    a pair and add it back and the slot left behind is whatever it was.
-    Existence alone is a poor test -- an empty slot can appear from
-    nothing more than someone asking for it -- and that is exactly how
-    a re-added tab came back blank while the profile held its bands.
-    """
-    out = []
-    for k in (tabs or []):
-        src = (ch_map or {}).get(k) or k
-        if k not in (have or ()) or (sources or {}).get(k) != src:
-            out.append(k)
-    return out
-
-
-def sibling_tabs(ch, ch_map, keys):
-    """Every tab in `keys` fed by the same profile channel as `ch`, `ch`
-    itself excluded.
-
-    Many-to-one is ordinary, not exotic: a profile with ONE channel
-    spreads over assigned outputs, so several tabs may feed
-    from that one side, and a card that sums its buses can point two
-    routes at one side deliberately. Such tabs are several views of ONE
-    correction, so an edit on any of them is an edit on all -- and the
-    window has to say so, because profile_slots folds them together with
-    the last write winning, and a stale sibling would fold over a fresh
-    edit on the next save.
-    """
-    m = ch_map or {}
-    tgt = m.get(ch) or ch
-    return [k for k in (keys or [])
-            if k != ch and (m.get(k) or k) == tgt]
 
 
 def profile_graph(p, slots=None):

@@ -472,75 +472,11 @@ class MeasureWindow(Adw.Window):
         self._recompute_mic()
         self._rebuild_cal_row()
 
-    def _channel_strip(self, row, pick, *, inline=False):
-        """Overflow must not set the minimum width of the window."""
-        box = Gtk.Box(valign=Gtk.Align.CENTER)
-        view = Gtk.ScrolledWindow(hexpand=not inline, min_content_width=60,
-                                  propagate_natural_width=inline)
-        view.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
-        view.set_child(box)
-        row.append(view)
-        more = Gtk.MenuButton(icon_name="view-more-symbolic", visible=False,
-                              tooltip_text="All targets" if inline else
-                              "All output channels", valign=Gtk.Align.CENTER)
-        more.add_css_class("flat")
-        row.append(more)
-        adj = view.get_hadjustment()
-
-        def reveal():
-            btn = tabs.widget(tabs.selected)
-            if btn and btn.get_width():
-                ok, rect = btn.compute_bounds(box)
-                if ok:
-                    adj.clamp_page(rect.get_x(), rect.get_x() + rect.get_width())
-            return False
-
-        def select(key):
-            pick(key)
-            GLib.idle_add(reveal)
-
-        tabs = chantabs.ChannelTabs(box, select, inline=inline)
-
-        def overflow(_adj):
-            width = adj.get_page_size()
-            if more.get_visible():
-                width += more.get_width() + row.get_spacing()
-            more.set_visible(adj.get_upper() > width and width > 0)
-            reveal()
-
-        adj.connect("changed", overflow)
-        pop = Gtk.Popover()
-        more.set_popover(pop)
-
-        def choose(_button, key):
-            pop.popdown()
-            if key in tabs.keys and more.get_sensitive():
-                tabs.select(key)
-                select(key)
-
-        def fill(_pop):
-            choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            for key in tabs.keys:
-                btn = Gtk.Button(label=key)
-                btn.add_css_class("flat")
-                if key == tabs.selected:
-                    btn.add_css_class("accent")
-                btn.connect("clicked", choose, key)
-                choices.append(btn)
-            scroll = Gtk.ScrolledWindow(max_content_height=360,
-                                        propagate_natural_height=True,
-                                        propagate_natural_width=True)
-            scroll.set_child(choices)
-            pop.set_child(scroll)
-
-        pop.connect("show", fill)
-        return tabs, more
-
     def _build_measure_col(self):
         """Profile targets in the header, output channels on the rig."""
         row = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
-        self.tabs, self._more = self._channel_strip(row, self._on_tab_pick,
-                                                    inline=True)
+        self.tabs, self._more = chantabs.channel_strip(
+            row, self._on_tab_pick, targets=True, inline=True)
         pair_box = Gtk.Box(spacing=3)
         row.append(pair_box)
         self._add_btn = Gtk.MenuButton(icon_name="tab-new-symbolic",
@@ -563,7 +499,7 @@ class MeasureWindow(Adw.Window):
         self._tab_box = row
         self._output_row = Gtk.Box(spacing=6, margin_start=12, margin_end=12,
                                    margin_top=6, margin_bottom=6)
-        self._outputs, self._output_more = self._channel_strip(
+        self._outputs, self._output_more = chantabs.channel_strip(
             self._output_row, self._pick_output)
         self._unplaced = Gtk.Label(label="No output channel placed yet",
                                    xalign=0, hexpand=True, wrap=True)
@@ -4304,10 +4240,15 @@ class MeasureWindow(Adw.Window):
         key = self._key_of(ch)
         empty = key is not None and self._target_is_empty(ch)
         rm.set_sensitive(empty)
-        rm.set_tooltip_text(
-            "Remove this target" if empty else
-            "This target is being measured" if self._measuring(key) else
-            "This target has measurements -- delete its takes first")
+        if empty:
+            tip = "Remove this target"
+        elif self._measuring(key):
+            tip = "This target is being measured"
+        elif key and self.session is not None and self.session.takes_of(key):
+            tip = "This target has measurements -- delete its takes first"
+        else:
+            tip = "Only empty targets can be removed"
+        rm.set_tooltip_text(tip)
 
     def _measuring(self, key):
         """A take or a level walk is sweeping this target now.
@@ -4337,17 +4278,13 @@ class MeasureWindow(Adw.Window):
         # sitting are the whole answer.
         p = self.parent.store.get(self.edit_pid) if self.edit_pid else {}
         band = (((p or {}).get("channels") or {}).get(key) or {})
-        return not (band.get("bands") or band.get("balance"))
+        return not (band.get("bands") or band.get("balance")
+                    or level_run.has_measurements(p or {}, key))
 
     def _del_pair(self):
         """Remove the target in view -- the way back from a wrong Add.
 
-        Only while it is EMPTY. In the main window an x costs nothing:
-        the bands stay in the profile and the route merely plays dry.
-        Here a tab IS a target, so removing it would take its takes
-        with it, and a measurement is the one thing in this window
-        nobody can make again by clicking. So the button goes dead
-        instead, and says why.
+        Both editors keep targets with measurements or manual edits.
 
         THE LIST BEING EDITED IS THE WINDOW'S OWN. A fresh window has
         no profile yet -- one is minted at the first take, a retarget

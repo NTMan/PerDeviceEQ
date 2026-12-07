@@ -7,7 +7,7 @@ liftable into gnome-control-center):
   * a Weather-style profile picker in the header (empty query = favorites,
     typing = the whole catalog; check on the active one, x to remove),
   * the EQ controls inline on the page (FR graph + bands + preamp + bypass),
-  * channel tabs (one per channel the output has),
+  * correction tabs (one per profile target),
   * undo/redo (Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y; buttons in the header).
 
 The static shell is loaded from data/<APP_ID>.ui; everything dynamic (graph,
@@ -186,14 +186,12 @@ class EqWindow(Adw.ApplicationWindow):
         self._pw_unsub = None
         self._measure_win = None
 
-        # editor state ("slots": one per channel key)
-        self.sink_keys = ["FL", "FR"]   # what the card has
-        self.ch_keys = ["FL", "FR"]     # what is PAIRED: one tab each
-        self.slots = {k: _new_slot() for k in self.ch_keys}
-        self.cur_ch = self.ch_keys[0]
+        self.sink_keys = ["FL", "FR"]   # physical outputs, in wire order
+        self.ch_keys = []               # profile targets, in profile order
+        self.slots = {}
+        self.cur_ch = ""
         self.preamp = 0.0
-        self.bands = self.slots[self.cur_ch]["bands"]   # alias: current slot
-        self.tabs = None            # the shared channel row
+        self.bands = []                 # aliases the selected target's bands
 
         # tier-2 live meter (engine created lazily: scipy is optional)
         self._meter = None
@@ -248,7 +246,7 @@ class EqWindow(Adw.ApplicationWindow):
         self.bypass_row.set_tooltip_text(
             "Every output plays raw, without correction, taste and "
             "preamp, until pressed again")
-        self.channel_bar = b.get_object("channel_bar")
+        self._build_target_controls()
         self.bands_group = b.get_object("bands_group")
 
         # ---- the device card (Next #2): picker + trust in the
@@ -257,7 +255,7 @@ class EqWindow(Adw.ApplicationWindow):
         self.device_card = CollapsibleCard(
             expanded=bool(self._ui_state.get("device_card", False)),
             on_toggled=self._on_device_card_toggled)
-        dt = Gtk.Label(label="Device", xalign=0.0)
+        dt = Gtk.Label(label="Correction", xalign=0.0)
         dt.add_css_class("heading")
         self.device_card.add_header(dt)
         self.device_hdr = Gtk.Label(xalign=0.0)
@@ -276,7 +274,12 @@ class EqWindow(Adw.ApplicationWindow):
         self._device_body = card_body
         b.get_object("device_card_slot").append(self.device_card)
         self.level_strip = level_strip.LevelStrip(self._level_dragged)
-        b.get_object("level_slot").append(self.level_strip)
+        level = b.get_object("level_slot")
+        level.set_spacing(6)
+        level.append(self.level_strip)
+        self.routing = Gtk.MenuButton(label="Routing", valign=Gtk.Align.CENTER,
+                                      tooltip_text="Set output positions for this device")
+        level.append(self.routing)
 
         # ---- the taste card: the layer picker in the header, the
         # active layer's editor underneath ---------------------------
@@ -545,6 +548,10 @@ class EqWindow(Adw.ApplicationWindow):
             return
         if not final and self._step_due:
             self._land_save()
+        if not self.cur_ch:
+            if not bands:
+                return
+            self._first_target()
         self.bands[:] = [eq.Band.from_dict(b) for b in bands]
         self._ensure_editable()
         self._on_edit(step=final)
@@ -556,7 +563,11 @@ class EqWindow(Adw.ApplicationWindow):
         step come as for any edit."""
         if self._loading:
             return
-        self._slot(self.cur_ch)["balance"] = db
+        if not self.cur_ch:
+            if not db:
+                return
+            self._first_target()
+        self.slots[self.cur_ch]["balance"] = db
         self._ensure_editable()
         self._on_edit()
 
@@ -1031,12 +1042,7 @@ class EqWindow(Adw.ApplicationWindow):
         c = self._canvas
         if not c or not self.show_meas or not c.get("curves"):
             return None
-        # the tab wears a SINK name, the canvas is keyed by the
-        # PROFILE channel it feeds from -- the same translation the
-        # slots use, and the one that makes a lone channel show up
-        # under every tab it spreads to
-        key = (getattr(self, "ch_map", None) or {}).get(self.cur_ch,
-                                                        self.cur_ch)
+        key = self.cur_ch
         if key not in c["curves"]:
             return None
         cv = c["curves"][key]
@@ -1468,11 +1474,12 @@ class EqWindow(Adw.ApplicationWindow):
             self.add_action(action)
             if accels:
                 app.set_accels_for_action("win." + name, accels)
-        pair = Gio.SimpleAction.new("pair-add",
-                                    GLib.VariantType.new("s"))
-        pair.connect("activate",
-                     lambda _a, p: self._add_pair(p.get_string()))
-        self.add_action(pair)
+        add = Gio.SimpleAction.new("target-add", GLib.VariantType.new("s"))
+        add.connect("activate", lambda _a, p: self._add_target(p.get_string()))
+        self.add_action(add)
+        route = Gio.SimpleAction.new("route", GLib.VariantType.new("(ss)"))
+        route.connect("activate", lambda _a, p: self._place_output(*p.unpack()))
+        self.add_action(route)
 
     _WP_RESTART_CMD = "systemctl --user restart wireplumber"
 
@@ -1879,25 +1886,8 @@ class EqWindow(Adw.ApplicationWindow):
         return False
 
     def _follow_device(self):
-        """A hole change is a DEVICE change, so the window rebinds.
-
-        Nothing reloads a profile when a headset goes from Headphones
-        to Handsfree: the node keeps its name, and the one place that
-        reads a device's channels is a profile load. The window went on
-        holding what it was opened with -- one tab and one meter row
-        after a switch to Handsfree, and after switching back the right
-        channel had no tab to carry its correction.
-
-        Re-reading the width alone would be worse than doing nothing:
-        the tabs would follow while current_pid stayed put, and the
-        next save would bind the Headphones profile to the Handsfree
-        device. What the hole change means is that this is another
-        device, so the answer is the one a device change already has --
-        ask the binding what belongs here and load that.
-
-        The heartbeat already hears the switch: a route's `active` flag
-        is part of the population signature. It simply had nothing to
-        do with it.
+        """A change of jack can select another profile on the same node.
+        Reload its binding and the physical layout together.
         """
         if not (self.live and self.node):
             return
@@ -1985,6 +1975,7 @@ class EqWindow(Adw.ApplicationWindow):
         for s in self.sinks or []:
             self._seen_final[s["name"]] = bool(s.get("final"))
         self.device_card.set_sensitive(self._is_device())
+        self.routing.set_visible(self._is_device())
         self.not_device_banner.set_revealed(
             bool(self.node) and self._seen_final.get(self.node) is False)
 
@@ -2001,14 +1992,10 @@ class EqWindow(Adw.ApplicationWindow):
             self.store.set_binding(self._dev(), pid)
 
     # ---- slots / working profile body -------------------------------------
-    def _slot(self, ch):
-        """The slot dict for a channel key."""
-        return self.slots.setdefault(ch, _new_slot())
-
     def _slot_to_dict(self, ch):
         """Serialize a slot into the plain profile-body form: a 0 dB
         balance is no balance, and is left out (ProfileStore._sane_slot)."""
-        s = self.slots.get(ch) or _new_slot()
+        s = self.slots[ch]
         out = {"bands": [bnd.to_dict() for bnd in s["bands"]]}
         bal = round(float(s.get("balance") or 0.0), 2)
         if bal:
@@ -2059,7 +2046,10 @@ class EqWindow(Adw.ApplicationWindow):
         undo takes it back; the save that pushes the step carries the
         mark that the copy was born here, and marking the edit dirty
         lets a switch to another profile land that save first."""
-        if self._ensure_editable():
+        first = not self.cur_ch
+        if first:
+            self._first_target()
+        if self._ensure_editable() or first:
             self._dev_dirty = True
             self._schedule_save()
 
@@ -2197,35 +2187,13 @@ class EqWindow(Adw.ApplicationWindow):
                 # the effective value rides along for the WIRE; the store
                 # does not keep it and the mode is not a profile fact
                 "preamp": float(self.preamp),
-                "channels": {}}
-        # the view is keyed by the SINK: fold each tab onto the profile
-        # channel it feeds, drop the routes the profile does not reach
-        # (those belong to the binding), and keep only slots with
-        # something in them, so a card's channel list cannot settle into
-        # a profile that never measured it
-        prof = eq.profile_slots(
-            {k: self._slot_to_dict(k) for k in self.ch_keys},
-            getattr(self, "ch_map", None))
-        # A DECLARED channel survives even while it is empty. A pair
-        # made by hand says "this profile has this side, played here",
-        # and dropping it for having no bands yet would erase the
-        # declaration on the very next save -- which is how the
-        # profile could never be born.
-        declared = set(self.ch_map.get(k) or k for k in self.ch_keys) \
-            if getattr(self, "ch_map", None) else set(self.ch_keys)
-        full = {k: d for k, d in prof.items()
-                if (d or {}).get("bands") or (d or {}).get("balance")
-                or k in declared}
-        order = eq.keep_channel_order(
-            full, (p or {}).get("ch_keys")
-            or list(((p or {}).get("channels") or {})))
-        body["channels"] = {k: full[k] for k in order}
-        body["ch_keys"] = order
+                "ch_keys": list(self.ch_keys),
+                "channels": {k: self._slot_to_dict(k) for k in self.ch_keys}}
         if self.floor_off:
             body["floor_off"] = True
         if self.floor_hz is not None:
             body["floor_hz"] = float(self.floor_hz)
-        return editor_body(body, p)
+        return editor_body(body, p, complete=True)
 
     def _load_slot(self, ch):
         """Show one channel slot in the editor (preamp, table, graph, title)."""
@@ -2233,14 +2201,9 @@ class EqWindow(Adw.ApplicationWindow):
         self._loading = True
         try:
             self.cur_ch = ch
-            # the tab row follows the viewed channel, and it is not
-            # decoration: the x acts on cur_ch, so a highlight that
-            # disagrees with it removes a tab the person did not point
-            # at. _loading is on here, so the toggle does not bounce
-            # back through _make_chan_cb.
-            if getattr(self, "tabs", None) is not None:
-                self.tabs.select(ch)
-            slot = self._slot(ch)
+            self.tabs.select(ch)
+            # A blank graph is editable, but viewing it declares nothing.
+            slot = self.slots[ch] if ch else _new_slot()
             self.bands = slot["bands"]               # alias: edits mutate the slot
             self._put_preamp(self.preamp)
             prof = self.store.get(self.current_pid) or {}
@@ -2255,7 +2218,7 @@ class EqWindow(Adw.ApplicationWindow):
             self._sync_view_curves()
             self._update_headroom()
             # what the x would remove has just changed
-            self._dress_pair_controls()
+            self._dress_remove_target()
         finally:
             self._loading = prev
 
@@ -2269,24 +2232,10 @@ class EqWindow(Adw.ApplicationWindow):
             child = nxt
 
     def _build_channel_bar(self):
-        """Rebuild the channel tab bar: one tab per channel the output
-        has, FL | FR | ... -- there is no second mode to switch to, so
-        the row carries the tabs and nothing else."""
-        self._build_pair_controls()
-        show_meters = pw_backend.backend().meter_available()
-        if getattr(self, "tabs", None) is None:
-            self.tabs = chantabs.ChannelTabs(self.channel_bar,
-                                             self._on_tab_pick)
+        """Rebuild target tabs and physical meters in their own orders."""
         self._dress_tabs()
-        self._dress_pair_controls()
-        # SHOWN EVEN FOR ONE CHANNEL. Hiding the row took the x and
-        # the + away with it, and on a one-channel sink -- a
-        # Bluetooth headset in Handsfree -- those are the only way
-        # to point the tab at a different channel of the profile.
-        # The resolver picks the first one; a hand had no way to
-        # disagree.
-        self.channel_row.set_visible(bool(self.sink_keys))
-        self._rebuild_meter_rows(show_meters)
+        self._dress_routing()
+        self._rebuild_meter_rows(pw_backend.backend().meter_available())
 
     def _rebuild_meter_rows(self, show):
         """Per-channel post-composition levels with clip lamps, in
@@ -2396,12 +2345,19 @@ class EqWindow(Adw.ApplicationWindow):
                     # A missing sink cannot tell us its width. Keep the
                     # last known port order rather than dropping AUX pins.
                     dev = list(self.store.map_for(self._dev()))
-            pch = list(p.get("ch_keys") or list((p.get("channels") or {}).keys()))
-            self.sink_keys = dev or pch or ["FL", "FR"]
+            pchan = p.get("channels") or {}
+            self.ch_keys = list(p.get("ch_keys") or pchan)
+            # Older files can have work outside the declared order.
+            for key, slot in pchan.items():
+                if key not in self.ch_keys and (
+                        slot.get("bands") or slot.get("balance")
+                        or level_run.has_measurements(p, key)):
+                    self.ch_keys.append(key)
+            self.sink_keys = dev or list(self.ch_keys) or ["FL", "FR"]
             # what this load was made FOR: the heartbeat compares
             # against it and rebinds when the hole moves
             self._dev_seen = self._dev()
-            self._sync_map(widen=False)
+            self._sync_map()
 
             # the ride belongs to the app, not to the earphone: mode and
             # manual value come from the ui state, and Auto is computed
@@ -2414,15 +2370,7 @@ class EqWindow(Adw.ApplicationWindow):
                 self.auto_button.set_active(self.preamp_auto)
             finally:
                 self._auto_syncing = False
-            self.slots = {}
-            pchan = p.get("channels") or {}
-            for k in self.ch_keys:
-                # the tab wears a SINK name; what fills it is the profile
-                # channel it feeds from, and a tab the map does not answer
-                # for carries its own name into the profile
-                tgt = (self.ch_map.get(k) if self.ch_map else k) or k
-                self.slots[k] = _slot_from(pchan.get(tgt))
-
+            self.slots = {k: _slot_from(pchan.get(k)) for k in self.ch_keys}
             self.cur_ch = (self.cur_ch if self.cur_ch in self.slots
                            else next(iter(self.slots), ""))
             self.profile_button.set_label(self._display_name(p))
@@ -2435,6 +2383,8 @@ class EqWindow(Adw.ApplicationWindow):
         # Auto existed (or whose cache went stale while nobody was
         # editing) carries a preamp the current chain never
         # blessed; in manual this only refreshes the readout
+        if self._restoring and self.preamp_auto:
+            self._land_safe()
         self._update_headroom()
         # remember built-ins you select, so they stay in the default picker list
         if pid != CLEAN_ID and self.store.get(pid).get("builtin") \
@@ -2477,6 +2427,7 @@ class EqWindow(Adw.ApplicationWindow):
         self.current_pid = pid
         self._bind(pid)
         self.profile_button.set_label(self._display_name(self.store.get(pid)))
+        self.view.export_parts = (body["name"], self.cur_ch)
         return True
 
     def _on_edit(self, step=True):
@@ -2495,270 +2446,166 @@ class EqWindow(Adw.ApplicationWindow):
         no undo step of its own (_on_view_changed)."""
         if self._loading:
             return
-        # the edit may have just given the profile its first channel, so
-        # the map is answered again BEFORE the siblings are handed the
-        # slot -- that is what makes one channel spread as it is typed
-        self._sync_map()
-        self._mirror_siblings()
+        self._dress_remove_target()
         self._dev_dirty = True
         self.view.graph.queue_draw()
         # any edit starts a new measurement era: peak, percentages and
         # the latch all belonged to the old chain
-        self._sess_peak = None
-        self._sess_samples = 0
-        for b in self._bal:
-            b.reset_session()
-        self._update_headroom()
-        self._apply_now()
+        self._apply_chain_change()
         self._schedule_save(step)
 
-    def _build_pair_controls(self):
-        """Add and remove, at the end of the tab row. Built once and
-        kept: _clear_box only empties the tab strip beside them."""
-        if getattr(self, "_pair_add", None) is not None:
+    def _apply_chain_change(self):
+        self._sess_peak = None
+        self._sess_samples = 0
+        for bar in self._bal:
+            bar.reset_session()
+        self._update_headroom()
+        self._apply_now()
+
+    def _build_target_controls(self):
+        row = self.channel_row
+        self.tabs, self._target_more = chantabs.channel_strip(
+            row, self._on_tab_pick, targets=True)
+        self._blank_hint = Gtk.Label(label="First edit creates FL", xalign=0,
+                                     hexpand=True)
+        self._blank_hint.add_css_class("dim-label")
+        row.append(self._blank_hint)
+        self._target_del = Gtk.Button(icon_name="window-close-symbolic",
+                                      valign=Gtk.Align.CENTER)
+        self._target_del.add_css_class("flat")
+        self._target_del.connect("clicked", lambda *_: self._remove_target())
+        row.append(self._target_del)
+        self._target_add = Gtk.MenuButton(icon_name="tab-new-symbolic",
+                                          valign=Gtk.Align.CENTER,
+                                          tooltip_text="Add a profile target")
+        self._target_add.add_css_class("flat")
+        row.append(self._target_add)
+
+    def _first_target(self):
+        """Give a direct edit a home before a read-only profile is copied.
+        Keep the graph and its current gesture alive through the change.
+        """
+        self._land_save()
+        self.cur_ch = "FL"
+        self.ch_keys.append(self.cur_ch)
+        slot = self.slots[self.cur_ch] = _new_slot()
+        self.bands = slot["bands"]
+        name = self.store.get(self.current_pid).get("name", "")
+        self.view.export_parts = (name, self.cur_ch)
+        self._sync_map()
+        self._dress_tabs()
+
+    def _add_target(self, key):
+        if key not in eq.TARGETS or key in self.ch_keys:
             return
-        rm = Gtk.Button(icon_name="window-close-symbolic",
-                        valign=Gtk.Align.CENTER)
-        rm.add_css_class("flat")
-        rm.connect("clicked", lambda *_: self._del_pair())
-        # a new tab, with the icon GNOME's Text Editor gives its New
-        # Tab button: the + of the card is the band table's
-        add = Gtk.MenuButton(icon_name="tab-new-symbolic",
-                             valign=Gtk.Align.CENTER)
-        add.add_css_class("flat")
-        box = Gtk.Box(spacing=6, hexpand=True, valign=Gtk.Align.CENTER,
-                      halign=Gtk.Align.END)
-        box.append(rm)
-        box.append(add)
-        self.channel_row.append(box)
-        self._pair_add, self._pair_del = add, rm
+        self._land_save()
+        self.ch_keys.append(key)
+        self.slots[key] = _new_slot()
+        self._commit_targets(key)
 
-    def _profile_channels(self):
-        """The profile's own channels, in its order, plus anything the
-        tabs already fold to -- the second half because the store lags
-        the editor by one debounce."""
-        p = self.store.get(self.current_pid) or {}
-        out = list(p.get("ch_keys") or list((p.get("channels") or {})))
-        cmap = getattr(self, "ch_map", None) or {}
-        for k in self.ch_keys:
-            t = cmap.get(k) or k
-            if t not in out:
-                out.append(t)
-        return out
+    def _can_remove_target(self):
+        key = self.cur_ch
+        if not key:
+            return False
+        slot = self.slots[key]
+        if slot["bands"] or slot.get("balance"):
+            return False
+        return not level_run.has_measurements(self.store.get(self.current_pid), key)
 
-    def _fill_tab(self, k):
-        """Give a newly paired tab its bands: the slot of a tab already
-        fed by the same profile channel (the SAME object, so the two
-        stay one correction), or a fresh read of that channel."""
-        cmap = getattr(self, "ch_map", None) or {}
-        tgt = cmap.get(k) or k
-        for other in list(self.slots):
-            if other != k and (cmap.get(other) or other) == tgt:
-                self.slots[k] = self.slots[other]
-                return
-        p = self.store.get(self.current_pid) or {}
-        self.slots[k] = _slot_from((p.get("channels") or {}).get(tgt))
+    def _dress_remove_target(self):
+        empty = self._can_remove_target()
+        self._target_del.set_sensitive(empty)
+        self._target_del.set_tooltip_text(
+            "Remove this target" if empty else "Only empty targets can be removed")
 
-    def _declare_channel(self, key):
-        """The profile gains a side, empty.
+    def _remove_target(self):
+        if not self._can_remove_target():
+            return
+        self._land_save()
+        index = self.ch_keys.index(self.cur_ch)
+        self.ch_keys.pop(index)
+        del self.slots[self.cur_ch]
+        remaining = self.ch_keys
+        key = remaining[min(index, len(remaining) - 1)] if remaining else ""
+        self._commit_targets(key)
 
-        A pair says "this profile has this channel, played there", so
-        adding one for a channel the profile does not have yet has to
-        create it -- otherwise the pin names a channel the resolver
-        cannot honour and no tab appears. Empty is a legitimate state:
-        a side measured flat still carries the tail, and the band table
-        is where it stops being empty."""
+    def _commit_targets(self, key):
+        """Adding or removing even an empty target can change playback."""
+        self.cur_ch = key
         self._ensure_editable()
-        p = self.store.get(self.current_pid) or {}
-        keys = list(p.get("ch_keys") or list((p.get("channels") or {})))
-        if key in keys:
-            return
-        chans = dict(p.get("channels") or {})
-        chans.setdefault(key, {"bands": []})
-        body = dict(p)
-        body["channels"] = chans
-        body["ch_keys"] = keys + [key]
-        self._save_profile(body)
-
-    def _add_pair(self, value):
-        """Pair a sink channel with a profile channel by hand."""
-        prof, _, sink = (value or "").partition("|")
-        if not (prof and sink and self.node):
-            return
-        self._flush_pending_save()
-        self._declare_channel(prof)
-        self.store.pin_channel(self._dev(), sink, prof)
         self._sync_map()
-        if sink in self.ch_keys:
-            # the pair is new or has changed hands, so the tab reads its
-            # channel again -- and it is safe here because the reload
-            # right after re-aliases self.bands onto the new slot
-            self._fill_tab(sink)
-            self._tab_src[sink] = prof
-            self._load_slot(sink)
-        self._apply_now()
-        # Adding the first channel to Default can itself create a
-        # profile. No band edit or save timer need follow it.
-        if self._born_pending:
-            self._push_history(change=self._born_pending)
-            self._born_pending = None
-
-    def _del_pair(self):
-        """Unpair the tab in view: it disappears and the sink channel
-        plays dry. Deliberate, so it is PINNED -- the resolver must not
-        hand the pair back on the next reconcile. Add EQ sink is the way
-        back."""
-        ch = self.cur_ch
-        if not (ch and self.node):
-            return
-        self.slots.pop(ch, None)
-        getattr(self, "_tab_src", {}).pop(ch, None)
-        self.store.pin_channel(self._dev(), ch, None)
-        self._sync_map()
-        self._load_slot(self.cur_ch)
-        self._apply_now()
-
-    def _dress_pair_controls(self):
-        """What can be paired with what.
-
-        The first level is the profile's own channels FOLLOWED BY the
-        rest of the target vocabulary, because a profile with no
-        channels has to be able to gain its first one. Without that the
-        window was a dead end: No EQ pairs nothing, so it shows no tab,
-        so there is nowhere to type a band, so no channel is ever born
-        -- and the menu that was supposed to be the way in listed only
-        channels that already existed."""
-        add = getattr(self, "_pair_add", None)
-        if add is None:
-            return
-        free = [k for k in self.sink_keys if k not in self.ch_keys]
-        have = self._profile_channels()
-        rest = [t for t in eq.TARGETS if t not in have]
-        menu = Gio.Menu()
-        for prof in have + rest:
-            sub = Gio.Menu()
-            for sink in free:
-                item = Gio.MenuItem.new(sink, None)
-                item.set_action_and_target_value(
-                    "win.pair-add", GLib.Variant("s",
-                                                 "%s|%s" % (prof, sink)))
-                sub.append_item(item)
-            menu.append_submenu(prof, sub)
-        add.set_menu_model(menu if free else None)
-        add.set_sensitive(bool(free))
-        add.set_tooltip_text(
-            "Add EQ sink: play a profile channel on an output channel"
-            if free else "Every output channel already has a tab")
-        rm = self._pair_del
-        # THE LAST TAB GOES LIKE ANY OTHER. It used to stay, on the
-        # doctrine that a profile feeding nothing is what No EQ is
-        # for -- which does not survive the question his field asked:
-        # eight channels of an M62 may hang with no correction and
-        # nobody calls it wrong, so the single channel of a headset is
-        # not a special case. Nothing is destroyed either way; the
-        # bands stay in the profile's channel and only the pairing is
-        # undone.
-        rm.set_sensitive(bool(self.cur_ch))
-        rm.set_tooltip_text(
-            "Remove the %s tab: that output channel plays dry"
-            % self.cur_ch)
+        self._dress_tabs()
+        self._load_slot(key)
+        self._on_edit()
+        self._land_save()
 
     def _dress_tabs(self):
-        """Redraw the row: one tab per SINK channel, with the profile
-        channel that feeds it in small type when the two names differ.
-        Which name leads is not a setting -- the KEY leads, and this
-        window's keys are sink channels because it edits what an OUTPUT
-        plays. The measurement window's keys are targets, so the same
-        widget reads the other way round there without a branch."""
-        if getattr(self, "tabs", None) is None:
+        self.tabs.rebuild(self.ch_keys, selected=self.cur_ch)
+        strip = self.tabs.box.get_ancestor(Gtk.ScrolledWindow)
+        strip.set_visible(bool(self.ch_keys))
+        self._blank_hint.set_visible(not self.ch_keys)
+        if not self.ch_keys:
+            self._target_more.set_visible(False)
+        menu = Gio.Menu()
+        for key in eq.TARGETS:
+            if key not in self.ch_keys:
+                item = Gio.MenuItem.new(key, None)
+                item.set_action_and_target_value(
+                    "win.target-add", GLib.Variant("s", key))
+                menu.append_item(item)
+        self._target_add.set_menu_model(menu)
+        self._target_add.set_sensitive(bool(menu.get_n_items()))
+        self._label_targets()
+
+    def _label_targets(self):
+        for key in self.ch_keys:
+            tab = self.tabs.widget(key)
+            outputs = [out for out, target in self.ch_map.items()
+                       if target == key]
+            tab.set_can_target(True)
+            if outputs:
+                tab.set_tooltip_text("Plays on " + ", ".join(outputs))
+            elif self.ch_map:
+                tab.set_tooltip_text("No output uses this correction")
+
+    def _sync_map(self):
+        """Only playback translates profile targets to physical channels."""
+        self.ch_map = {}
+        if self.live and self.node:
+            self.ch_map = self.store.reconcile_map(
+                self._dev(), self.ch_keys, self.sink_keys)
+
+    def _positions(self):
+        if not (self.live and self._is_device()):
+            return {}
+        return eq.output_positions(self.sink_keys,
+                                   self.store.pins_for(self._dev()))
+
+    def _dress_routing(self):
+        positions = self._positions()
+        self.routing.set_visible(bool(positions))
+        menu = Gio.Menu()
+        for out, pos in positions.items():
+            choices = Gio.Menu()
+            for key in [""] + eq.TARGETS:
+                item = Gio.MenuItem.new(key or "Unassigned", None)
+                item.set_action_and_target_value(
+                    "win.route", GLib.Variant("(ss)", (out, key)))
+                choices.append_item(item)
+            menu.append_submenu("%s · %s" % (out, pos or "Unassigned"), choices)
+        self.routing.set_menu_model(menu)
+
+    def _place_output(self, out, pos):
+        positions = self._positions()
+        if out not in positions or (pos and pos not in eq.TARGETS):
             return
-        cmap = getattr(self, "ch_map", None) or {}
-        got = self.tabs.rebuild(list(self.ch_keys),
-                                {k: cmap.get(k) for k in self.ch_keys},
-                                self.cur_ch)
-        if got is not None and got != self.cur_ch:
-            self.cur_ch = got
-
-    def _sync_map(self, widen=True):
-        """Recompute which profile channel feeds each tab.
-
-        The answer depends on how many channels the profile HAS -- one
-        spreads over assigned outputs, two or more match by name -- so it
-        goes stale the moment that set changes, and it changes more
-        often than a profile switch. The first band typed under No EQ
-        forks a brand-new ONE-channel profile; undo lands on another
-        profile entirely; a tab that gains its first band adds a
-        channel. Deciding this once at load was the bug behind every
-        symptom in this area: an edit that did not spread, a headroom
-        row quoting a stale sibling, and a save that folded the tabs
-        through names belonging to the profile before this one.
-
-        The channel list is the STORED profile's, widened by whatever
-        the tabs already fold to, since the store lags the editor by
-        one debounce. `widen` is off where the tabs are about to be
-        replaced wholesale -- a load or an undo -- and still hold the
-        previous profile's bands.
-        """
-        if not (self.live and self.node):
-            self.ch_map = {}
-            self.ch_keys = list(self.sink_keys)
+        if positions[out] == (pos or None):
             return
-        p = self.store.get(self.current_pid) or {}
-        pch = list(p.get("ch_keys") or list((p.get("channels") or {})))
-        cmap = getattr(self, "ch_map", None) or {}
-        for k in (list(self.ch_keys) if widen else []):
-            t = cmap.get(k) or k
-            # read, never create: _slot() is a setdefault, and asking it
-            # about a tab that was just unpaired put an empty slot back
-            # where the delete had removed one -- which then looked like
-            # a slot worth keeping when the pair came back
-            s = self.slots.get(k) or {}
-            if (s.get("bands") or s.get("balance")) and t not in pch:
-                pch.append(t)
-        was = getattr(self, "ch_map", None)
-        self.ch_map = self.store.reconcile_map(self._dev(), pch,
-                                               self.sink_keys)
-        tabs = eq.paired_tabs(self.ch_map, self.sink_keys)
-        srcs = getattr(self, "_tab_src", None)
-        if srcs is None:
-            srcs = self._tab_src = {}
-        # never the tab in view: self.bands is an ALIAS of its band
-        # list, and swapping the slot under it would send the next
-        # keystroke into an orphan. The two callers that re-pair the
-        # viewed tab refill it themselves and reload it after.
-        for k in eq.tabs_needing_fill(tabs, self.slots, srcs,
-                                      self.ch_map):
-            if k != self.cur_ch:
-                self._fill_tab(k)
-        self._tab_src = {k: (self.ch_map.get(k) or k) for k in tabs}
-        if tabs != self.ch_keys:
-            self.ch_keys = tabs
-            moved = self.cur_ch not in tabs
-            if moved:
-                self.cur_ch = tabs[0] if tabs else ""
-            held, self._loading = self._loading, True
-            try:
-                self._build_channel_bar()
-            finally:
-                self._loading = held
-            if moved and not held:
-                self._load_slot(self.cur_ch)
-        elif self.ch_map != was:
-            # the row is built once per profile load, but the map moves
-            # under it: the first band typed makes a one-channel profile
-            # spread, and nine tabs change what they are playing
-            self._dress_tabs()
-
-    def _mirror_siblings(self):
-        """Hand the edited slot to every tab fed by the same profile
-        channel. They ARE that channel, seen several times -- most often
-        because a one-channel profile spreads over the whole sink -- so
-        they share one band list and stay identical by construction."""
-        src = self._slot(self.cur_ch)
-        for k in eq.sibling_tabs(self.cur_ch,
-                                 getattr(self, "ch_map", None),
-                                 self.ch_keys):
-            self.slots[k] = src
+        self.store.pin_channel(self._dev(), out, pos or None)
+        self._sync_map()
+        self._dress_routing()
+        self._label_targets()
+        self._apply_chain_change()
 
     def _schedule_save(self, step=True):
         """(Re)arm the save debounce timer. step: the edit asks for an
@@ -2855,11 +2702,10 @@ class EqWindow(Adw.ApplicationWindow):
 
     def _graph_slots(self, body):
         """Use the same assignments as the login feed, including the floor."""
+        keys = body.get("ch_keys") or list(body.get("channels") or {})
         if not (self.live and self.node):
-            return body.get("ch_keys") or list(body.get("channels") or {})
-        # An empty target can be absent from the folded editor body.
-        # Counting only visible targets could turn stereo into mono.
-        return eq.playback_slots(self._profile_channels(), self.sink_keys,
+            return keys
+        return eq.playback_slots(keys, self.sink_keys,
                                  self.store.pins_for(self._dev()))
 
     # ---- undo / redo -------------------------------------------------------
@@ -2903,7 +2749,6 @@ class EqWindow(Adw.ApplicationWindow):
                 # resurrect the selection undo just unwound
                 self._bind(pid)
             self._load_floor()
-            self._sync_map(widen=False)
             self._populate_picker()
         view = self.cur_ch          # keep the user's current tab if still valid
         was = self._listener_state()
@@ -2916,14 +2761,17 @@ class EqWindow(Adw.ApplicationWindow):
                 self.auto_button.set_active(self.preamp_auto)
             finally:
                 self._auto_syncing = False
-            # the tab set is NOT the profile's history: pairing a
-            # channel changes what plays, not what the profile holds,
-            # so undo restores bands and leaves the pairs alone
-            self.slots = {}
-            for k, sd in snap["slots"].items():
-                self.slots[k] = _slot_from(sd)
-            for k in self.ch_keys:
-                self.slots.setdefault(k, _new_slot())
+            self.ch_keys = list(snap["ch_keys"])
+            self.slots = {k: _slot_from(snap["slots"][k]) for k in self.ch_keys}
+            # Measure has its own lifecycle. A take or level map captured
+            # since this snapshot must still have a tab after Undo.
+            profile = self.store.get(self.current_pid)
+            for key in profile.get("ch_keys") or []:
+                if (key not in self.slots
+                        and level_run.has_measurements(profile, key)):
+                    self.ch_keys.append(key)
+                    self.slots[key] = _slot_from((profile.get("channels") or {}).get(key))
+            self._sync_map()
             self.cur_ch = (view if view in self.ch_keys
                            else (self.ch_keys[0] if self.ch_keys else ""))
             self._build_channel_bar()
@@ -2937,6 +2785,9 @@ class EqWindow(Adw.ApplicationWindow):
             self._sync_taste_card()
         if self._editable(self.current_pid):
             self._save_profile(self._working_body())
+        # Auto depends on today's output positions.
+        if self.preamp_auto:
+            self._land_safe()
         self._apply_now()
         if self._listener_state() != was:
             self._save_preamp_state()       # the ride, and the listener record
@@ -3667,6 +3518,7 @@ class EqWindow(Adw.ApplicationWindow):
             dlg.set_default_response("close")
             dlg.present(self)
             return
+        self._flush_pending_save()
         p = self.store.get(pid) or {}
         desc = next((s["desc"] for s in self.sinks
                      if s["name"] == node),
@@ -3834,9 +3686,11 @@ class EqWindow(Adw.ApplicationWindow):
         number for every device in Manual. The import is an edit of
         the bands like any other, and the preamp follows it the same
         way. The channel's balance stays: the file brings bands."""
-        self.slots[self.cur_ch] = {
-            "bands": bands,
-            "balance": self._slot(self.cur_ch).get("balance", 0.0)}
+        if not self.cur_ch:
+            if not bands:
+                return
+            self._first_target()
+        self.slots[self.cur_ch]["bands"] = bands
         self._load_slot(self.cur_ch)
         self._ensure_editable()
         self._on_edit()

@@ -160,7 +160,7 @@ def test_a_saved_profile_reaches_every_device_bound_to_it(store):
 
 
 @pytest.mark.parametrize("name", ["_save_now", "_on_floor_toggled",
-                                  "_on_protect_edges", "_declare_channel"])
+                                  "_on_protect_edges"])
 def test_the_window_saves_the_profile_in_view_through_one_method(name):
     calls = _calls(_gui()[name])
     assert "self._save_profile" in calls

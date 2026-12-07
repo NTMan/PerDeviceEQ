@@ -22,17 +22,9 @@
   </object>
 
 
-                  <object class="GtkBox" id="channel_row">
-                    <property name="visible">false</property>
-                    <property name="spacing">12</property>
-                    <child>
-                      <object class="GtkBox" id="channel_bar">
-                        <style>
-                          <class name="linked"/>
-                        </style>
-                      </object>
-                    </child>
-                  </object>
+  <object class="GtkBox" id="channel_row">
+    <property name="spacing">6</property>
+  </object>
 
   <object class="AdwPreferencesGroup" id="bands_group"/>
   <object class="GtkPopover" id="profile_popover">

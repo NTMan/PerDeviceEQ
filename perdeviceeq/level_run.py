@@ -1061,6 +1061,13 @@ def passport_of(prof):
     return dict(got) if isinstance(got, dict) else {}
 
 
+def has_measurements(profile, key):
+    """A level walk alone is enough to keep a target in either editor."""
+    takes = (profile.get("measurement") or {}).get("takes") or []
+    return (any(t.get("channel") == key for t in takes)
+            or key in maps_of(profile))
+
+
 def maps_of(prof):
     """{channel: rungs} from wherever this profile keeps them.
 
