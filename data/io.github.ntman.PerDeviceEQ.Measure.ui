@@ -217,12 +217,7 @@
       </object>
     </child>
     <child>
-      <object class="AdwPreferencesRow" id="outputs_host">
-        <property name="activatable">false</property>
-      </object>
-    </child>
-    <child>
-      <object class="AdwPreferencesRow" id="vol_host">
+      <object class="AdwPreferencesRow" id="routing_host">
         <property name="activatable">false</property>
       </object>
     </child>

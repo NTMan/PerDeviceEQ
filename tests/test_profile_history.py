@@ -766,36 +766,125 @@ def test_batch_route_and_auto_reach_the_backend_once(win, monkeypatch):
     assert w.store.pins_for("one") == {"AUX8": "FR"}
 
 
-def test_measure_moves_all_outputs_in_one_step_while_another_profile_plays(win):
+def test_measure_groups_outputs_in_one_step_while_another_profile_plays(win):
     w = win
     w.sinks[0]["channels"] = ["AUX5", "AUX6", "AUX8"]
     _enable_measure(w)
-    w.store.pin_channel("one", "AUX5", "FL")
-    w.store.pin_channel("one", "AUX6", "FL")
+    w.store.pin_channel("one", "AUX8", "FR")
     w._load_profile("a")
     w.store.save_user({"id": "b", "name": "Measured", "ch_keys": ["FL", "FR"],
                        "channels": {"FL": {"bands": _bands(9)}, "FR": {"bands": []}}})
     before = w.graphs["one"]
     w._edit_profile(w.store.get("b"))
     measure = w._measure_win
-    menu = measure._out_add.get_menu_model()
-    assert menu.get_item_attribute_value(0, "label", None).get_string() == (
-        "Move FL from AUX5, AUX6")
-    measure.activate_action("measure.place", GLib.Variant("(ss)", ("AUX8", "FL")))
+    r = measure.routing
+    assert isinstance(r, gui.RoutingCard)
+    assert r.caption.get_text() == "Saved for M62"
+    assert not r.panel.get_reveal_child() and measure.vol_spin.get_visible()
+    r.toggle.set_active(True)
+    assert not w.routing.toggle.get_active()
+    for output in ("AUX5", "AUX6"):
+        r.buttons[output].emit("clicked")
+    measure._select_channel(1)
+    assert r.preview.get_text() == "AUX5, AUX6"
+    assert measure._via_output.get_text() == "AUX8"
+    assert w.graphs["one"] == before
+    _available(w, False, False)
+    r.quick["FL"].emit("clicked")
     assert w.current_pid == "a" and measure.edit_pid == "b"
-    assert w.store.pins_for("one") == {"AUX5": None, "AUX6": None, "AUX8": "FL"}
-    assert measure._play_map()["FL"] == "AUX8"
-    assert w.graphs["one"].count("gain = 1") == 1
-    moved = w.graphs["one"]
+    assert w.store.pins_for("one") == {"AUX5": "FL", "AUX6": "FL", "AUX8": "FR"}
+    assert w.routing.positions == r.positions
+    assert measure._selected_ch == 1
+    measure._select_channel(0)
+    assert measure._via_picker.get_label() == "Choose output…"
+    assert w.graphs["one"].count("gain = 1") == 3
+    grouped = w.graphs["one"]
     _close_measure(measure)
-    assert w.current_pid == "a" and w.graphs["one"] == moved
+    assert w.current_pid == "a" and w.graphs["one"] == grouped
     w._undo()
     assert w.graphs["one"] == before
-    assert w.store.pins_for("one") == {"AUX5": "FL", "AUX6": "FL"}
+    assert w.store.pins_for("one") == {"AUX8": "FR"}
     _available(w, False, True)
     w._redo()
-    assert w.graphs["one"] == moved and w.current_pid == "a"
+    assert w.graphs["one"] == grouped and w.current_pid == "a"
     assert profiles.ProfileStore().get("b")["channels"]["FL"]["bands"] == _bands(9)
+
+
+def test_measure_routing_on_an_empty_profile_does_not_create_targets(win):
+    w = win
+    w.sinks[0]["channels"] = ["AUX%d" % i for i in range(1, 11)]
+    _enable_measure(w)
+    w.store.save_user({"id": "b", "name": "Empty", "ch_keys": [], "channels": {}})
+    w._edit_profile(w.store.get("b"))
+    m = w._measure_win
+    r = m.routing
+    r.toggle.set_active(True)
+    assert len(r.buttons) == 10 and not r.remove_buttons
+    r.buttons["AUX5"].emit("clicked")
+    r.quick["FL"].emit("clicked")
+    r.buttons["AUX8"].emit("clicked")
+    r.quick["FR"].emit("clicked")
+    r.buttons["AUX10"].emit("clicked")
+    r.options["FC"].emit("clicked")
+    assert not m.ch_keys and not m._via.get_visible()
+    assert w.store.pins_for("one") == {"AUX5": "FL", "AUX8": "FR", "AUX10": "FC"}
+    _close_measure(m)
+    assert not w.store.get("b")["channels"]
+    w._edit_profile(w.store.get("b"))
+    m = w._measure_win
+    assert m.routing.panel.get_reveal_child()
+    assert not w.routing.panel.get_reveal_child()
+    m.activate_action("measure.pair-add", GLib.Variant("s", "FL"))
+    assert m.ch_keys == ["FL"] and m._mapped_targets == {"FL": "AUX5"}
+    assert m.routing.positions["AUX10"] == "FC"
+    _close_measure(m)
+
+
+def test_measure_reroutes_only_selected_outputs_and_refreshes_sweep_via(win):
+    w = win
+    w.sinks[0]["channels"] = ["AUX5", "AUX6", "AUX7", "AUX8"]
+    _enable_measure(w)
+    w.store.pin_channel("one", "AUX5", "FL")
+    w._load_profile("a")
+    w._edit_profile(w.store.get("a"))
+    m = w._measure_win
+    r = m.routing
+    r.toggle.set_active(True)
+    assert m._via_output.get_text() == "AUX5"
+    tab = m.tabs.widget("FL")
+    m.tabs.set_status("FL", "3", "done")
+    r.buttons["AUX6"].emit("clicked")
+    r.quick["FL"].emit("clicked")
+    assert set(r.remove_buttons) == {"AUX5", "AUX6"}
+    assert m._via_picker.get_label() == "Choose output…"
+    m.activate_action("measure.sweep-via", GLib.Variant("(sss)", ("one", "FL", "AUX6")))
+    r.buttons["AUX8"].emit("clicked")
+    r.quick["FR"].emit("clicked")
+    assert m._mapped_targets == {"FL": "AUX6"}
+    assert m.tabs.widget("FL") is tab  # keep the take count and status
+    r.buttons["AUX6"].emit("clicked")
+    r.buttons["AUX7"].emit("clicked")
+    m._busy = True
+    m._set_row_sensitive(False)
+    assert not r.panel.is_sensitive()
+    r.quick["FR"].emit("clicked")
+    r.remove_buttons["AUX5"].emit("clicked")
+    assert w.store.pins_for("one") == {"AUX5": "FL", "AUX6": "FL", "AUX8": "FR"}
+    m._busy = False
+    m._set_row_sensitive(True)
+    assert r.panel.is_sensitive()
+    r.quick["FR"].emit("clicked")
+    assert r.positions == {"AUX5": "FL", "AUX6": "FR", "AUX7": "FR", "AUX8": "FR"}
+    assert m._via_output.get_text() == "AUX5" and not m._via_picker.get_visible()
+    assert not m._sweep_choices
+    r.remove_buttons["AUX5"].emit("clicked")
+    assert not m._mapped_targets and "Routing" in m._via_label.get_text()
+    assert m.ch_keys == ["FL"] and w.store.get("a")["channels"]["FL"]["bands"] == _bands(1)
+    _close_measure(m)
+    w._undo()
+    assert w.routing.positions["AUX5"] == "FL"
+    w._undo()
+    assert w.routing.positions == {"AUX5": "FL", "AUX6": "FL", "AUX7": None, "AUX8": "FR"}
 
 
 def test_sweep_via_is_local_to_the_target_and_leaves_playback_alone(win):
@@ -845,3 +934,36 @@ def test_sweep_via_is_local_to_the_target_and_leaves_playback_alone(win):
     w._edit_profile(w.store.get("b"))
     assert w._measure_win._play_map()["FL"] is None
     _close_measure(w._measure_win)
+
+
+def test_measure_card_follows_its_own_device_and_clears_stale_selections(win):
+    w = win
+    _enable_measure(w)
+    w.sinks.append(dict(name="two", desc="Interface", channels=["AUX5", "AUX6"],
+                        final=True))
+    w.store.save_user({"id": "b", "name": "B", "ch_keys": ["FL"],
+                       "channels": {"FL": {"bands": _bands(4)}}})
+    w.store.set_binding("two", "b")
+    before = w.graphs["one"]
+    w._edit_profile(w.store.get("b"))
+    m = w._measure_win
+    r = m.routing
+    assert r.device == "two" and w.routing.device == "one"
+    r.toggle.set_active(True)
+    r.buttons["AUX5"].emit("clicked")
+    other = w.sinks.pop()
+    m._reconcile_sink(w._pw)
+    assert not r.toggle.get_visible() and not r.positions
+    assert not r.destinations.get_sensitive()
+    w.sinks.append(other)
+    m._reconcile_sink(w._pw)
+    assert not r.buttons["AUX5"].get_active()
+    r.buttons["AUX6"].emit("clicked")
+    r.quick["FL"].emit("clicked")
+    assert w.store.pins_for("two") == {"AUX6": "FL"}
+    assert not w.store.pins_for("one") and w.graphs["one"] == before
+    assert m._mapped_targets == {"FL": "AUX6"}
+    _close_measure(m)
+    w._undo()
+    assert not w.store.pins_for("two")
+    assert w.node == "one" and w.graphs["one"] == before

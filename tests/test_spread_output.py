@@ -92,48 +92,36 @@ def test_the_profile_plus_does_not_require_a_free_output(monkeypatch):
     assert not w._add_btn.live
 
 
-def test_move_on_aux_keeps_the_output_name_and_profile(monkeypatch):
-    w = _window(monkeypatch, ["FL", "FR"], {"AUX0": "FL", "AUX1": "FR"})
-    w._pw_output_channels = lambda node: ["AUX0", "AUX1", "AUX2"]
-    assert M._play_map(w) == {"FL": None, "FR": None}
-    M._place_output(w, "AUX2", "FL")
-    assert M._play_map(w) == {"FL": "AUX2", "FR": None}
-    assert w.parent.store.pins == {"AUX2": "FL"}
+def test_routing_checks_the_live_device_layout_and_positions(monkeypatch):
+    w = _window(monkeypatch, ["FL"], {})
+    outputs = ["AUX5", "AUX6", "AUX8"]
+    w._pw_output_channels = lambda node: list(outputs)
+    w.routing = types.SimpleNamespace(positions=w._positions())
+    w._sink_gone = False
+    w._refresh_routing = lambda: setattr(w.routing, "positions", w._positions())
+    shown = tuple(outputs)
+
+    def assign(key="sink"):
+        M._assign_outputs(w, key, shown, {"AUX5": "FL", "AUX6": "FL"})
+
+    assign("sink#previous-jack")
+    outputs.reverse()
+    assign()
+    outputs.reverse()
+    w._sink_gone = True
+    assign()
+    w._sink_gone = False
     w._busy = True
-    M._place_output(w, "AUX2", None)
-    assert M._play_map(w)["FL"] == "AUX2"
+    assign()
     w._busy = False
-    M._place_output(w, "AUX2", None)
-    assert M._play_map(w)["FL"] is None
-    assert w.ch_keys == ["FL", "FR"]
-
-
-def test_stereo_profile_on_ten_aux_channels(monkeypatch):
-    w = _window(monkeypatch, [], {}, {"AUX10": "FC"})
-    w._pw_output_channels = lambda node: ["AUX%d" % i for i in range(1, 11)]
-    w._out_add, w._out_rm = _Button(), _Button()
-    w._output_key = None
-    w._outputs = types.SimpleNamespace(rebuild=lambda *args: "AUX10")
-    w._unplaced = types.SimpleNamespace(set_visible=lambda value: None)
-    w._output_row = types.SimpleNamespace(get_first_child=lambda: w._unplaced)
-    M._dress_outputs(w)
-    assert not w._out_add.live
-    w.ch_keys = ["FL", "FR"]
-    M._dress_outputs(w)
-    assert w._out_add.live
-    menu = w._out_add.menu
-    assert [menu.get_item_attribute_value(i, "label", None).get_string()
-            for i in range(menu.get_n_items())] == w.ch_keys
-    for i, channel in enumerate(("AUX5", "AUX8")):
-        sub = menu.get_item_link(i, "submenu")
-        assert sub.get_n_items() == 9
-        target = sub.get_item_attribute_value((4, 7)[i], "target", None)
-        assert target.unpack() == (channel, w.ch_keys[i])
-        M._place_output(w, *target.unpack())
-    assert M._play_map(w) == {"FL": "AUX5", "FR": "AUX8"}
-    M._place_output(w, "AUX9", "FC")
-    assert w._positions()["AUX9"] is None
-    assert w._positions()["AUX10"] == "FC"
+    assert not w.parent.store.pins
+    w.parent.store.pins["AUX5"] = "FR"  # another edit while the picker is up
+    assign()
+    assert w.parent.store.pins == {"AUX5": "FR"}
+    assert w.routing.positions["AUX5"] == "FR"
+    assign()
+    assert w.parent.store.pins == {"AUX5": "FL", "AUX6": "FL"}
+    assert M._play_map(w) == {"FL": None}
 
 
 def test_a_sweep_choice_follows_the_wire_only_on_this_device(monkeypatch):

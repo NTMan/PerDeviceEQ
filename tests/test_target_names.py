@@ -128,12 +128,10 @@ def test_the_x_leaves_the_session_alone(monkeypatch):
 def test_the_session_gets_the_physical_output_names(monkeypatch):
     w = _window(monkeypatch, ["FL", "FR"])
     w._busy = False
-    w.tabs = types.SimpleNamespace(rebuild=lambda keys, mate, sel: sel,
-                                   set_sensitive=lambda on: None)
-    w._more = w.tabs
-    w._dress_outputs = w._dress_sweep = lambda: None
-    w._dress_add_button = lambda: None
-    M._dress_tabs(w)
+    w.sink_desc = "Speakers"
+    w.routing = types.SimpleNamespace(set_device=lambda *args: None)
+    w._dress_sweep = lambda: None
+    M._dress_outputs(w)
     assert w.session.maps == [{"FL": "FL", "FR": "FR"}], (
         "the session was told %r" % w.session.maps)
 

@@ -240,14 +240,14 @@ The target strip and sweep controls stay in reach while you scroll.
    gain of its own, like a UMIK-1, says so under the fader and skips
    this step; one whose gain can only cut, like a UMIK-2's, is held at
    full and skips it too.
-4. **Pick the output** in *Output*. Its tabs show physical channels
-   and their positions. As on the microphone card, **+** lists only
-   the profile's targets. Pick a target and a free channel, for example
-   FL on AUX5 and FR on AUX8. **Move** transfers a position from the
-   listed outputs to the chosen channel. **×** clears one assignment.
-   Changes take effect on the device immediately, including during
-   playback of another profile. After closing Measure, use **Undo**
-   in the main window to reverse the entire move in one step.
+4. **Pick the device** in *Output*. Open **Routing** beside the sweep
+   level. Select one or more outputs and assign a position, just as in
+   the main window. For example, select AUX5 and AUX6 together and
+   press **FL**. Both now carry FL. **×** releases one output.
+   Assignments are saved on the device and affect playback immediately,
+   even when another profile is playing. The profile's targets stay
+   unchanged. After closing Measure, **Undo** in the main window
+   reverses a group assignment in one step.
 5. **Choose a target** in the header. If the tabs overflow, the menu
    lists all targets in the profile. You can inspect and delete takes
    even when the target has no output or microphone. Assign both before

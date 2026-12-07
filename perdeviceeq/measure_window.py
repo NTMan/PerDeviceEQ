@@ -39,6 +39,7 @@ from . import knee_run                               # noqa: E402
 from . import level_run                              # noqa: E402
 from . import eq                                     # noqa: E402
 from . import debug
+from .routing import RoutingCard
 from .picker import NodeMenu                       # noqa: E402
 from . import measure_core as mc                    # noqa: E402
 from . import measure_session as ms
@@ -373,38 +374,25 @@ class MeasureWindow(Adw.Window):
         ring = b.get_object("ring_host")
         ring.set_orientation(Gtk.Orientation.VERTICAL)
         ring.set_spacing(18)
-        b.get_object("outputs_host").set_child(self._output_row)
         ring.append(b.get_object("out_group"))
-        # Each fader under the picker it belongs to: the output level
-        # below the output, the input gain below the input. They used
-        # to flank the ring, and the reason they were kept apart --
-        # two identical sliders side by side read as a louder/quieter
-        # pair -- is answered better by neighbourhood than by
-        # distance. Each one now sits beside the thing it moves.
-        # each fader is a ROW of the group, not a box after it: a
-        # preferences group puts a plain widget below the whole list,
-        # which is how both sliders ended up at the bottom together
-        # instead of each under its own picker (field).
-        vbox = Gtk.Box(spacing=6)
-        for side in ("start", "end"):
-            getattr(vbox, "set_margin_" + side)(12)
-        vbox.set_margin_top(6)
-        vbox.set_margin_bottom(6)
-        vbox.append(self.vol_spin)
-        # THE LINE UNDER THE FADER, there only while a passport was
-        # walked on another rig than the one in this window. Built as
-        # the line under the gain fader is, so the two cards read alike.
+        # The rig owns the sweep level, including its passport warning.
+        # The routing panel below it is the same one as in Main.
         self.level_note = Gtk.Label(xalign=0.0)
         self.level_note.add_css_class("dim-label")
         self.level_note.add_css_class("caption")
         self.level_note.set_wrap(True)
-        for side in ("start", "end"):
-            getattr(self.level_note, "set_margin_" + side)(12)
-        self.level_note.set_margin_bottom(6)
         self.level_note.set_visible(False)
-        vcol = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        vcol.append(vbox)
-        vcol.append(self.level_note)
+        level = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        level.append(self.vol_spin)
+        level.append(self.level_note)
+        self.routing = RoutingCard(level, self._assign_outputs)
+        self.routing.remove_css_class("card")  # already inside the Output group
+        self.routing.toggle.set_valign(Gtk.Align.START)
+        expanded = self.parent._ui_state.get("measure_routing_card", False)
+        self.routing.toggle.set_active(bool(expanded))
+        self.routing.toggle.connect("toggled", self._routing_toggled)
+        b.get_object("routing_host").set_child(self.routing)
+        self._dress_tabs()
         self._map_partial = []
         # A WALK OWNS THE CANVAS FROM THE PRESS, not from its first
         # result. The emptiness of _map_partial cannot say that: a
@@ -416,7 +404,6 @@ class MeasureWindow(Adw.Window):
         self._walk_old = []
         self._walk_probes = []
         self._walk_settled = None
-        b.get_object("vol_host").set_child(vcol)
         # THE FADER IS NOT HERE. A capture column is a wire with its
         # own gain -- the hardware says so, a CM106 declaring cvolume
         # and taking 60% and 80% independently -- so the control that
@@ -501,27 +488,6 @@ class MeasureWindow(Adw.Window):
         pair_box.append(self._del_btn)      # remove, then add
         pair_box.append(self._add_btn)
         self._tab_box = row
-        self._output_row = Gtk.Box(spacing=6, margin_start=12, margin_end=12,
-                                   margin_top=6, margin_bottom=6)
-        self._outputs, self._output_more = chantabs.channel_strip(
-            self._output_row, self._pick_output)
-        self._unplaced = Gtk.Label(label="No output channel placed yet",
-                                   xalign=0, hexpand=True, wrap=True)
-        self._unplaced.add_css_class("dim-label")
-        self._output_row.append(self._unplaced)
-        self._out_rm = self._pult_btn("window-close-symbolic",
-                                      "Unassign this output channel",
-                                      self._remove_output)
-        self._out_add = Gtk.MenuButton(icon_name="tab-new-symbolic",
-                                       tooltip_text="Assign an output channel",
-                                       valign=Gtk.Align.CENTER)
-        self._out_add.add_css_class("flat")
-        self._output_row.append(self._out_rm)
-        self._output_row.append(self._out_add)
-        place = Gio.SimpleAction.new("place", GLib.VariantType.new("(ss)"))
-        place.connect("activate", lambda _a, v: self._place_output(*v.unpack()))
-        group.add_action(place)
-        self._output_key = None
         self._via = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
         self._via_label = Gtk.Label(css_classes=["dim-label"])
         self._via.append(self._via_label)
@@ -536,7 +502,6 @@ class MeasureWindow(Adw.Window):
         self._via_action.connect("activate", self._pick_sweep)
         group.add_action(self._via_action)
         self._cap_rows = []
-        self._dress_tabs()
 
         self.play_btn = self._pult_btn(
             "media-playback-start-symbolic",
@@ -2917,8 +2882,8 @@ class MeasureWindow(Adw.Window):
         positions = self._positions()
         if (alive and not self._busy
                 and (self._sweep_device != pw_backend.live_device_key(self.sink_node)
-                     or list(positions.items()) != list(self._shown_positions.items()))):
-            self._refresh_all()
+                     or list(positions.items()) != list(self.routing.positions.items()))):
+            self._refresh_routing()
 
     def _refresh_sources_from(self, sources):
         """The mic picker wears the sink picker's doctrine: the
@@ -2965,8 +2930,6 @@ class MeasureWindow(Adw.Window):
         if gone == self._sink_gone:
             return
         self._sink_gone = gone
-        self._sync_level_fader()
-        self._update_pult()
         # field verdict: the banner names the state and the
         # insensitivity shows where it bites -- no homebrew
         # badges, no loose prose outside a card
@@ -2975,7 +2938,7 @@ class MeasureWindow(Adw.Window):
             self._refresh_all()
         else:
             self._sweep_choices.clear()
-            self._dress_tabs()
+            self._refresh_routing()
 
     def _on_mic_pick(self, node, desc):
         """A deliberate re-pick from the mic picker: the pick IS
@@ -3148,9 +3111,10 @@ class MeasureWindow(Adw.Window):
             pw_backend.live_device_key(self.sink_node))
         return eq.output_positions(channels, pins)
 
-    def _play_map(self):
+    def _play_map(self, positions=None):
         """One physical output per target. Only a sole match is implicit."""
-        positions = self._positions()
+        if positions is None:
+            positions = self._positions()
         device = pw_backend.live_device_key(self.sink_node) if self.sink_node else None
         if device != self._sweep_device:
             self._sweep_choices.clear()
@@ -3174,16 +3138,22 @@ class MeasureWindow(Adw.Window):
                 or self._positions().get(output) != target):
             return
         self._sweep_choices[target] = output
-        self._dress_tabs()
+        self._refresh_routing()
+
+    def _refresh_routing(self):
+        """Update sweep eligibility and passport drift without rebuilding takes."""
+        self._dress_outputs()
         self._sync_level_fader()
         self._update_pult()
 
     def _dress_sweep(self):
         key = self._key_of(self._selected_ch)
-        outputs = [out for out, pos in self._shown_positions.items()
+        outputs = [out for out, pos in self.routing.positions.items()
                    if key and pos == key]
         self._via.set_visible(bool(key))
-        self._via_label.set_text("Sweep via" if outputs else "No output assigned")
+        missing = ("Assign an output in Routing" if self.routing.positions
+                   else "No output available")
+        self._via_label.set_text("Sweep via" if outputs else missing)
         self._via_output.set_visible(len(outputs) == 1)
         self._via_output.set_text(outputs[0] if len(outputs) == 1 else "")
         self._via_picker.popdown()
@@ -4236,23 +4206,6 @@ class MeasureWindow(Adw.Window):
         """Keep hardware and profile selections independent."""
         if self.tabs is None:
             return
-        # A worker can be between probes while other targets change.
-        # Keep its route fixed until the entire run has finished.
-        if not self._busy:
-            previous = self._sweep_device
-            pm = self._play_map()
-            mapped = {k: out for k, out in pm.items() if out is not None}
-            key = self._key_of(self._selected_ch)
-            if (previous != self._sweep_device
-                    or self._mapped_targets.get(key) != mapped.get(key)):
-                self._rebuild_ack = False
-                if self._map_pick is not None:
-                    self._map_pick = None
-                    self._sync_relevel()
-                    self._ladder_repaint()
-            self._mapped_targets = mapped
-            if self.session is not None:
-                self.session.set_play_map(pm, self._sweep_device)
         got = self.tabs.rebuild(self.ch_keys, {},
                                 self._key_of(self._selected_ch))
         if got in self.ch_keys:
@@ -4261,7 +4214,6 @@ class MeasureWindow(Adw.Window):
         self._more.set_sensitive(not self._busy)
         self._dress_add_button()
         self._dress_outputs()
-        self._dress_sweep()
 
     def _dress_add_button(self):
         """A profile target does not require a free output."""
@@ -4277,61 +4229,45 @@ class MeasureWindow(Adw.Window):
         self._add_btn.set_tooltip_text("Add a profile target")
         self._dress_del_button()
 
-    def _pick_output(self, channel):
-        self._output_key = channel
+    def _routing_toggled(self, button):
+        # The two windows can fold independently. Both save the same UI file.
+        self.parent._ui_state["measure_routing_card"] = button.get_active()
+        config.save_ui_state(self.parent._ui_state)
 
     def _dress_outputs(self):
         positions = self._positions()
-        self._shown_positions = positions
-        placed = [ch for ch in positions if positions[ch]]
-        self._output_key = self._outputs.rebuild(
-            placed, positions, self._output_key)
-        self._unplaced.set_visible(not placed)
-        self._output_row.get_first_child().set_visible(bool(placed))
-        if not placed:
-            self._output_more.set_visible(False)
-        menu = Gio.Menu()
-        free = [ch for ch in positions if not positions[ch]]
-        if free:
-            for key in self.ch_keys:
-                sub = Gio.Menu()
-                for channel in free:
-                    item = Gio.MenuItem.new(channel, None)
-                    item.set_action_and_target_value(
-                        "measure.place", GLib.Variant("(ss)", (channel, key)))
-                    sub.append_item(item)
-                old = [ch for ch, pos in positions.items() if pos == key]
-                label = key
-                if old:
-                    source = (", ".join(old) if len(old) <= 2
-                              else "%d outputs" % len(old))
-                    label = "Move %s from %s" % (key, source)
-                menu.append_submenu(label, sub)
-        self._out_add.set_menu_model(menu)
-        self._out_add.set_sensitive(bool(menu.get_n_items()) and not self._busy)
-        self._out_rm.set_sensitive(bool(placed) and not self._busy)
+        device = pw_backend.live_device_key(self.sink_node) if self.sink_node else None
+        self.routing.set_device(device, self.sink_desc or self.sink_node or "", positions)
+        # A worker can be between probes while other targets change.
+        # Keep its route fixed until the entire run has finished.
+        if not self._busy:
+            previous = self._sweep_device
+            pm = self._play_map(positions)
+            mapped = {k: out for k, out in pm.items() if out is not None}
+            key = self._key_of(self._selected_ch)
+            if (previous != self._sweep_device
+                    or self._mapped_targets.get(key) != mapped.get(key)):
+                self._rebuild_ack = False
+                if self._map_pick is not None:
+                    self._map_pick = None
+                    self._sync_relevel()
+                    self._ladder_repaint()
+            self._mapped_targets = mapped
+            if self.session is not None:
+                self.session.set_play_map(pm, self._sweep_device)
+        self._dress_sweep()
 
-    def _remove_output(self, _btn):
-        self._place_output(self._output_key, None)
-
-    def _place_output(self, channel, position):
-        if self._busy or not self.sink_node:
+    def _assign_outputs(self, key, outputs, assignments):
+        """Commit one device edit, even when Main is playing another profile."""
+        if self._busy or self._sink_gone or not self.sink_node:
             return
-        if position is not None and position not in self.ch_keys:
-            return
+        # A jack or layout can change under an open position picker.
         positions = self._positions()
-        if channel not in positions or (position and positions[channel]):
-            return
-        # This menu moves a sweep position to a free output. Clearing
-        # the old outputs and assigning the new one is a single gesture.
-        assignments = {channel: position}
-        if position:
-            assignments.update({ch: None for ch, pos in positions.items()
-                                if pos == position})
-        key = pw_backend.live_device_key(self.sink_node)
-        if self.parent._route_outputs(key, list(positions), assignments):
-            self._output_key = channel
-            self._refresh_all()
+        if (key == pw_backend.live_device_key(self.sink_node)
+                and outputs == tuple(positions)
+                and self.routing.positions == positions):
+            self.parent._route_outputs(key, outputs, assignments)
+        self._refresh_routing()
 
     def _dress_del_button(self):
         """The x answers for the target IN VIEW, so a pick dresses it
@@ -5070,9 +5006,9 @@ class MeasureWindow(Adw.Window):
         self.source_dd.set_tooltip_text(None)
 
     def _output_hint(self, key):
-        if key in self._shown_positions.values():
+        if key in self.routing.positions.values():
             return "Choose a sweep output for %s under Sweep via" % key
-        return "Assign an output channel to %s" % key
+        return "Assign an output to %s in Routing" % key
 
     def _update_pult(self):
         self._sync_inmeter()
@@ -5763,7 +5699,11 @@ class MeasureWindow(Adw.Window):
         if self.tabs is not None:
             self.tabs.set_sensitive(on)
             self._more.set_sensitive(on)
-            self._dress_outputs()
+            if on:
+                self._dress_outputs()
+            else:
+                self.routing.popup.popdown()
+            self.routing.panel.set_sensitive(on)
             self._via_picker.set_sensitive(on)
         # the + and the x beside the tabs answer for the target a run
         # is measuring, the capture strip's for the column it listens
