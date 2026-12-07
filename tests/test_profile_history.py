@@ -449,7 +449,7 @@ def test_two_buses_share_one_editor_and_routing_does_not_edit_it(win):
     w._on_balance_changed(-1.25)
     w._land_save()
     body = w._working_body()
-    w.routing.toggle.set_active(True)
+    w.routing.toggle.emit("clicked")
     w.routing.buttons["AUX5"].emit("clicked")
     w.routing.quick["FR"].emit("clicked")
     assert w.cur_ch == "FR" and w.tabs.keys == ["FL", "FR"]
@@ -637,8 +637,8 @@ def test_routing_tags_group_select_and_clear_without_editing_default(win):
     w.level_strip.set_state(.3)
     r = w.routing
     assert not r.panel.get_reveal_child() and w.level_strip.get_visible()
-    r.toggle.set_active(True)
-    assert r.caption.get_text() == "Saved for M62"
+    r.toggle.emit("clicked")
+    assert not r.actions.get_visible()
     assert set(r.options) == {None, *gui.eq.TARGETS}
     assert not r.destinations.get_sensitive() and not r.remove_buttons
     for key in ("AUX5", "AUX6"):
@@ -660,10 +660,10 @@ def test_routing_tags_group_select_and_clear_without_editing_default(win):
     w._undo()
     assert r.positions == {"AUX5": "FL", "AUX6": "FL", "AUX8": None}
     r.buttons["AUX6"].emit("clicked")
-    r.toggle.set_active(False)
+    r.toggle.emit("clicked")
     assert not r.panel.get_reveal_child() and w.level_strip.get_visible()
     assert not gui.load_ui_state()["routing_card"]
-    r.toggle.set_active(True)
+    r.toggle.emit("clicked")
     assert not r.destinations.get_sensitive()
     _available(w, True, True)
     w._redo()
@@ -684,7 +684,7 @@ def test_routing_tags_group_select_and_clear_without_editing_default(win):
 def test_routing_selection_follows_the_device_and_survives_a_profile_switch(win):
     w = win
     r = w.routing
-    r.toggle.set_active(True)
+    r.toggle.emit("clicked")
     r.buttons["FL"].emit("clicked")
     w._load_profile(gui.CLEAN_ID)
     assert r.buttons["FL"].get_active()
@@ -710,13 +710,94 @@ def test_routing_selection_follows_the_device_and_survives_a_profile_switch(win)
     _available(w, False, False)
 
 
+def test_routing_header_lines_up_with_correction_and_taste(win):
+    r = win.routing
+    scale = win.level_strip
+    scale.set_state(.27)
+
+    def bounds(widget, card):
+        ok, rect = widget.compute_bounds(card)
+        assert ok
+        return rect
+
+    def center(icon, card):
+        rect = bounds(icon, card)
+        return rect.get_x() + rect.get_width() / 2
+
+    for width, opened in ((600, False), (726, True)):
+        if opened:
+            r.toggle.emit("clicked")
+        for card in (r, win.device_card, win.taste_card):
+            height = card.measure(Gtk.Orientation.VERTICAL, width)[0]
+            card.allocate(width, height, -1, None)
+        x = center(r.toggle, r)
+        for card in (win.device_card, win.taste_card):
+            assert center(card._chevron, card) == x
+        title = r.get_first_child().get_first_child()
+        assert title.get_text() == "Device"
+        left = bounds(title, r).get_x()
+        assert left == bounds(win.device_card._header, win.device_card).get_x()
+        assert left == bounds(win.taste_card._header, win.taste_card).get_x()
+        assert bounds(scale, r).get_x() >= left + title.get_width()
+    assert not isinstance(r.panel.get_child().get_first_child(), Gtk.Separator)
+
+
+def test_flat_chevrons_toggle_only_their_own_card(win):
+    r = win.routing
+    cards = [(r.toggle, r.panel.get_reveal_child, "routing_card"),
+             (win.device_card._chevron, win.device_card.get_expanded, "device_card"),
+             (win.taste_card._chevron, win.taste_card.get_expanded, "taste_card")]
+    before = [opened() for _, opened, _ in cards]
+    for i, (button, opened, key) in enumerate(cards):
+        assert button.has_css_class("flat") and button.get_focusable()
+        assert not isinstance(button, Gtk.ToggleButton)
+        for expected in (not before[i], before[i]):
+            button.emit("clicked")
+            assert opened() == gui.load_ui_state()[key] == expected
+            assert button.get_icon_name() == ("pan-up-symbolic" if expected
+                                              else "pan-down-symbolic")
+            assert button.get_tooltip_text()
+            states = before.copy()
+            states[i] = expected
+            assert [read() for _, read, _ in cards] == states
+    _available(win, False, False)
+
+
+def test_output_actions_appear_below_the_selection_without_moving_tags(win):
+    r = win.routing
+    r.toggle.emit("clicked")
+    assert r.panel.get_reveal_child() and not r.actions.get_visible()
+
+    def tag_positions():
+        height = r.measure(Gtk.Orientation.VERTICAL, 600)[0]
+        r.allocate(600, height, -1, None)
+        return [b.compute_bounds(r)[1].get_y() for b in r.buttons.values()]
+
+    before = tag_positions()
+    r.buttons["FL"].emit("clicked")
+    assert r.actions.get_visible() and r.clear.get_label() == "Deselect (1)"
+    assert tag_positions() == before
+    assert r.actions.compute_bounds(r)[1].get_y() > max(before)
+    r.buttons["FR"].emit("clicked")
+    assert r.clear.get_label() == "Deselect (2)" and tag_positions() == before
+    r.clear.grab_focus()
+    r.clear.emit("clicked")
+    assert not r.actions.get_visible() and win.get_focus() is r.buttons["FL"]
+    r.buttons["FR"].emit("clicked")
+    r.buttons["FR"].emit("clicked")
+    assert not r.actions.get_visible()
+    r.toggle.emit("clicked")
+    assert not r.panel.get_reveal_child()
+    _available(win, False, False)
+
+
 def test_routing_grid_aligns_five_columns_and_wraps_at_its_measured_width(win):
     w = win
     keys = ["AUX%d" % n for n in range(1, 11)]
     w.sinks[0]["channels"] = keys
     w._load_profile("a")
     r = w.routing
-    r.toggle.set_active(True)
+    r.toggle.emit("clicked")
     w._route_outputs("one", keys, dict(zip(keys, gui.eq.TARGETS)))
     grid = r.groups.get_first_child()
     assert not grid.get_next_sibling()  # no empty Unassigned section
@@ -748,7 +829,7 @@ def test_batch_route_and_auto_reach_the_backend_once(win, monkeypatch):
                         lambda key, value: calls.append((key, value)))
     monkeypatch.setattr(w._pw, "clear_graph",
                         lambda key: calls.append((key, None)))
-    w.routing.toggle.set_active(True)
+    w.routing.toggle.emit("clicked")
     w.routing.buttons["AUX5"].emit("clicked")
     w.routing.buttons["AUX6"].emit("clicked")
     assert not calls
@@ -779,13 +860,14 @@ def test_measure_groups_outputs_in_one_step_while_another_profile_plays(win):
     measure = w._measure_win
     r = measure.routing
     assert isinstance(r, gui.RoutingCard)
-    assert r.caption.get_text() == "Saved for M62"
+    assert not r.actions.get_visible()
     assert not r.panel.get_reveal_child() and measure.vol_spin.get_visible()
-    r.toggle.set_active(True)
-    assert not w.routing.toggle.get_active()
+    r.toggle.emit("clicked")
+    assert not w.routing.panel.get_reveal_child()
     for output in ("AUX5", "AUX6"):
         r.buttons[output].emit("clicked")
     measure._select_channel(1)
+    assert r.actions.get_visible() and r.clear.get_label() == "Deselect (2)"
     assert r.preview.get_text() == "AUX5, AUX6"
     assert measure._via_output.get_text() == "AUX8"
     assert w.graphs["one"] == before
@@ -818,7 +900,7 @@ def test_measure_routing_on_an_empty_profile_does_not_create_targets(win):
     w._edit_profile(w.store.get("b"))
     m = w._measure_win
     r = m.routing
-    r.toggle.set_active(True)
+    r.toggle.emit("clicked")
     assert len(r.buttons) == 10 and not r.remove_buttons
     r.buttons["AUX5"].emit("clicked")
     r.quick["FL"].emit("clicked")
@@ -849,7 +931,7 @@ def test_measure_reroutes_only_selected_outputs_and_refreshes_sweep_via(win):
     w._edit_profile(w.store.get("a"))
     m = w._measure_win
     r = m.routing
-    r.toggle.set_active(True)
+    r.toggle.emit("clicked")
     assert m._via_output.get_text() == "AUX5"
     tab = m.tabs.widget("FL")
     m.tabs.set_status("FL", "3", "done")
@@ -878,7 +960,7 @@ def test_measure_reroutes_only_selected_outputs_and_refreshes_sweep_via(win):
     assert m._via_output.get_text() == "AUX5" and not m._via_picker.get_visible()
     assert not m._sweep_choices
     r.remove_buttons["AUX5"].emit("clicked")
-    assert not m._mapped_targets and "Routing" in m._via_label.get_text()
+    assert not m._mapped_targets and "under Output" in m._via_label.get_text()
     assert m.ch_keys == ["FL"] and w.store.get("a")["channels"]["FL"]["bands"] == _bands(1)
     _close_measure(m)
     w._undo()
@@ -949,7 +1031,7 @@ def test_measure_card_follows_its_own_device_and_clears_stale_selections(win):
     m = w._measure_win
     r = m.routing
     assert r.device == "two" and w.routing.device == "one"
-    r.toggle.set_active(True)
+    r.toggle.emit("clicked")
     r.buttons["AUX5"].emit("clicked")
     other = w.sinks.pop()
     m._reconcile_sink(w._pw)

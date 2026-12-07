@@ -243,10 +243,10 @@ stays below the header as you scroll through takes.
    gain of its own, like a UMIK-1, says so under the fader and skips
    this step; one whose gain can only cut, like a UMIK-2's, is held at
    full and skips it too.
-4. **Pick the device** in *Output*. Open **Routing** beside the sweep
-   level. Select one or more outputs and assign a position, just as in
-   the main window. For example, select AUX5 and AUX6 together and
-   press **FL**. Both now carry FL. **×** releases one output.
+4. **Pick the device** in *Output*. Click the arrow beside the sweep
+   level. Select one or more outputs to show the position controls
+   below them. For example, select AUX5 and AUX6 together and press
+   **FL**. Both now carry FL. **×** releases one output.
    Assignments are saved on the device and affect playback immediately,
    even when another profile is playing. The profile's targets stay
    unchanged. After closing Measure, **Undo** in the main window
@@ -486,9 +486,10 @@ reaches all of them at once.
   no output. **+** adds a target and **×** removes an empty one. A direct
   edit on **Default (no EQ)** creates **Custom EQ** with FL as the first
   target. To start with a different target, choose it with **+**.
-- Open **Routing** beside the volume slider. Select one or more outputs,
-  then choose **FL**, **FR** or a position under **⋮**. The change takes
-  effect immediately and stays with the device when you switch profiles.
+- Expand **Device** and select one or more outputs. In the row that
+  appears below them, choose **FL**, **FR** or **⋮** for more positions.
+  The change takes effect immediately and stays with the device when
+  you switch profiles.
   **×** clears one output. For several, use **⋮ → Unassigned**.
   **Esc** clears the selection. Named speakers start at their own positions.
   Assign AUX buses according to their wiring. A single curve

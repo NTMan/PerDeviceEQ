@@ -18,6 +18,7 @@ _NAMES = dict(FL="Front Left", FR="Front Right", FC="Front Center",
               TRL="Top Rear Left", TRC="Top Rear Center", TRR="Top Rear Right")
 
 _CSS = """
+    .routing-header scale { padding: 6px 12px; }
     .output-tag {
         background: alpha(currentColor, .09);
         border-radius: 999px;
@@ -141,7 +142,7 @@ class _OutputGrid(Gtk.Widget):
 class RoutingCard(Gtk.Box):
     _css_installed = False
 
-    def __init__(self, level, on_route):
+    def __init__(self, level, on_route, *, expanded, on_toggled, title=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
         if not RoutingCard._css_installed:
             css = Gtk.CssProvider()
@@ -157,50 +158,47 @@ class RoutingCard(Gtk.Box):
         self.buttons = {}
         self.remove_buttons = {}
         self.level = level
-        row = Gtk.Box(spacing=6, margin_start=12, margin_end=12,
-                      margin_top=6, margin_bottom=6)
+        # Keep the user's choice even while the device has no outputs.
+        self._expanded = expanded
+        self._on_toggled = on_toggled
+        row = Gtk.Box(spacing=6, margin_end=3, margin_top=6, margin_bottom=6,
+                      css_classes=["card-header", "routing-header"])
+        self.toggle = Gtk.Button(css_classes=["flat"], visible=False,
+                                 valign=Gtk.Align.CENTER)
+        self.toggle.update_property([Gtk.AccessibleProperty.LABEL], ["Output assignments"])
+        # Measure already has an Output heading above the sweep level.
+        if title:
+            label = _label(title, "heading")
+            label.set_margin_start(12)
+            click = Gtk.GestureClick(button=1)
+            click.connect("released", self._toggle)
+            label.add_controller(click)
+            row.append(label)
         row.append(Adw.Bin(child=level, hexpand=True))
-        self.toggle = Gtk.ToggleButton(css_classes=["flat"], visible=False)
-        self.toggle.update_property([Gtk.AccessibleProperty.LABEL], ["Output routing"])
-        content = Gtk.Box(spacing=6)
-        content.append(_label("Routing", "heading"))
-        self.chevron = Gtk.Image(icon_name="pan-down-symbolic")
-        content.append(self.chevron)
-        self.toggle.set_child(content)
         row.append(self.toggle)
         self.append(row)
         self.panel = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
                                   transition_duration=160)
         self.append(self.panel)
-        tray = _stack()
-        tray.append(Gtk.Separator())
         routing = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
-                          margin_start=12, margin_end=12, margin_top=12, margin_bottom=12)
-        tray.append(routing)
-        self.panel.set_child(tray)
-        bar = Adw.WrapBox(child_spacing=12, line_spacing=6)
-        title = _stack()
-        title.set_hexpand(True)
-        title.append(_label("Output Routing", "heading"))
-        self.caption = _label("", "dim-label", "caption")
-        self.caption.set_ellipsize(Pango.EllipsizeMode.END)
-        self.caption.set_max_width_chars(28)
-        title.append(self.caption)
-        bar.append(title)
-        tools = Gtk.Box(spacing=12, valign=Gtk.Align.CENTER)
-        self.selection = Gtk.Stack()
-        self.selection.add_named(_label("Select outputs", "dim-label"), "empty")
-        self.clear = Gtk.Button(label="Deselect", tooltip_text="Clear selection (Esc)")
+                          margin_start=12, margin_end=12, margin_bottom=12)
+        self.panel.set_child(routing)
+        self.groups = _stack(12)
+        routing.append(self.groups)
+        # Keep the tags under the pointer when a selection starts.
+        self.actions = Adw.WrapBox(child_spacing=12, line_spacing=6)
+        self.clear = Gtk.Button(tooltip_text="Clear selection (Esc)",
+                                halign=Gtk.Align.START, hexpand=True)
         self.clear.connect("clicked", lambda *_: self.clear_selection())
-        self.selection.add_named(self.clear, "selected")
-        tools.append(self.selection)
+        self.actions.append(self.clear)
         self.destinations = Gtk.Box(spacing=6)
         self.destinations.append(_label("Assign to"))
         shortcuts = Gtk.Box()
         shortcuts.add_css_class("linked")
         self.quick = {}
         for code in ("FL", "FR"):
-            b = Gtk.Button(label=code, tooltip_text="Assign to " + _NAMES[code])
+            b = Gtk.Button(label=code, tooltip_text="Assign to " + _NAMES[code]
+                           + " on this device")
             b.add_css_class("routing-destination")
             b.connect("clicked", self._send, code)
             self.quick[code] = b
@@ -209,29 +207,30 @@ class RoutingCard(Gtk.Box):
                                    tooltip_text="All positions and Unassigned")
         self.destinations.append(shortcuts)
         self.destinations.append(self.more)
-        tools.append(self.destinations)
-        bar.append(tools)
-        routing.append(bar)
+        self.actions.append(self.destinations)
+        routing.append(self.actions)
         self._make_picker()
-        self.groups = _stack(12)
-        routing.append(self.groups)
-        self.toggle.connect("toggled", self._fold)
+        self.toggle.connect("clicked", self._toggle)
         level.connect("notify::visible", self._visibility)
         self._visibility()
-        self._update_selection()
+        self._fold()
         keyboard = Gtk.EventControllerKey()
         keyboard.connect("key-pressed", self._key_press)
         self.add_controller(keyboard)
 
+    def _toggle(self, *_):
+        if self.positions:
+            self._expanded = not self._expanded
+            self._fold()
+            self._on_toggled(self._expanded)
+
     def _visibility(self, *_):
         self.set_visible(self.level.get_visible() or self.toggle.get_visible())
 
-    def set_device(self, device, name, positions):
+    def set_device(self, device, positions):
         """Refresh only on a change of device, port order or placement.
         Loading a different correction need not disturb a selection.
         """
-        self.caption.set_text("Saved for " + name)
-        self.caption.set_tooltip_text(name)
         if (device == self.device
                 and tuple(positions.items()) == tuple(self.positions.items())):
             return
@@ -247,17 +246,21 @@ class RoutingCard(Gtk.Box):
         self._fold()
 
     def _fold(self, *_):
-        opened = self.toggle.get_active() and bool(self.positions)
+        opened = self._expanded and bool(self.positions)
         if opened and not self.buttons:
             self._draw_routes()
         elif not opened:
+            if self.panel.get_focus_child() is not None and self.toggle.get_visible():
+                self.toggle.grab_focus()
             self.clear_selection()
         self.panel.set_reveal_child(opened)
-        self.chevron.set_from_icon_name("pan-up-symbolic" if opened else "pan-down-symbolic")
+        self.toggle.set_icon_name("pan-up-symbolic" if opened else "pan-down-symbolic")
         self.toggle.update_state([Gtk.AccessibleState.EXPANDED], [int(opened)])
         detail = "\n".join(f"{pos} → {', '.join(keys)}" for pos, keys in self._groups())
-        self.toggle.set_tooltip_text("Hide output routing" if opened else
-                                     detail or "No outputs assigned")
+        tip = "Hide output assignments" if opened else "Show output assignments"
+        if not opened:
+            tip += "\n" + (detail or "No outputs assigned")
+        self.toggle.set_tooltip_text(tip)
 
     def _groups(self):
         groups = {pos: [] for pos in eq.TARGETS}
@@ -370,7 +373,7 @@ class RoutingCard(Gtk.Box):
     def _update_selection(self):
         keys = self._selected()
         self.destinations.set_sensitive(bool(keys))
-        self.selection.set_visible_child_name("selected" if keys else "empty")
+        self.actions.set_visible(bool(keys))
         self.clear.set_label(f"Deselect ({len(keys)})")
         self.preview.set_text(", ".join(keys))
         current = {self.positions[key] for key in keys}
@@ -380,7 +383,11 @@ class RoutingCard(Gtk.Box):
 
     def clear_selection(self):
         self.popup.popdown()
-        for key in self._selected():
+        keys = self._selected()
+        # Return keyboard focus before hiding the action row.
+        if keys and self.actions.get_focus_child() is not None:
+            self.buttons[keys[0]].grab_focus()
+        for key in keys:
             button = self.buttons[key]
             button.handler_block_by_func(self._select_output)
             button.set_active(False)

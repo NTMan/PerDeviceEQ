@@ -256,11 +256,8 @@ class EqWindow(Adw.ApplicationWindow):
         # header, the editor collapsing underneath ------------------
         self._ui_state = load_ui_state()
         self.device_card = CollapsibleCard(
-            expanded=bool(self._ui_state.get("device_card", False)),
+            "Correction", expanded=bool(self._ui_state.get("device_card", False)),
             on_toggled=self._on_device_card_toggled)
-        dt = Gtk.Label(label="Correction", xalign=0.0)
-        dt.add_css_class("heading")
-        self.device_card.add_header(dt)
         self.device_hdr = Gtk.Label(xalign=0.0)
         self.device_hdr.add_css_class("dim-label")
         self.device_hdr.add_css_class("caption")
@@ -278,19 +275,17 @@ class EqWindow(Adw.ApplicationWindow):
         b.get_object("device_card_slot").append(self.device_card)
         self.level_strip = level_strip.LevelStrip(self._level_dragged)
         self._tame_scroll(self.level_strip)
-        self.routing = RoutingCard(self.level_strip, self._assign_outputs)
-        self.routing.toggle.set_active(bool(self._ui_state.get("routing_card")))
-        self.routing.toggle.connect("toggled", self._routing_toggled)
+        self.routing = RoutingCard(
+            self.level_strip, self._assign_outputs, title="Device",
+            expanded=bool(self._ui_state.get("routing_card")),
+            on_toggled=self._routing_toggled)
         b.get_object("level_slot").append(self.routing)
 
         # ---- the taste card: the layer picker in the header, the
         # active layer's editor underneath ---------------------------
         self.taste_card = CollapsibleCard(
-            expanded=bool(self._ui_state.get("taste_card", False)),
+            "Taste", expanded=bool(self._ui_state.get("taste_card", False)),
             on_toggled=self._on_taste_card_toggled)
-        tl = Gtk.Label(label="Taste", xalign=0.0)
-        tl.add_css_class("heading")
-        self.taste_card.add_header(tl)
         spacer = Gtk.Box()
         self.taste_card.add_header(spacer, expand=True)
         self.taste_button = Gtk.MenuButton()
@@ -2600,15 +2595,13 @@ class EqWindow(Adw.ApplicationWindow):
         return eq.output_positions(self.sink_keys,
                                    self.store.pins_for(self._dev()))
 
-    def _routing_toggled(self, button):
-        self._ui_state["routing_card"] = button.get_active()
+    def _routing_toggled(self, expanded):
+        self._ui_state["routing_card"] = expanded
         save_ui_state(self._ui_state)
 
     def _dress_routing(self):
         key = self._dev() if self._is_device() else None
-        name = next((s.get("desc") for s in self.sinks
-                     if s["name"] == self.node), None)
-        self.routing.set_device(key, name or self.node or "", self._positions())
+        self.routing.set_device(key, self._positions())
 
     def _assign_outputs(self, key, outputs, assignments):
         # The system default or the jack can move under an open picker.

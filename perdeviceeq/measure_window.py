@@ -398,7 +398,7 @@ class MeasureWindow(Adw.Window):
         ring.append(b.get_object("out_group"))
         # The rig owns the sweep level, including its passport warning.
         # The routing panel below it is the same one as in Main.
-        self.level_note = Gtk.Label(xalign=0.0)
+        self.level_note = Gtk.Label(xalign=0.0, margin_start=12)
         self.level_note.add_css_class("dim-label")
         self.level_note.add_css_class("caption")
         self.level_note.set_wrap(True)
@@ -406,12 +406,12 @@ class MeasureWindow(Adw.Window):
         level = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         level.append(self.vol_spin)
         level.append(self.level_note)
-        self.routing = RoutingCard(level, self._assign_outputs)
+        self.routing = RoutingCard(
+            level, self._assign_outputs,
+            expanded=bool(self.parent._ui_state.get("measure_routing_card")),
+            on_toggled=self._routing_toggled)
         self.routing.remove_css_class("card")  # already inside the Output group
         self.routing.toggle.set_valign(Gtk.Align.START)
-        expanded = self.parent._ui_state.get("measure_routing_card", False)
-        self.routing.toggle.set_active(bool(expanded))
-        self.routing.toggle.connect("toggled", self._routing_toggled)
         b.get_object("routing_host").set_child(self.routing)
         self._dress_tabs()
         self._map_partial = []
@@ -3184,7 +3184,7 @@ class MeasureWindow(Adw.Window):
         outputs = [out for out, pos in self.routing.positions.items()
                    if key and pos == key]
         self._via.set_visible(bool(key))
-        missing = ("Assign an output in Routing" if self.routing.positions
+        missing = (f"Assign {key} under Output" if key and self.routing.positions
                    else "No output available")
         self._via_label.set_text("Sweep via" if outputs else missing)
         self._via_output.set_visible(len(outputs) == 1)
@@ -4074,15 +4074,15 @@ class MeasureWindow(Adw.Window):
         self._add_btn.set_tooltip_text("Add a profile target")
         self._dress_del_button()
 
-    def _routing_toggled(self, button):
+    def _routing_toggled(self, expanded):
         # The two windows can fold independently. Both save the same UI file.
-        self.parent._ui_state["measure_routing_card"] = button.get_active()
+        self.parent._ui_state["measure_routing_card"] = expanded
         config.save_ui_state(self.parent._ui_state)
 
     def _dress_outputs(self):
         positions = self._positions()
         device = pw_backend.live_device_key(self.sink_node) if self.sink_node else None
-        self.routing.set_device(device, self.sink_desc or self.sink_node or "", positions)
+        self.routing.set_device(device, positions)
         # A worker can be between probes while other targets change.
         # Keep its route fixed until the entire run has finished.
         if not self._busy:
@@ -4853,7 +4853,7 @@ class MeasureWindow(Adw.Window):
     def _output_hint(self, key):
         if key in self.routing.positions.values():
             return "Choose a sweep output for %s under Sweep via" % key
-        return "Assign an output to %s in Routing" % key
+        return "Select an output and assign it to %s under Output" % key
 
     def _update_pult(self):
         self._sync_inmeter()

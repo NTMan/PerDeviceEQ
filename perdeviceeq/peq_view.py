@@ -1493,7 +1493,7 @@ class CollapsibleCard(Gtk.Box):
     on_toggled(expanded) fires after every user toggle, so the
     owner can persist the state."""
 
-    def __init__(self, expanded=False, on_toggled=None):
+    def __init__(self, title, expanded=False, on_toggled=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.add_css_class("card")
         self._on_toggled = on_toggled
@@ -1503,13 +1503,14 @@ class CollapsibleCard(Gtk.Box):
         # the expander-row header is a structured container:
         # rule H3 treats it like a bar (see tools/hig_audit.py)
         self._header.add_css_class("card-header")
-        for side in ("top", "bottom"):
-            getattr(self._header, "set_margin_" + side)(6)
-        for side in ("start", "end"):
-            getattr(self._header, "set_margin_" + side)(12)
-        self._chevron = Gtk.Image.new_from_icon_name(
-            "pan-down-symbolic")
-        self._chevron.set_valign(Gtk.Align.CENTER)
+        self._header.set_margin_top(6)
+        self._header.set_margin_bottom(6)
+        self._header.set_margin_start(12)
+        self._header.set_margin_end(3)
+        self._title = title
+        self._chevron = Gtk.Button(css_classes=["flat"], valign=Gtk.Align.CENTER)
+        self._chevron.update_property([Gtk.AccessibleProperty.LABEL], [title])
+        self._chevron.connect("clicked", self._on_header_click)
         self._header.append(self._chevron)
         click = Gtk.GestureClick()
         click.set_button(1)
@@ -1523,6 +1524,7 @@ class CollapsibleCard(Gtk.Box):
         self.append(self._header)
         self.append(self._rev)
         self._sync_chevron()
+        self.add_header(Gtk.Label(label=title, xalign=0.0, css_classes=["heading"]))
 
     def add_header(self, w, expand=False):
         """Insert a header widget before the chevron, in call
@@ -1546,9 +1548,10 @@ class CollapsibleCard(Gtk.Box):
         self._sync_chevron()
 
     def _sync_chevron(self):
-        self._chevron.set_from_icon_name(
-            "pan-up-symbolic" if self.get_expanded()
-            else "pan-down-symbolic")
+        opened = self.get_expanded()
+        self._chevron.set_icon_name("pan-up-symbolic" if opened else "pan-down-symbolic")
+        self._chevron.set_tooltip_text(("Collapse " if opened else "Expand ") + self._title)
+        self._chevron.update_state([Gtk.AccessibleState.EXPANDED], [int(opened)])
 
     def _on_header_click(self, *_):
         self.set_expanded(not self.get_expanded())
