@@ -824,17 +824,8 @@ def test_the_strip_shades_from_where_the_rig_stops_following():
     assert _unsafe_from(lambda v: False) is None
 
 
-def test_unmeasured_is_neither_safe_nor_unsafe():
-    """A map ends for a reason, and the reason decides what may be
-    said about louder. If the CAPTURE ran out -- the microphone, not
-    the rig -- nothing at all is known above the loudest rung, and
-    three of his five rigs end that way after answering every rung
-    they were given.
-
-    Drawing that stretch as safe would be the same invention this
-    project keeps removing, in the comfortable direction. It gets its
-    own colour, and it is painted OVER the others so it never inherits
-    their verdict."""
+def test_coverage_depends_on_why_the_walk_ended():
+    """Incomplete coverage is independent of any loss already measured."""
     def grey_from(stopped_by, top_level):
         """The law: a budget that ran out explored what it meant to,
         so nothing is unknown; any other ending leaves the ground

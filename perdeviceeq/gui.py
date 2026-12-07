@@ -168,6 +168,8 @@ class EqWindow(Adw.ApplicationWindow):
         self.favorites = set(_load_favorites())
         self.node = None
         self._loss_beat = None
+        self._loss_node = None
+        self._loss_retry = None
         self._loss_vol = None
         self._loss_cache = None
         self.live = False
@@ -275,6 +277,7 @@ class EqWindow(Adw.ApplicationWindow):
         self._device_body = card_body
         b.get_object("device_card_slot").append(self.device_card)
         self.level_strip = level_strip.LevelStrip(self._level_dragged)
+        self._tame_scroll(self.level_strip)
         self.routing = RoutingCard(self.level_strip, self._assign_outputs)
         self.routing.toggle.set_active(bool(self._ui_state.get("routing_card")))
         self.routing.toggle.connect("toggled", self._routing_toggled)
@@ -625,13 +628,21 @@ class EqWindow(Adw.ApplicationWindow):
             return
         try:
             self._loss_beat = pw_backend.backend().subscribe_volume(
-                lambda _s: GLib.idle_add(self._sync_loss))
+                lambda _s: GLib.idle_add(self._sync_loss, True))
         except Exception:
             self._loss_beat = None
 
-    def _sync_loss(self):
+    def _retry_loss(self):
+        self._loss_retry = None
+        self._sync_loss(True)
+
+    def _sync_loss(self, notified=False):
         """Read where the volume stands and hand the view the loss."""
         name = getattr(self, "node", None)
+        if name != self._loss_node:
+            self._loss_node = name
+            self._loss_vol = None
+            self.level_strip.set_state(None)
         vol = None
         if name:
             for snk in (pw_backend.backend().sinks or []):
@@ -646,12 +657,22 @@ class EqWindow(Adw.ApplicationWindow):
                     break
         try:
             vol = float(vol)
+            if not math.isfinite(vol) or vol < 0:
+                raise ValueError
         except (TypeError, ValueError):
             self._loss_vol = None
             self.level_strip.set_state(None)
             self.view.set_loss(None)
             return
-        if abs(vol - (getattr(self, "_loss_vol", None) or -1)) < 1e-4:
+        if self.level_strip.holding():
+            # Notifications only arrive on changes. Revisit a different
+            # reading even if the server never sends another one.
+            local = self.level_strip.get_value() / 100
+            if notified and abs(vol - local) >= 1e-4 and self._loss_retry is None:
+                self._loss_retry = GLib.timeout_add(
+                    self.level_strip.HOLD_MS, self._retry_loss)
+            vol = local
+        if self._loss_vol is not None and abs(vol - self._loss_vol) < 1e-4:
             return
         self._loss_vol = vol
         loss = self._loss_at(vol)
@@ -688,39 +709,33 @@ class EqWindow(Adw.ApplicationWindow):
                 hi = mid
         return hi
 
-    def _unknown_from(self):
-        """The knob position above which nothing was measured.
+    def _unknown_from(self, adj=None):
+        """First knob position where the map no longer covers every band.
 
-        A map ends for a reason, and the reason decides what may be
-        said about louder. If the CAPTURE ran out -- the microphone,
-        not the rig -- then nothing at all is known up there, and
-        three of his five rigs end that way after answering every rung
-        they were given. The knob that would deliver the loudest rung
-        is where the grey starts.
+        A capture limit on one channel or frequency leaves further loss
+        unknown. It cannot clear a shortfall already found elsewhere.
         """
         p = self.store.get(self.current_pid) or {}
         m = (p.get("measurement") or {})
         grid = m.get("grid") or {}
-        top, why = None, None
-        for rungs in level_run.maps_of(p).values():
-            if not rungs:
-                continue
-            last = max(rungs, key=lambda r: r["level"])
-            if top is None or last["level"] < top:
-                top, why = last["level"], last.get("stopped_by")
-        if top is None or not grid or why == "rungs":
+        maps = level_run.maps_of(p)
+        ends = [max(rungs, key=lambda r: r["level"])
+                for rungs in maps.values() if rungs]
+        # A completed walk on one channel cannot clear a capture
+        # limit on another, even when they ended on the same rung.
+        top = min((r["level"] for r in ends if r.get("stopped_by") != "rungs"),
+                  default=None)
+        if top is None or not grid:
             return None
-        # the map speaks in what the rig RECEIVES; the strip speaks in
-        # knob, so undo the correction at its most generous frequency
-        lo, ppo = float(grid["f_lo"]), float(grid["ppo"])
-        n = 0
-        for rungs in level_run.maps_of(p).values():
-            if rungs:
-                n = max(n, max(len(r["mag_db"]) for r in rungs))
-        freqs = np.array([lo * 2.0 ** (i / ppo) for i in range(n)])
-        with np.errstate(all="ignore"):
-            adj = self._delivered_db(freqs)
-            worst = float(np.nanmax(adj)) if len(adj) else 0.0
+        # Convert delivered level back to the knob, including the
+        # prospective preamp while dragging the protection floor.
+        if adj is None:
+            lo, ppo = float(grid["f_lo"]), float(grid["ppo"])
+            n = max(len(r["mag_db"]) for rungs in maps.values() for r in rungs)
+            freqs = np.array([lo * 2.0 ** (i / ppo) for i in range(n)])
+            with np.errstate(all="ignore"):
+                adj = self._delivered_db(freqs)
+        worst = float(np.nanmax(adj)) if len(adj) else 0.0
         knob = top * 10.0 ** (-worst / 60.0)
         return None if knob >= 1.0 else max(0.0, min(1.0, knob))
 
@@ -741,7 +756,7 @@ class EqWindow(Adw.ApplicationWindow):
         auth.set_volume(name, volume)
 
         # the poll runs every few seconds; the picture should not wait
-        self._loss_vol = None
+        self._loss_vol = volume
         loss = self._loss_at(volume)
         self.view.set_loss(loss)
         self.view.set_headroom(*self._headroom_cubes(loss))
@@ -976,9 +991,8 @@ class EqWindow(Adw.ApplicationWindow):
         THE MAP IS A FEW MEASURED LEVELS AND NOTHING BETWEEN THEM, so
         each frequency holds the last rung at or below its delivered
         level rather than interpolating to the next: on his JBL the
-        transition is a step, not a slope. Below the quietest rung and
-        above the loudest there is nothing to say, and it says
-        nothing.
+        transition is a step, not a slope. Above the last rung keep
+        its loss without estimating how much more is missing.
         """
         got = self._loss_prepared()
         if not got or volume is None:
@@ -1763,7 +1777,8 @@ class EqWindow(Adw.ApplicationWindow):
     def _tame_scroll(self, widget):
         """Keep the wheel from editing a value; scroll the page instead."""
         ctrl = Gtk.EventControllerScroll.new(
-            Gtk.EventControllerScrollFlags.VERTICAL)
+            Gtk.EventControllerScrollFlags.BOTH_AXES if isinstance(widget, Gtk.Scale)
+            else Gtk.EventControllerScrollFlags.VERTICAL)
         ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         ctrl.connect("scroll", self._on_widget_scroll)
         widget.add_controller(ctrl)
@@ -2155,9 +2170,8 @@ class EqWindow(Adw.ApplicationWindow):
             # THE SAME adj FOR BOTH. The cubes were reading the
             # preamp that will land while the shading was still
             # reading the one on screen: one picture, two answers.
-            self.level_strip.set_state(self._loss_vol,
-                                       self._unsafe_from(adj),
-                                       self._unknown_from())
+            self.level_strip.set_limits(self._unsafe_from(adj),
+                                        self._unknown_from(adj))
         # THE SWEEP IS HEARD ON EVERY MOVE; THE CANVAS IS NOT REBUILT.
         # A rebuild throws away everything the loss reading precomputed
         # and works it out again -- a sixth of a second -- so doing it
@@ -3296,6 +3310,12 @@ class EqWindow(Adw.ApplicationWindow):
         finally:
             if self._meter is not None:
                 self._meter.stop()
+            if self._loss_retry is not None:
+                GLib.source_remove(self._loss_retry)
+                self._loss_retry = None
+            if self._loss_beat is not None:
+                self._loss_beat()
+                self._loss_beat = None
             if self._pw_unsub is not None:
                 self._pw_unsub()
                 self._pw_unsub = None

@@ -40,6 +40,7 @@ def _window(seen, save=None):
         seen.append("save")
     return types.SimpleNamespace(
         _flush_pending_save=flush,
+        _loss_retry=None, _loss_beat=None,
         _meter=types.SimpleNamespace(stop=lambda: seen.append("meter")),
         _pw_unsub=lambda: seen.append("unsub"))
 
@@ -58,6 +59,17 @@ def test_a_closing_window_lands_the_save_still_waiting():
     assert _method("EqWindow", "_on_close")(win) is False
     assert seen == ["save", "meter", "unsub"]
     assert win._pw_unsub is None
+
+
+def test_close_cancels_deferred_volume_read_and_unsubscribes():
+    seen = []
+    win = _window(seen)
+    win._loss_retry = 42
+    win._loss_beat = lambda: seen.append("volume")
+    glib = types.SimpleNamespace(source_remove=seen.append)
+    _method("EqWindow", "_on_close", GLib=glib)(win)
+    assert seen == ["save", "meter", 42, "volume", "unsub"]
+    assert win._loss_retry is None and win._loss_beat is None
 
 
 def test_a_save_that_fails_lets_the_meter_go_all_the_same():

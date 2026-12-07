@@ -342,16 +342,16 @@ One press plays at most twelve probes and thirteen ladder sweeps.
 
 What the editor does with that map:
 
-* **The level strip above the device card** duplicates the system
-  volume — it reads the sink and writes back to it, it is not a second
-  volume. Green is measured and followed, **red** is measured and not
-  followed, and **grey is not measured**: a walk often ends because the
-  MICROPHONE ran out of room rather than the rig, and painting that
-  stretch green would be a guess.
-* **The green curve** — the *predicted* response, shown with the eye
-  button — **turns red where the rig cannot follow**, and renames itself
-  *what you hear*, because that part of it is a measurement rather than
-  a forecast.
+* **The volume slider above Correction** controls the system volume of
+  the selected output device. It looks like an ordinary slider without
+  a level map. **Red** starts where the output first falls short and
+  continues to 100%. **Grey** means the map ends before any loss was
+  found. **Striped red** means the output already falls short and the
+  map cannot tell how much worse it gets. Hover over the slider to
+  see both limits in percent.
+* **The green curve** (*predicted*, visible with the eye button) turns
+  red at the affected frequencies and becomes *what you hear*. Beyond
+  the last measured level for a frequency it keeps the last known loss.
 * **Marks under the graph** show the thirds of an octave involved.
 * **A line under them** says how far past the rig this is and the floor
   that would stop asking for it.

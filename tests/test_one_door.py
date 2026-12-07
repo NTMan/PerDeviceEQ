@@ -34,11 +34,9 @@ def test_the_fader_wishes_through_the_door():
 
 def test_the_fader_hands_over_every_level_it_shows():
     fns = _fns("level_strip.py")
-    assert "self._move" in _calls(fns["_begin"])
-    assert "self._move" in _calls(fns["_update"])
-    assert "time.monotonic" not in _calls(fns["_update"])
-    assert "self._cb" in _calls(fns["_move"])
-    assert "self._cb" not in _calls(fns["_end"])
+    assert "self._cb" in _calls(fns["_changed"])
+    assert "self._cb" not in _calls(fns["_state_changed"])
+    assert "self._cb" not in _calls(fns["set_state"])
 
 
 def test_the_floor_hands_over_every_move_and_each_is_published():

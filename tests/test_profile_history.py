@@ -983,3 +983,123 @@ def test_adding_the_last_target_keeps_focus_in_the_card(win):
     assert m.get_focus() is m.tabs.widget(m.tabs.selected)
     assert m.tabs.keys == gui.eq.TARGETS
     _close_measure(m)
+
+
+def test_playback_scale_follows_the_sink_without_writing_back(win, monkeypatch):
+    w = win
+    s = w.level_strip
+    assert isinstance(s, Gtk.Scale)
+    now = [10.]
+    monkeypatch.setattr(gui.level_strip, "monotonic", lambda: now[0])
+    writes = []
+    w._pw.sinks = w.sinks
+    w._pw.set_volume = lambda n, v: writes.append((n, v))
+    w.sinks[0]["gain"] = (.3542, "software")
+    w._sync_loss()
+    assert s.get_visible() and s.get_value() == pytest.approx(35.42)
+    assert s._regions == () and not writes
+    s.set_state_flags(Gtk.StateFlags.ACTIVE, False)
+    for value in (44.5, 50, 60):
+        s.set_value(value)
+    now[0] += 3
+    w._sync_loss()
+    assert w._loss_vol == .60 and s.get_value() == 60
+    s.unset_state_flags(Gtk.StateFlags.ACTIVE)
+    w._sync_loss(True)
+    assert w._loss_retry is not None and s.get_value() == 60
+    GLib.source_remove(w._loss_retry)
+    now[0] += 1
+    w.sinks[0]["gain"] = .59
+    w._retry_loss()
+    assert w._loss_vol == .59 and s.get_value() == 59
+    assert writes == [("one", .445), ("one", .50), ("one", .60)]
+    s.emit("move-slider", Gtk.ScrollType.STEP_RIGHT)
+    assert writes[-1] == ("one", .60)
+    w.node = "two"
+    w.sinks.append({"name": "two", "gain": (0., "hardware")})
+    w._sync_loss()
+    assert s.get_visible() and s.get_value() == 0
+    w.sinks[-1]["gain"] = None
+    w._sync_loss()
+    assert not s.get_visible() and len(writes) == 4
+
+
+def test_volume_marks_loss_and_incomplete_coverage_independently(win):
+    s = win.level_strip
+    s.set_state(.5, .6, .8)
+    assert s._regions == (("loss", .6, .8), ("both", .8, 1.))
+    assert s.get_tooltip_text().splitlines() == [
+        "Output falls short from 60%", "Level map incomplete above 80%"]
+    s.set_limits(.8, .8)
+    assert s._regions == (("both", .8, 1.),)
+    s.set_limits(.9, .8)
+    assert s._regions == (("unknown", .8, .9), ("both", .9, 1.))
+    s.set_limits(None, .8)
+    assert s._regions == (("unknown", .8, 1.),)
+    s.set_limits(.7, None)
+    assert s._regions == (("loss", .7, 1.),)
+    s.set_limits(0., 0.)
+    assert s._regions == (("both", 0., 1.),)
+    s.set_limits(1., 1.)
+    assert s._regions == () and s.get_value() == 50
+    assert s.get_tooltip_text() == "Playback volume"
+
+
+@pytest.mark.parametrize("order", [("FL", "FR"), ("FR", "FL")])
+def test_volume_capture_limit_is_independent_of_map_order(win, monkeypatch, order):
+    w = win
+    maps = {ch: [{"level": .8, "mag_db": [0.],
+                  "stopped_by": "capture" if ch == "FR" else "rungs"}]
+            for ch in order}
+    p = {"measurement": {"grid": {"f_lo": 20, "ppo": 12},
+                         "sessions": {"headroom": maps}}}
+    monkeypatch.setattr(w.store, "get", lambda pid: p)
+    monkeypatch.setattr(w, "_delivered_db", lambda f: [0.])
+    assert w._unknown_from() == .8
+    assert w._unknown_from([6.]) == pytest.approx(.8 * 10 ** (-.1))
+    assert w._unknown_from([-12.]) is None
+    maps["FR"][0]["stopped_by"] = "rungs"
+    assert w._unknown_from() is None
+
+
+def test_volume_limits_refresh_at_the_same_sink_level(win, monkeypatch):
+    w = win
+    s = w.level_strip
+    w._pw.sinks = w.sinks
+    w.sinks[0]["gain"] = (1.2, "software")
+    writes = []
+    w._pw.set_volume = lambda n, v: writes.append((n, v))
+    w._sync_loss()
+    assert s.get_value() == 100 and s._maximum_label == 120
+    assert w._loss_vol == 1.2
+    w.sinks[0]["gain"] = .35
+    w._sync_loss()
+    assert s._maximum_label == 100
+    with monkeypatch.context() as m:
+        m.setattr(w, "_unknown_from", lambda: .75)
+        w._sync_view_curves()
+        assert s._regions == (("unknown", .75, 1.),)
+    w._sync_view_curves()
+    assert s._regions == () and s.get_value() == 35 and not writes
+
+
+def test_volume_keeps_the_graphs_loss_above_the_last_rung(win, monkeypatch):
+    # A prepared map with a bass deficit, then a microphone limit.
+    w = win
+    w._pw.sinks = w.sinks
+    w.sinks[0]["gain"] = .93
+    grid = {"f_lo": 20, "ppo": 12}
+    last = {"level": .656, "mag_db": [0., 0.], "stopped_by": "capture"}
+    p = {"measurement": {"grid": grid, "sessions": {"headroom": {"FL": [last]}}}}
+    monkeypatch.setattr(w.store, "get", lambda pid: p)
+    monkeypatch.setattr(w, "_delivered_db", lambda f: gui.np.zeros(len(f)))
+    steps = [(.515, gui.np.array([2., 0.])), (.656, gui.np.array([10.7, 0.]))]
+    w._loss_cache = (gui.np.array([20., 21.2]), [steps])
+    w._sync_loss()
+    assert w.view._loss == [10.7, 0.]
+    strip = w.level_strip
+    assert strip.get_value() == 93
+    start, overlap = strip._regions
+    assert start[0] == "loss" and start[1] == pytest.approx(.515, abs=.001)
+    assert start[2] == .656
+    assert overlap == ("both", .656, 1.)
