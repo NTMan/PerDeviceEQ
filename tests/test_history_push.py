@@ -32,8 +32,8 @@ def _win(hist, hidx, now, pending=None):
 
 
 def _push(w, **kw):
-    gui.EqWindow._push_history(w, **kw)
-    return [{k: v for k, v in h.items() if k != "sel"} for h in w._hist]
+    gui.EqWindow._push_history(w, "Edit Filter (FL)", **kw)
+    return [gui._history_content(h) for h in w._hist]
 
 
 def test_an_edit_that_changes_nothing_keeps_the_redo():

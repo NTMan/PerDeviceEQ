@@ -127,9 +127,9 @@ def test_an_edit_of_the_balance_is_an_edit_of_the_correction():
     win = _win({"FL": gui._new_slot()}, _loading=False, cur_ch="FL")
     win._ensure_editable = lambda: seen.append(
         ("fork", win.slots["FL"]["balance"]))
-    win._on_edit = lambda: seen.append("edit")
+    win._on_edit = lambda step: seen.append(step)
     gui.EqWindow._on_balance_changed(win, -0.75)
-    assert seen == [("fork", -0.75), "edit"]
+    assert seen == [("fork", -0.75), "Change Balance (FL)"]
     win._loading = True                # a tab being shown is no edit
     gui.EqWindow._on_balance_changed(win, -2.0)
     assert win.slots["FL"]["balance"] == -0.75 and len(seen) == 2
@@ -139,7 +139,7 @@ def test_a_file_of_bands_leaves_the_balance():
     seen = []
     win = _win({"FL": gui._slot_from({"bands": [PK], "balance": -1.3})},
                cur_ch="FL", _load_slot=lambda ch: seen.append(ch),
-               _ensure_editable=lambda: None, _on_edit=lambda: None)
+               _ensure_editable=lambda: None, _on_edit=lambda step: None)
     bands = [eq.Band.from_dict(dict(PK, gain=-2.0))]
     gui.EqWindow._apply_rew_import(win, bands)
     assert win.slots["FL"]["bands"] is bands

@@ -48,7 +48,7 @@ def _win():
     the taste's."""
     layer = {"id": "t", "name": "Layer 1", "bands": []}
     w = types.SimpleNamespace(
-        _loading=False, _restoring=False, _step_due=False,
+        _loading=False, _restoring=False, _step_due=None,
         _save_source=0, _dev_dirty=False, _born_pending=None,
         current_pid="p", cur_ch="FL", bands=[], _bal=[], saves=[], steps=[],
         view=types.SimpleNamespace(
@@ -64,10 +64,13 @@ def _win():
     w._editable = lambda pid: True
     w._working_body = lambda: [b.gain for b in w.bands]
     w._save_profile = w.saves.append
-    w._push_history = lambda change=None: w.steps.append(
+    w._snapshot = lambda: {"slots": {"FL": {"bands": w._working_body()}},
+                           "taste": {"layers": [dict(layer)]}}
+    w._hist, w._hidx, w._pending_sel = [w._snapshot()], 0, None
+    w._push_history = lambda label, change=None: w.steps.append(
         ([b.gain for b in w.bands], [b["gain"] for b in layer["bands"]]))
     for name in ("_on_view_changed", "_on_taste_view_changed", "_on_edit",
-                 "_apply_chain_change",
+                 "_apply_chain_change", "_filter_step",
                  "_schedule_save", "_save_now", "_land_save"):
         setattr(w, name, functools.partial(getattr(gui.EqWindow, name), w))
     return w

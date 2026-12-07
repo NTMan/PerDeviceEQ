@@ -134,6 +134,7 @@ class _ProfileChange:
     absent. Ordinary edits never copy the measurement data."""
     pid: str
     created: bool
+    label: str
     device: str = None
     previous: str = None
     body: str = None
@@ -143,7 +144,7 @@ class _ProfileChange:
 
 
 def _history_content(entry):
-    return {k: v for k, v in entry.items() if k not in ("sel", "change")}
+    return {k: v for k, v in entry.items() if k not in ("sel", "change", "label")}
 
 
 def _history_step(hist, index, redo):
@@ -177,7 +178,7 @@ class EqWindow(Adw.ApplicationWindow):
         self.floor_off = False
         self.floor_hz = None
         self._save_source = 0
-        self._step_due = False      # an edit asked for an undo step
+        self._step_due = None       # label of the pending undo step
         self._shared = {}           # key -> value _publish_sharers sent
         self._loading = False
         self.sinks = []
@@ -380,10 +381,8 @@ class EqWindow(Adw.ApplicationWindow):
         """Undo/redo at the start of the header bar, the primary menu
         and the bypass switch at its end."""
         self.undo_btn = Gtk.Button.new_from_icon_name("edit-undo-symbolic")
-        self.undo_btn.set_tooltip_text("Undo (Ctrl+Z)")
         self.undo_btn.set_action_name("win.undo")
         self.redo_btn = Gtk.Button.new_from_icon_name("edit-redo-symbolic")
-        self.redo_btn.set_tooltip_text("Redo (Ctrl+Shift+Z)")
         self.redo_btn.set_action_name("win.redo")
         hist_pair = Gtk.Box(spacing=0, valign=Gtk.Align.CENTER)
         hist_pair.add_css_class("linked")
@@ -551,7 +550,24 @@ class EqWindow(Adw.ApplicationWindow):
             self._first_target()
         self.bands[:] = [eq.Band.from_dict(b) for b in bands]
         self._ensure_editable()
-        self._on_edit(step=final)
+        self._on_edit(self._filter_step() if final else None)
+
+    def _filter_step(self, layer=None):
+        # A new graph handle is already in the live bands at release.
+        # Compare with the start of the step, even after a long drag.
+        before = self._pending_sel or self._hist[self._hidx]
+        if layer is None:
+            old = before["slots"].get(self.cur_ch, {})
+            count = len(self.bands)
+            scope = "(%s)" % self.cur_ch
+        else:
+            old = next((item for item in before["taste"]["layers"]
+                        if item["id"] == layer["id"]), {})
+            count = len(layer["bands"])
+            scope = "in Taste Layer “%s”" % layer["name"]
+        delta = count - len(old.get("bands", []))
+        actions = {1: "Add Filter", -1: "Delete Filter", 0: "Edit Filter"}
+        return "%s %s" % (actions.get(delta, "Edit Filters"), scope)
 
     def _on_balance_changed(self, db):
         """The Balance row of the channel in view: an edit of the
@@ -566,7 +582,7 @@ class EqWindow(Adw.ApplicationWindow):
             self._first_target()
         self.slots[self.cur_ch]["balance"] = db
         self._ensure_editable()
-        self._on_edit()
+        self._on_edit("Change Balance (%s)" % self.cur_ch)
 
     def _headroom_cubes(self, loss=None):
         """Thirds of an octave where the rig is short RIGHT NOW.
@@ -1289,7 +1305,8 @@ class EqWindow(Adw.ApplicationWindow):
                 if self.current_pid == pid:
                     # The first fit completes New. A later Re-fit
                     # is an independent edit.
-                    self._load_profile(pid, edit=not initial)
+                    edit = None if initial else "Fit Correction"
+                    self._load_profile(pid, edit=edit)
                 else:
                     self._populate_picker()
             return False
@@ -2066,7 +2083,7 @@ class EqWindow(Adw.ApplicationWindow):
             self._first_target()
         if self._ensure_editable() or first:
             self._dev_dirty = True
-            self._schedule_save()
+            self._schedule_save("Change Speaker Protection")
 
     def _on_floor_toggled(self, btn):
         if self._loading or getattr(self, "_floor_sync", False):
@@ -2336,7 +2353,7 @@ class EqWindow(Adw.ApplicationWindow):
             self._save_source = 0
             self._save_now()
 
-    def _load_profile(self, pid, apply=True, change=None, edit=False):
+    def _load_profile(self, pid, apply=True, change=None, edit=None):
         """Load profile `pid` into the editor and bind it to the device.
         With apply=True also publish the device's value (_apply_now).
         """
@@ -2412,7 +2429,7 @@ class EqWindow(Adw.ApplicationWindow):
             self._hidx = 0
         elif not self._restoring:
             if change or edit:
-                self._push_history(change=change)
+                self._push_history(edit, change=change)
             else:
                 self._pending_sel = self._snapshot()
         self._update_undo_buttons()
@@ -2444,7 +2461,7 @@ class EqWindow(Adw.ApplicationWindow):
         self.view.export_parts = (body["name"], self.cur_ch)
         return True
 
-    def _on_edit(self, step=True):
+    def _on_edit(self, step):
         """Any edit: redraw, publish, debounce the save. An edit of the
         bands forks a built-in first, in its caller (_ensure_editable);
         a turn of the preamp does not -- the ride is the listener's,
@@ -2456,7 +2473,7 @@ class EqWindow(Adw.ApplicationWindow):
         arrow came 200 ms late. The door paces the writes now
         (WRITE_PACE_S); the save keeps the disk and the timeline.
 
-        step=False is a live report of a drag: heard and saved, with
+        step=None is a live report of a drag: heard and saved, with
         no undo step of its own (_on_view_changed)."""
         if self._loading:
             return
@@ -2515,7 +2532,7 @@ class EqWindow(Adw.ApplicationWindow):
         self._land_save()
         self.ch_keys.append(key)
         self.slots[key] = _new_slot()
-        self._commit_targets(key)
+        self._commit_targets(key, "Add Target %s" % key)
 
     def _can_remove_target(self):
         key = self.cur_ch
@@ -2541,16 +2558,16 @@ class EqWindow(Adw.ApplicationWindow):
         del self.slots[self.cur_ch]
         remaining = self.ch_keys
         key = remaining[min(index, len(remaining) - 1)] if remaining else ""
-        self._commit_targets(key)
+        self._commit_targets(key, "Delete Target %s" % self.cur_ch)
 
-    def _commit_targets(self, key):
+    def _commit_targets(self, key, step):
         """Adding or removing even an empty target can change playback."""
         self.cur_ch = key
         self._ensure_editable()
         self._sync_map()
         self._dress_tabs()
         self._load_slot(key)
-        self._on_edit()
+        self._on_edit(step)
         self._land_save()
 
     def _dress_tabs(self):
@@ -2618,7 +2635,7 @@ class EqWindow(Adw.ApplicationWindow):
             return False
         self._land_save()
         self._apply_routing(change, change.outputs, forward=True)
-        self._push_history(change=change)
+        self._push_history("Change Output Routing", change=change)
         return True
 
     def _apply_routing(self, change, outputs, *, forward):
@@ -2648,12 +2665,21 @@ class EqWindow(Adw.ApplicationWindow):
         self._apply_routing(change, outputs, forward=redo)
         self._pending_sel = self._snapshot()
 
-    def _schedule_save(self, step=True):
-        """(Re)arm the save debounce timer. step: the edit asks for an
-        undo step when the timer lands (_save_now); a live report of a
-        drag asks for none and leaves a step already asked for due."""
+    def _schedule_save(self, step):
+        """Keep the action name until the save timer lands. Live drag
+        reports carry no name and do not request a history step."""
         if step:
-            self._step_due = True
+            # Preview the same step that Ctrl+Z would commit now.
+            # Ignore empty edits when naming the next change.
+            before = self._pending_sel or _history_content(self._hist[self._hidx])
+            if self._born_pending:
+                step = self._born_pending.label
+            elif before == self._snapshot():
+                step = None
+            elif self._step_due and self._step_due != step:
+                # Two different edits can share one save timer.
+                step = "Edit Settings"
+            self._step_due = step
             self._update_undo_buttons()
         if self._save_source:
             GLib.source_remove(self._save_source)
@@ -2668,14 +2694,13 @@ class EqWindow(Adw.ApplicationWindow):
         It publishes nothing: an edit was heard when it was made
         (_on_edit), and the floor's edits by their own handlers."""
         self._save_source = 0
-        step, self._step_due = self._step_due, False
-        step = step and not self._restoring
+        step, self._step_due = self._step_due, None
         dirty = self._dev_dirty
         self._dev_dirty = False
         if dirty and self._editable(self.current_pid):
             self._save_profile(self._working_body())
-        if step:
-            self._push_history(change=self._born_pending)
+        if step and not self._restoring:
+            self._push_history(step, change=self._born_pending)
             self._born_pending = None
         if dirty:
             self._canvas_refresh()
@@ -2835,8 +2860,13 @@ class EqWindow(Adw.ApplicationWindow):
         self._update_headroom()
         self._canvas_refresh()
 
-    def _creation(self, pid):
-        return _ProfileChange(pid, True, self._dev(), self.current_pid)
+    def _creation(self, pid, verb="Create", *, active=True):
+        label = "%s Profile “%s”" % (verb, self._display_name(self.store.get(pid)))
+        change = _ProfileChange(pid, True, label)
+        if active:
+            change.device = self._dev()
+            change.previous = self.current_pid
+        return change
 
     def _remove_profile(self, change):
         """Keep the full record, including takes, until the inverse
@@ -2885,7 +2915,7 @@ class EqWindow(Adw.ApplicationWindow):
         self._populate_picker()
         self._pending_sel = self._snapshot()
 
-    def _push_history(self, change=None):
+    def _push_history(self, label=None, change=None):
         """Record a settled edit. Compare before dropping the redo
         branch. Profile lifetime and routing changes count even when
         the editor is showing another profile and its contents match."""
@@ -2902,6 +2932,9 @@ class EqWindow(Adw.ApplicationWindow):
             self._hist.append(dict(pend, sel=True))
         if change:
             snap["change"] = change
+        if isinstance(change, _ProfileChange):
+            label = change.label
+        snap["label"] = label
         self._hist.append(snap)
         del self._hist[:-_HISTORY_CAP]
         self._hidx = len(self._hist) - 1
@@ -2939,13 +2972,19 @@ class EqWindow(Adw.ApplicationWindow):
     def _update_undo_buttons(self):
         # The header and shortcuts share these actions. While the
         # timer runs, reflect what pressing the key would commit.
-        pending = False
-        if self._step_due and self._hist:
-            before = self._pending_sel or _history_content(self._hist[self._hidx])
-            pending = self._born_pending is not None or before != self._snapshot()
-        for name, redo in (("undo", False), ("redo", True)):
-            available = _history_step(self._hist, self._hidx, redo) is not None
-            self.lookup_action(name).set_enabled(not redo if pending else available)
+        for name, button, shortcut in (("undo", self.undo_btn, "Ctrl+Z"),
+                                       ("redo", self.redo_btn, "Ctrl+Shift+Z")):
+            redo = name == "redo"
+            if self._step_due:
+                label = None if redo else self._step_due
+            else:
+                i = _history_step(self._hist, self._hidx, redo)
+                label = self._hist[i]["label"] if i is not None else None
+            self.lookup_action(name).set_enabled(label is not None)
+            title = name.title()
+            if label:
+                title += " " + label
+            button.set_tooltip_text("%s (%s)" % (title, shortcut))
 
     # ---- band table --------------------------------------------------------
     def _on_preamp(self, spin):
@@ -2959,7 +2998,7 @@ class EqWindow(Adw.ApplicationWindow):
         self._clamped_note = None
         self._set_preamp_auto(False)
         self._save_preamp_state()
-        self._on_edit()
+        self._on_edit("Change Preamp")
 
     def _save_preamp_state(self):
         """Mode and, in Manual, the number the user rides. App state: the
@@ -3063,7 +3102,8 @@ class EqWindow(Adw.ApplicationWindow):
             self._land_safe()
         if changed and not self._loading and not self._restoring:
             self._save_preamp_state()
-            self._schedule_save()
+            label = "Enable Auto Preamp" if on else "Disable Auto Preamp"
+            self._schedule_save(label if land else "Change Preamp")
 
     def _on_auto_toggled(self, btn):
         if self._auto_syncing or self._loading:
@@ -3495,7 +3535,8 @@ class EqWindow(Adw.ApplicationWindow):
             if resp != "delete":
                 return
             self._land_save()
-            change = _ProfileChange(pid, False)
+            label = "Delete Profile “%s”" % self._display_name(p)
+            change = _ProfileChange(pid, False, label)
             self._remove_profile(change)
             if self.current_pid == pid:
                 self._load_profile(CLEAN_ID, change=change)
@@ -3605,7 +3646,7 @@ class EqWindow(Adw.ApplicationWindow):
         self.favorites.add(pid)
         _save_favorites(self.favorites)
         self.profile_popover.popdown()
-        self._load_profile(pid, change=self._creation(pid))
+        self._load_profile(pid, change=self._creation(pid, "Duplicate"))
 
     def _unique_name(self, base):
         """First of `base`, `base 2`, ... not taken by an existing profile."""
@@ -3662,7 +3703,7 @@ class EqWindow(Adw.ApplicationWindow):
                 # Measure may have been retargeted without moving
                 # playback. The new profile still belongs to history.
                 self._land_save()
-                self._push_history(change=_ProfileChange(minted, True))
+                self._push_history(change=self._creation(minted, active=False))
             if self.live and self.node:
                 change = self._creation(active) if active == minted else None
                 self._load_profile(active, change=change)
@@ -3745,7 +3786,7 @@ class EqWindow(Adw.ApplicationWindow):
         self.slots[self.cur_ch]["bands"] = bands
         self._load_slot(self.cur_ch)
         self._ensure_editable()
-        self._on_edit()
+        self._on_edit("Import Filters (%s)" % self.cur_ch)
 
     def _import_profile(self):
         """Import a .pdeq package (or an older raw-JSON export):
@@ -3816,7 +3857,7 @@ class EqWindow(Adw.ApplicationWindow):
                     self.store.save_user(dict(rec, name=fresh))
                 self.favorites.add(pid)
                 _save_favorites(self.favorites)
-                self._load_profile(pid, change=self._creation(pid))
+                self._load_profile(pid, change=self._creation(pid, "Import"))
             dlg.connect("response", picked)
             dlg.present(self)
         dialog.open(self, None, done)
@@ -3955,7 +3996,7 @@ class EqWindow(Adw.ApplicationWindow):
                 return
             self.pref_layers.upsert(dict(cur, name=txt))
             self._sync_taste_card()
-            self._schedule_save()    # renames join the timeline
+            self._schedule_save("Rename Taste Layer “%s”" % txt)
         return cb
 
     def _on_taste_card_toggled(self, expanded):
@@ -3972,11 +4013,11 @@ class EqWindow(Adw.ApplicationWindow):
         i = 1
         while ("Layer %d" % i) in names:
             i += 1
-        lid = self.pref_layers.upsert({"name": "Layer %d" % i,
-                                       "bands": []})
+        name = "Layer %d" % i
+        lid = self.pref_layers.upsert({"name": name, "bands": []})
         self.pref_layers.set_active(lid)
         self._taste_refresh()
-        self._schedule_save()        # creating a layer is an edit
+        self._schedule_save("Create Taste Layer “%s”" % name)
 
     def _on_taste_delete(self, lay):
         self.taste_popover.popdown()    # popovers sit above dialogs
@@ -3996,7 +4037,7 @@ class EqWindow(Adw.ApplicationWindow):
                 return
             self.pref_layers.delete(lay["id"])
             self._taste_refresh()
-            self._schedule_save()    # Ctrl+Z resurrects the layer
+            self._schedule_save("Delete Taste Layer “%s”" % lay["name"])
         dlg.connect("response", on_resp)
         dlg.present(self)
 
@@ -4013,7 +4054,8 @@ class EqWindow(Adw.ApplicationWindow):
         self.pref_layers.upsert(dict(act, bands=bands))
         self._update_meter()
         self._publish_listener()
-        self._schedule_save(step=final)
+        self._schedule_save(self._filter_step(self.pref_layers.active())
+                            if final else None)
         if final:
             self._update_headroom()
 

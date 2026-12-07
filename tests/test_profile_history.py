@@ -13,7 +13,7 @@ except ValueError as exc:
     pytest.skip(str(exc), allow_module_level=True)
 
 from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
-from perdeviceeq import gui, profiles  # noqa: E402
+from perdeviceeq import gui, preferences, profiles  # noqa: E402
 
 
 def _bands(gain):
@@ -32,6 +32,7 @@ def win(tmp_path, monkeypatch):
     monkeypatch.setattr(profiles, "USER_PROFILES_DIR", str(tmp_path / "profiles"))
     monkeypatch.setattr(profiles, "BINDINGS_FILE", str(tmp_path / "bindings.json"))
     monkeypatch.setattr(profiles, "SYS_PROFILE_DIRS", [])
+    monkeypatch.setattr(preferences, "PREF_LAYERS_FILE", str(tmp_path / "taste.json"))
     graphs = {}
     backend = SimpleNamespace(sinks=[], meter_available=lambda: False,
                               publish_graph=graphs.__setitem__,
@@ -77,6 +78,116 @@ def _new(w, active=True):
     w._measure_win = SimpleNamespace(_minted=pid, edit_pid=pid)
     w._on_measure_closed(w._measure_win)
     return pid
+
+
+def _tips(w, undo=None, redo=None):
+    _available(w, undo is not None, redo is not None)
+    assert w.undo_btn.get_tooltip_text() == (
+        "Undo %s (Ctrl+Z)" % undo if undo else "Undo (Ctrl+Z)")
+    assert w.redo_btn.get_tooltip_text() == (
+        "Redo %s (Ctrl+Shift+Z)" % redo if redo else "Redo (Ctrl+Shift+Z)")
+
+
+def test_tooltips_follow_pending_edits_and_skip_selections(win):
+    w = win
+    _tips(w)
+    w._on_view_changed(_bands(3), True)
+    _tips(w, "Edit Filter (FL)")
+    w._undo()                      # before the timer fires
+    _tips(w, None, "Edit Filter (FL)")
+    w._on_view_changed(_bands(1), True)
+    _tips(w, None, "Edit Filter (FL)")
+    w._on_balance_changed(-1)
+    _tips(w, "Change Balance (FL)")
+    w._land_save()
+    w._on_balance_changed(-1)       # the label is not part of the snapshot
+    w._land_save()
+    w._undo()
+    _tips(w, None, "Change Balance (FL)")
+    w._redo()
+    w._load_profile(gui.CLEAN_ID)
+    _tips(w, "Change Balance (FL)")
+    w._add_target("FR")
+    _tips(w, "Create Profile “Custom EQ”")
+    w._undo()
+    _tips(w, "Change Balance (FL)", "Create Profile “Custom EQ”")
+    w._undo()
+    _tips(w, None, "Change Balance (FL)")
+
+
+def test_tooltips_keep_the_original_target(win):
+    w = win
+    w._add_target("FR")
+    _tips(w, "Add Target FR")
+    w._on_view_changed(_bands(1), False)
+    w._land_save()                 # pause while dragging a new handle
+    _tips(w, "Add Target FR")
+    w._on_view_changed(_bands(2), True)
+    w._on_tab_pick("FL")
+    _tips(w, "Add Filter (FR)")
+    w._undo()
+    _tips(w, "Add Target FR", "Add Filter (FR)")
+    w._on_tab_pick("FR")
+    w._remove_target()
+    _tips(w, "Delete Target FR")
+    _place(w, "FR", None)
+    _tips(w, "Change Output Routing")
+    w._undo()
+    _tips(w, "Delete Target FR", "Change Output Routing")
+
+
+def test_profile_names_survive_removal_and_navigation(win):
+    w = win
+    pid = _new(w, active=False)
+    _tips(w, "Create Profile “New”")
+    _delete(w, pid)
+    _tips(w, "Delete Profile “New”")
+    w._undo()
+    _tips(w, "Create Profile “New”", "Delete Profile “New”")
+    w._clone_profile(w.store.get("a"))
+    _tips(w, "Duplicate Profile “A copy”")
+    w._undo()
+    _tips(w, "Create Profile “New”", "Duplicate Profile “A copy”")
+
+
+def test_taste_and_preamp_tooltips(win):
+    w = win
+    w._on_taste_new()
+    _tips(w, "Create Taste Layer “Layer 1”")
+    w._land_save()
+    w._on_taste_view_changed(_bands(3), True)
+    _tips(w, "Add Filter in Taste Layer “Layer 1”")
+    w._land_save()
+    w.preamp_spin.set_value(-8)
+    _tips(w, "Change Preamp")
+    w._land_save()
+    w.auto_button.set_active(True)
+    _tips(w, "Enable Auto Preamp")
+    w._undo()
+    _tips(w, "Change Preamp", "Enable Auto Preamp")
+
+
+def test_coalesced_edits_have_one_label(win):
+    w = win
+    w._on_view_changed([], True)
+    _tips(w, "Delete Filter (FL)")
+    w._on_balance_changed(-1.0)
+    _tips(w, "Edit Settings")
+    w._undo()
+    _tips(w, None, "Edit Settings")
+    assert w.bands[0].gain == 1 and w.slots["FL"]["balance"] == 0
+
+
+def test_tooltips_distinguish_filter_import_and_fit(win, monkeypatch):
+    w = win
+    w._apply_rew_import([gui.eq.Band.from_dict(_bands(2)[0])])
+    _tips(w, "Import Filters (FL)")
+    w._land_save()
+    done = _queue_fit(w, monkeypatch, "a", initial=False)
+    done()
+    _tips(w, "Fit Correction")
+    w._undo()
+    _tips(w, "Import Filters (FL)", "Fit Correction")
 
 
 def test_new_and_duplicate(win):
@@ -203,17 +314,16 @@ def test_import_and_shortcuts(win, tmp_path, monkeypatch):
     dialog.emit("response", "import")
     dialog.close()
     assert w.current_pid == "b"
+    _tips(w, "Import Profile “B”")
     w._undo()
+    _tips(w, None, "Import Profile “B”")
     assert not profiles.ProfileStore().has("b") and w.current_pid == "a"
     w._redo()
     assert pdeq.pdeq_pack(profiles.ProfileStore().get("b")) == package.read_text()
 
 
-@pytest.mark.parametrize("late", [False, True])
-def test_initial_fit_belongs_to_new(win, monkeypatch, late):
+def _queue_fit(w, monkeypatch, pid, initial):
     from perdeviceeq import refit
-    w = win
-    pid = _new(w)
     callbacks = []
 
     def fit(source, **kwargs):
@@ -225,8 +335,16 @@ def test_initial_fit_belongs_to_new(win, monkeypatch, late):
         m.setattr(gui, "threading", SimpleNamespace(
             Thread=lambda target, daemon: SimpleNamespace(start=target)))
         m.setattr(gui, "GLib", SimpleNamespace(idle_add=callbacks.append))
-        w._start_profile_fit(pid, initial=True)
+        w._start_profile_fit(pid, initial=initial)
     done, = callbacks
+    return done
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_initial_fit_belongs_to_new(win, monkeypatch, late):
+    w = win
+    pid = _new(w)
+    done = _queue_fit(w, monkeypatch, pid, initial=True)
     if late:
         w._undo()
         done()
@@ -234,6 +352,7 @@ def test_initial_fit_belongs_to_new(win, monkeypatch, late):
     else:
         done()
         assert w.bands[0].gain == 4
+        _tips(w, "Create Profile “New”")
         w._undo()
         assert not w.store.has(pid)
         w._redo()
