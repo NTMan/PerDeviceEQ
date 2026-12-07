@@ -27,8 +27,6 @@ try:
 except ValueError as e:      # gi without the typelibs
     pytest.skip(str(e), allow_module_level=True)
 
-from gi.repository import Gtk  # noqa: E402
-
 from perdeviceeq import measure_window as mw  # noqa: E402
 
 M = mw.MeasureWindow
@@ -43,81 +41,63 @@ def _real(w, *names):
 
 
 def _strip_window(run_target=None, run_col=None, mic_col=0):
-    """Two declared capture columns, IN 1 and IN 2; FL and FR."""
     w = types.SimpleNamespace(
-        mic_cols=[0, 1], mic_col=mic_col, mic_ch=2,
-        ch_keys=["FL", "FR"], _meter_bars={},
+        mic_cols=[0, 1], mic_col=mic_col, mic_ch=2, _mic_gone=False,
+        ch_keys=["FL", "FR"], mic_of={0: 0},
         _run_target=run_target, _run_col=run_col)
     w._mic_labels = lambda: ["IN 1", "IN 2"]
-    w._takes_of_col = lambda c: []
     w._meter_fraction = lambda c: 0.0
-    w._on_col_pick = lambda key: None
-    w._undeclare_col = lambda col: None
-    _real(w, "_label_of_col", "_col_add_popover", "_make_chan_popup",
-          "_measuring", "_listening", "_dress_col_buttons")
+    _real(w, "_measuring", "_listening", "_can_toggle_input", "_takes_of_col")
+    w.mic_inputs = mw.MicInputs(w)
+    w.mic_inputs.sync()
     return w
 
 
-def _walk(widget):
-    yield widget
-    child = widget.get_first_child()
-    while child is not None:
-        yield from _walk(child)
-        child = child.get_next_sibling()
+def test_recording_locks_its_input_and_target_only():
+    row = _strip_window("FL", 0).mic_inputs
+    assert not row.checks[0].get_sensitive()
+    assert row.checks[1].get_sensitive()
+    assert not row.remove_buttons["FL"].get_sensitive()
+    assert set(row.assign_buttons) == {"FR"}
+    row.checks[0].set_active(False)
+    assert row.checks[0].get_active()
 
 
-def _strip_x(row):
-    return next(b for b in _walk(row) if isinstance(b, Gtk.Button)
-                and b.get_icon_name() == "window-close-symbolic")
+def test_recording_cannot_move_to_another_input():
+    row = _strip_window("FL", 0, mic_col=1).mic_inputs
+    assert set(row.assign_buttons) == {"FR"}
+    assert row.checks[1].get_sensitive()
 
 
-def _popover_targets(row):
-    add = next(b for b in _walk(row) if isinstance(b, Gtk.MenuButton)
-               and b.get_icon_name() == "tab-new-symbolic")
-    return [b.get_label() for b in _walk(add.get_popover())
-            if isinstance(b, Gtk.MenuButton)]
+def test_a_second_input_cannot_break_implicit_capture_mid_run():
+    w = _strip_window("FL", 0)
+    w.mic_cols = [0]
+    w.mic_inputs.sync()
+    assert not w.mic_inputs.checks[1].get_sensitive()
+    w._run_col = w._run_target = None
+    w.mic_inputs.refresh_actions()
+    assert w.mic_inputs.checks[1].get_sensitive()
 
 
-def test_the_x_is_dead_on_the_column_a_run_listens_on():
-    row = M._build_col_row(_strip_window(run_target="FL", run_col=0))
-    x = _strip_x(row)
-    assert not x.get_sensitive(), (
-        "the x stayed live on the column the run listens on")
-    assert x.get_tooltip_text() == "A run is listening on this capture channel"
+def test_gain_search_keeps_the_editor_on_its_input():
+    row = _strip_window(run_col=0).mic_inputs
+    assert not row.captures.get_sensitive()
+    assert not row.tabs.widget("IN 2").get_sensitive()
+    assert not any(b.get_sensitive() for b in row.checks.values())
 
 
-def test_the_x_takes_another_column_back_during_a_run():
-    row = M._build_col_row(_strip_window(run_target="FL", run_col=0,
-                                         mic_col=1))
-    assert _strip_x(row).get_sensitive()
-
-
-def test_the_x_is_live_between_runs():
-    row = M._build_col_row(_strip_window())
-    x = _strip_x(row)
-    assert x.get_sensitive()
-    assert x.get_tooltip_text().startswith("Take this capture channel back")
-
-
-def test_a_capsule_cannot_be_pointed_at_the_target_being_measured():
-    row = M._build_col_row(_strip_window(run_target="FL", run_col=0))
-    offered = _popover_targets(row)
-    assert "FL" not in offered, (
-        "the add offered to point a capsule at FL during its sweep")
-    assert offered == ["FR"]
-
-
-def test_capture_menu_tracks_profile_targets():
+def test_an_obsolete_assignment_button_cannot_move_a_target():
     w = _strip_window()
-    row = M._build_col_row(w)
-    assert _popover_targets(row) == ["FL", "FR"]
-    w.ch_keys.clear()
-    w._dress_col_buttons()
-    assert not w._col_add.get_sensitive()
-    w.ch_keys.append("FC")
-    w._dress_col_buttons()
-    assert w._col_add.get_sensitive()
-    assert _popover_targets(row) == ["FC"]
+    row = w.mic_inputs
+    old = row.assign_buttons["FR"]
+    w.mic_col = 1
+    row.sync()
+    moves = []
+    w._point_col = lambda *args: moves.append(args)
+    old.emit("clicked")
+    assert not moves
+    row.assign_buttons["FR"].emit("clicked")
+    assert moves == [(1, ["FR"])]
 
 
 def test_the_column_a_run_listens_on_is_not_taken_back():
@@ -205,7 +185,7 @@ def test_a_take_holds_its_column_from_the_press_to_the_end(monkeypatch):
     monkeypatch.setattr(mw.pw_backend, "live_device_key", lambda node: node)
     seen = []
     w = types.SimpleNamespace(
-        ch_keys=["FL", "FR"], _mapped_targets={"FL": "FL", "FR": "AUX6"},
+        mic_col=0, ch_keys=["FL", "FR"], _mapped_targets={"FL": "FL", "FR": "AUX6"},
         _play_map=lambda: {"FR": "AUX6"}, sink_node="sink", _sweep_device="sink",
         _busy=False, _loud_ack=True,
         _rebuild_ack=False, vol_spin=types.SimpleNamespace(

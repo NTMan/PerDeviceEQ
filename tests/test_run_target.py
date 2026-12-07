@@ -151,7 +151,7 @@ def test_a_run_holds_its_target_from_the_press_to_the_end(monkeypatch):
     monkeypatch.setattr(mw.pw_backend, "live_device_key", lambda node: node)
     seen = []
     w = types.SimpleNamespace(
-        ch_keys=["FL", "FR"], _mapped_targets={"FL": "FL", "FR": "AUX6"},
+        mic_col=0, ch_keys=["FL", "FR"], _mapped_targets={"FL": "FL", "FR": "AUX6"},
         _play_map=lambda: {"FR": "AUX6"}, sink_node="sink", _sweep_device="sink",
         _busy=False, _loud_ack=True,
         _rebuild_ack=False, vol_spin=_Spin(30), gain_spin=_Spin(10),

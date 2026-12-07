@@ -28,6 +28,7 @@ def _window(routes):
     src = {"id": 41, "name": "mic", "gains": [0.1, 0.5],
            "routes": routes}
     w._selected_source = lambda: src
+    w._take_gain_col = 0
     w._take_gain = 0.3
     w.mic_col = 0
     w._gain_set = {}
@@ -51,6 +52,7 @@ def test_the_pre_flight_keeps_what_it_put_on_every_column(monkeypatch):
     monkeypatch.setattr(pw_backend, "set_route_volumes",
                         lambda route, want: wrote.append(list(want)))
     w = _window(ROUTE)
+    w.mic_col = 1  # the editor moved after the press
     M._assert_capture_gain(w)
     assert wrote == [[0.3, 0.5]]
     assert w._run_gains == [0.3, 0.5], (

@@ -223,15 +223,15 @@ The target strip and sweep controls stay in reach while you scroll.
 
 1. **Pick the measurement mic** in *Measurement mic* — the input the
    sweep is captured on.
-2. **Declare the capture channels it has.** Press **+** on the strip,
-   choose a target and then the capture channel that hears it; the
-   submenu shows a live level per channel, so the answer is a knock and a
-   click. A rig has the channels a hand declared and no others: one
-   declared channel captures every target, and with several each target
-   is pointed at one. Each channel carries its own **calibration** file
-   (*Choose…* / *Change…*), and the bar on its tab is live — knock on a
-   capsule and the tab it arrives on moves, which is how you tell which
-   is which without unplugging anything.
+2. **Select microphone inputs** under *Inputs*. Watch the live meters to
+   identify each microphone. You can do this before adding any targets.
+   A single checked input records every target. With several inputs,
+   open an input tab and use **Assign** to add or move targets to it.
+   **×** removes just that assignment. Unchecking an input keeps its
+   calibration, sensitivity measurements and assignments for later.
+   Each tab has its own gain and **calibration** file. **Record via**
+   shows which input will record the current target. Click it to open
+   that input's settings.
 3. **Calibrate the sensitivity.** The button beside the gain fader walks
    that input's gain **in silence** — nothing is played — and finds the
    point where the microphone's own noise stops being buried in the

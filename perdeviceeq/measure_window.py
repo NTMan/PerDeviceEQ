@@ -39,6 +39,7 @@ from . import knee_run                               # noqa: E402
 from . import level_run                              # noqa: E402
 from . import eq                                     # noqa: E402
 from . import debug
+from .mic_inputs import MicInputs
 from .routing import RoutingCard
 from .picker import NodeMenu                       # noqa: E402
 from . import measure_core as mc                    # noqa: E402
@@ -219,9 +220,9 @@ class MeasureWindow(Adw.Window):
         self.mic_ch = 0             # the CARD's width, for the meter
         self.mic_cols = []          # columns this rig has DECLARED
         self.mic_col = None         # the declared column in view
-        self.col_tabs = None        # its strip, built with the card
+        self.mic_inputs = None
         self._takes_pending = None  # an edit on its way to the file
-        self._col_of_label = {}     # the strip speaks the card's names
+        self._input_identity = None
         self.mic_of = {}            # sink channel -> analyzed mic ch
         self.session = None         # created on first measure
         self._entered = False
@@ -284,7 +285,6 @@ class MeasureWindow(Adw.Window):
         self._knee = {}
         self.tabs = None             # the shared channel row
         self._inmeter = inmeter.InputMeter()
-        self._meter_bars = {}        # column -> [Gtk.LevelBar], since a
         self._meter_shown = {}       # column -> the dB the eye sees
         self._meter_tick = None
 
@@ -449,6 +449,7 @@ class MeasureWindow(Adw.Window):
         # carries the menu; the ellipsis cap stays so a monster ALSA
         # description never dictates the window's minimum width
         self.source_dd = source_row
+        self._source_btn = source_btn
         self.mic_picker = NodeMenu(source_btn,
                                    self._on_mic_pick,
                                    ellipsis=34,
@@ -501,7 +502,6 @@ class MeasureWindow(Adw.Window):
             GLib.Variant("(sss)", ("", "", "")))
         self._via_action.connect("activate", self._pick_sweep)
         group.add_action(self._via_action)
-        self._cap_rows = []
 
         self.play_btn = self._pult_btn(
             "media-playback-start-symbolic",
@@ -548,6 +548,7 @@ class MeasureWindow(Adw.Window):
         # and a beat is exactly the gap a tab switch falls into.
         self._gain_set = {}
         self._take_gain = None
+        self._take_gain_col = None
         # what the pre-flight put on each capture column for the run
         # under way, or None (_assert_capture_gain)
         self._run_gains = None
@@ -879,6 +880,15 @@ class MeasureWindow(Adw.Window):
         trow.set_hexpand(True)
         heading.append(trow)
         heading.append(self._via)
+        via = Gtk.Box(spacing=6)
+        self._record_label = Gtk.Label(label="Record via", css_classes=["dim-label"])
+        via.append(self._record_label)
+        self._record_input = Gtk.Label(css_classes=["heading"])
+        via.append(self._record_input)
+        via.append(Gtk.Image(icon_name="go-next-symbolic"))
+        self._record_link = Gtk.Button(child=via, css_classes=["flat"])
+        self._record_link.connect("clicked", self._focus_input)
+        heading.append(self._record_link)
         box.append(heading)
         self.ladder_area = Gtk.DrawingArea()
         self.ladder_area.set_hexpand(True)
@@ -2920,6 +2930,10 @@ class MeasureWindow(Adw.Window):
         if gone == self._mic_gone:
             return
         self._mic_gone = gone
+        if self.mic_inputs is not None and gone:
+            self.mic_inputs.inputs.popdown()
+            self.mic_inputs.assign.popdown()
+            self.mic_inputs.set_sensitive(False)
         self.mic_banner.set_revealed(gone)
         self._update_pult()
         if not gone and node:
@@ -3036,7 +3050,6 @@ class MeasureWindow(Adw.Window):
         # silence and is worth the same on every earphone measured
         # through this microphone -- there is no reason to find it twice
         self._load_knees(src)
-        self._rebuild_cal_row()
         # the rig is row context: take passports compare against
         # the SELECTED mic, so a rig switch rebuilds the rows.
         # Field-caught with the liberty profile: opened native
@@ -3217,13 +3230,7 @@ class MeasureWindow(Adw.Window):
     def _declared_cols(self):
         """Which columns of this card carry a capsule, per the hand.
 
-        The card's width is not an answer: it says how many wires
-        exist, and one microphone on a two-column card is not two
-        microphones. Presence of a per-column record IS the
-        declaration -- see measure_prefs.sane_columns, which keeps an
-        empty one for exactly this reason -- so a rig that has been
-        calibrated or walked already declares those columns and needs
-        nothing said twice.
+        Disabled inputs keep their calibration and sensitivity on disk.
         """
         src = self._selected_source()
         prof = self.mic_store.match(pw_backend.live_device_key(src["name"])) if src else None
@@ -3239,31 +3246,36 @@ class MeasureWindow(Adw.Window):
         by_name = dict(self._stored_takes())
         for key in keys:
             by_name[key] = col
-        self._takes_pending = by_name
         if col not in self.mic_cols:
             self.mic_cols = sorted(self.mic_cols + [col])
         self.mic_col = col
-        self._persist_mic(by_hand=True)
-        self._takes_pending = None
-        self._recompute_mic()
-        self._rebuild_map_slots()
-        # a target heard through another column is a passport walked
-        # through another wire
-        self._sync_level_fader()
-        self._update_pult()
+        self._save_inputs(by_name)
+
+    def _unassign_target(self, key):
+        if len(self.mic_cols) < 2 or self._measuring(key):
+            return
+        by_name = dict(self._stored_takes())
+        by_name.pop(key, None)
+        self._save_inputs(by_name)
 
     def _undeclare_col(self, col):
-        """And takes it back. The record goes with it, calibration and
-        sensitivity included: his call, and the price is one file to
-        re-choose and one ladder to re-walk."""
+        """Disconnect an input without discarding its calibration or gain."""
         if col not in self.mic_cols or self._listening(col):
             return
         self.mic_cols = [c for c in self.mic_cols if c != col]
-        self.cal.pop(col, None)
-        self.mic_col = self.mic_cols[0] if self.mic_cols else None
-        self._persist_mic(by_hand=True)
+        if self.mic_col == col:
+            self.mic_col = self.mic_cols[0] if self.mic_cols else None
+        self._save_inputs()
+
+    def _save_inputs(self, by_name=None):
+        self._takes_pending = by_name
+        try:
+            self._persist_mic(by_hand=True)
+        finally:
+            self._takes_pending = None
         self._recompute_mic()
         self._rebuild_map_slots()
+        # Level maps depend on the physical input used for each target.
         self._sync_level_fader()
         self._update_pult()
 
@@ -3300,14 +3312,17 @@ class MeasureWindow(Adw.Window):
         because that is what everyone calls those."""
         src = self._selected_source() or {}
         names = list(src.get("channels") or [])
-        if len(names) == self.mic_ch and self.mic_ch > 2:
-            return names
+        if len(names) == self.mic_ch and self.mic_ch > 1:
+            # Tabs are keyed by label. Some interfaces repeat UNKNOWN.
+            duplicates = {n for n in set(names) if names.count(n) > 1}
+            return [f"{name} ({i + 1})" if name in duplicates else name
+                    for i, name in enumerate(names)]
         if not self.mic_ch:
             return []
         if self.mic_ch == 1:
             return ["Mono"]
         if self.mic_ch == 2:
-            return names if len(names) == 2 else ["L", "R"]
+            return ["L", "R"]
         return ["Column %d" % i for i in range(self.mic_ch)]
 
     def _mic_of_map(self):
@@ -3593,244 +3608,79 @@ class MeasureWindow(Adw.Window):
                 self.mic_group.add(r)
 
     def _rebuild_map_slots(self):
-        """Refresh the capture channels and their calibration rows."""
+        """Keep the Inputs popover open while the user checks several inputs."""
         grp = getattr(self, "mic_group", None)
         if grp is None:
             return
-        # EACH REMOVES ITS OWN. The cal rows belong to
-        # _rebuild_cal_row, which has three callers and must clear
-        # them wherever it runs; this one owns the column picker. They
-        # were both clearing both, so the second pass asked the group
-        # to drop a row it no longer held and Adw said so in the
-        # terminal -- a warning nobody planned is one that will hide a
-        # real one later.
-        for row in getattr(self, "_cap_rows", []):
-            if row.get_parent() is not None:
-                grp.remove(row)
-        self._cap_rows = []
-        # THE DECLARED COLUMNS ARE THE PICKER. The row that used to
-        # stand here asked which single channel the microphone arrives
-        # on -- one answer for the whole rig, re-asked every session
-        # and never written down. A card's wires are not the question:
-        # which of them carry a capsule is, and only a hand knows it.
-        if self.mic_ch:
-            row = self._build_col_row()
-            grp.add(row)
-            self._cap_rows.append(row)
+        src = self._selected_source() or {}
+        identity = ((src.get("name"), src.get("id"), tuple(self._mic_labels()))
+                    if self.mic_ch else None)
+        if identity != self._input_identity:
+            if self.mic_inputs is not None:
+                grp.remove(self.mic_inputs)
+            self._input_identity = identity
+            self.mic_inputs = MicInputs(self) if identity else None
+            if self.mic_inputs is not None:
+                grp.add(self.mic_inputs)
+        if self.mic_inputs is not None:
+            self.mic_inputs.set_sensitive(not self._mic_gone)
+            self.mic_inputs.sync()
         self.cal_group = grp
         self._rebuild_cal_row()
         self._dress_act_row()
 
-    def _build_col_row(self):
-        """The strip of declared columns, with the door to declare one
-        more and the one that takes the shown one back."""
-        row = Adw.PreferencesRow()
-        row.set_activatable(False)
-        box = Gtk.Box(spacing=6)
-        for side in ("start", "end"):
-            getattr(box, "set_margin_" + side)(12)
-        box.set_margin_top(6)
-        box.set_margin_bottom(6)
-        bar = Gtk.Box(spacing=0)
-        bar.set_valign(Gtk.Align.CENTER)
-        self.col_tabs = chantabs.ChannelTabs(bar, self._on_col_pick)
-        labels = self._mic_labels()
-        keys = [labels[c] if c < len(labels) else "Column %d" % c
-                for c in self.mic_cols]
-        self._col_of_label = dict(zip(keys, self.mic_cols))
-        partner = {}
-        for lab, c in self._col_of_label.items():
-            got = self._takes_of_col(c)
-            partner[lab] = ", ".join(got) if got else "captures nothing"
-        self.col_tabs.rebuild(
-            keys, partner=partner,
-            selected=(self._label_of_col(self.mic_col)
-                      if self.mic_col is not None else None),
-            meters=True)
-        # every tab's bar is registered, not just the chosen one:
-        # the job here is FINDING a microphone, and that is done by
-        # tapping a capsule and watching the tabs one has not picked
-        for lab, mb in self.col_tabs.meters():
-            col = self._col_of_label.get(lab)
-            if col is not None:
-                self._meter_bars.setdefault(col, []).append(mb)
-                mb.set_value(self._meter_fraction(col))
-        box.append(bar)
-        if not self.mic_cols:
-            # the card is there and nothing has been said about it yet,
-            # which is a state to invite out of, not to report
-            lab = Gtk.Label(label="no capture channel assigned yet",
-                            xalign=0.0)
-            lab.add_css_class("dim-label")
-            lab.set_valign(Gtk.Align.CENTER)
-            box.append(lab)
-        end = Gtk.Box(spacing=6, hexpand=True,
-                      valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
-        box.append(end)
-        # the same icon the targets' strip has used since the main
-        # window: one gesture, one glyph
-        rm = Gtk.Button(icon_name="window-close-symbolic",
-                        valign=Gtk.Align.CENTER)
-        rm.add_css_class("flat")
-        rm.connect("clicked", lambda _b: self._undeclare_col(
-            self.mic_col))
-        end.append(rm)
-        self._col_rm = rm
-        add = Gtk.MenuButton(icon_name="tab-new-symbolic",
-                             valign=Gtk.Align.CENTER)
-        add.add_css_class("flat")
-        add.set_tooltip_text(
-            "Say which capture channel captures which target. Knock "
-            "on the capsule and watch which channel moves. With one "
-            "capture channel in use it captures every target and "
-            "there is nothing to say.")
-        end.append(add)
-        self._col_add = add
-        self._dress_col_buttons()
-        row.set_child(box)
-        return row
-
-    def _dress_col_buttons(self):
-        """The x answers for the column in view, the add for every
-        target, and both for the run's input route: the column it
-        listens on cannot be taken back, and its target cannot be
-        pointed at another one. Run at the build, at the start and the
-        end of a run (_set_row_sensitive), and when another column is
-        brought into view."""
-        rm = getattr(self, "_col_rm", None)
-        if rm is not None:
-            held = self._listening(self.mic_col)
-            rm.set_sensitive(self.mic_col is not None and not held)
-            rm.set_tooltip_text(
-                "A run is listening on this capture channel" if held
-                else "Take this capture channel back. Its calibration "
-                "and its measured sensitivity go with it.")
-        add = getattr(self, "_col_add", None)
-        if add is not None:
-            targets = [key for key in self.ch_keys if not self._measuring(key)]
-            add.set_sensitive(bool(self.mic_ch and targets))
-            add.set_popover(self._col_add_popover(targets))
-
     def _listening(self, col):
-        """A take, a level walk or a ladder is listening on this
-        capture column now. Its input route: taken back mid-take, the
-        column left the take stored with no calibration; a ladder
-        walking it wrote its answer to a column that was gone."""
         return col is not None and col == self._run_col
 
-    def _label_of_col(self, col):
-        labels = self._mic_labels()
-        if col is None:
-            return None
-        return (labels[col] if col < len(labels)
-                else "Column %d" % col)
+    def _can_toggle_input(self, col):
+        if self._mic_gone or self._listening(col):
+            return False
+        if self._run_col is not None and self._run_target is None:
+            return False
+        # Enabling a second capsule would cancel the implicit assignment
+        # of the only input in the middle of a recording.
+        return not (self._run_target is not None and len(self.mic_cols) == 1
+                    and col not in self.mic_cols)
 
-    def _on_col_pick(self, key):
-        col = self._col_of_label.get(key)
-        if col is None or col == self.mic_col:
+    def _dress_col_buttons(self):
+        if self.mic_inputs is not None:
+            self.mic_inputs.refresh_actions()
+
+    def _on_col_pick(self, col):
+        if (col not in self.mic_cols or col == self.mic_col
+                or (self._run_col is not None and self._run_target is None)):
             return
         self.mic_col = col
         self._rebuild_cal_row()
         self._dress_col_buttons()
         self._update_pult()
 
-    def _col_add_popover(self, targets):
-        """Build the live channel meters only when a target opens."""
-        pop = Gtk.Popover()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        for side in ("start", "end", "top", "bottom"):
-            getattr(box, "set_margin_" + side)(6)
-        for key in targets:
-            mb = Gtk.MenuButton(label=key)
-            mb.add_css_class("flat")
-            mb.set_direction(Gtk.ArrowType.RIGHT)
-            mb.set_create_popup_func(self._make_chan_popup(mb, pop, key))
-            box.append(mb)
-        sw = Gtk.ScrolledWindow()
-        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sw.set_propagate_natural_height(True)
-        sw.set_max_content_height(420)
-        sw.set_child(box)
-        pop.set_child(sw)
-        return pop
+    def _focus_input(self, *_):
+        if self._busy or self._mic_gone:
+            return
+        if self.mic_inputs is None:
+            self._source_btn.grab_focus()
+            self._source_btn.popup()
+        else:
+            self.mic_inputs.focus_input(self.mic_of.get(self._selected_ch))
 
-    def _make_chan_popup(self, mb, parent, key):
-        """Fill a target's submenu the moment it is opened.
-
-        A LIVE LEVEL PER CHANNEL, which is what a submenu is usually
-        too dumb to carry: knock on the capsule and watch which row
-        moves, without leaving the choice you are making. Built here
-        rather than up front so sixteen bars exist only while they are
-        being looked at, and unregistered when the submenu closes.
-        """
-        def fill(_mb):
-            sub = Gtk.Popover()
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
-                          spacing=6)
-            for side in ("start", "end", "top", "bottom"):
-                getattr(box, "set_margin_" + side)(6)
-            labels = self._mic_labels()
-            by_name = self._stored_takes()
-            lone = (self.mic_cols[0] if len(self.mic_cols) == 1
-                    else None)
-            mine = []
-            for c in range(self.mic_ch):
-                b = Gtk.Button()
-                b.add_css_class("flat")
-                inner = Gtk.Box(spacing=12)
-                name = (labels[c] if c < len(labels)
-                        else "Column %d" % c)
-                if c == lone:
-                    # THE RULE, said where it applies: one capture
-                    # channel in use captures every target, so this
-                    # row is already the answer
-                    name = "%s \u2713 (the only one in use)" % name
-                elif by_name.get(key) == c:
-                    name = "%s \u2713" % name
-                lbl = Gtk.Label(label=name, xalign=0.0)
-                lbl.set_hexpand(True)
-                inner.append(lbl)
-                bar = self._meter_bar(c)
-                mine.append((c, bar))
-                inner.append(bar)
-                b.set_child(inner)
-                b.connect("clicked", self._make_take_cb(parent, c, key))
-                box.append(b)
-            sw = Gtk.ScrolledWindow()
-            sw.set_policy(Gtk.PolicyType.NEVER,
-                          Gtk.PolicyType.AUTOMATIC)
-            sw.set_propagate_natural_height(True)
-            sw.set_max_content_height(420)
-            sw.set_child(box)
-            sub.set_child(sw)
-            sub.connect("closed", lambda _p: self._drop_meters(mine))
-            mb.set_popover(sub)
-        return fill
-
-    def _drop_meters(self, pairs):
-        """A closed submenu's bars stop being painted.
-
-        They would not raise on a set_value after their popover is
-        gone, so nothing would prune them: the registry would grow by
-        sixteen every time a submenu was opened.
-        """
-        for col, bar in pairs:
-            bars = [b for b in self._meter_bars.get(col, [])
-                    if b is not bar]
-            if bars:
-                self._meter_bars[col] = bars
-            else:
-                self._meter_bars.pop(col, None)
-
-    def _make_take_cb(self, pop, col, key):
-        def cb(btn):
-            sub = btn.get_ancestor(Gtk.Popover)
-            if sub is not None:
-                sub.popdown()
-            pop.popdown()
-            if key in self.ch_keys and not self._measuring(key):
-                self._point_col(col, [key])
-        return cb
+    def _dress_record(self, target):
+        self._record_link.set_visible(bool(target))
+        self._record_link.set_sensitive(not self._busy and not self._mic_gone
+                                        and bool(self.mic_inputs or self.sources))
+        col = self.mic_of.get(self._selected_ch)
+        labels = self.mic_inputs.labels if self.mic_inputs is not None else []
+        name = labels[col] if col is not None and 0 <= col < len(labels) else None
+        self._record_label.set_visible(bool(name))
+        if self.mic_inputs is None:
+            prompt = "Choose mic…"
+        elif not self.mic_cols:
+            prompt = "Select inputs…"
+        else:
+            prompt = "Assign input…"
+        self._record_input.set_text(name or prompt)
+        tip = "Show microphone settings for " + name if name else "Set up the microphone input"
+        self._record_link.set_tooltip_text(tip)
 
     def _build_status(self):
         """The header reports progress without adding a control."""
@@ -3988,39 +3838,8 @@ class MeasureWindow(Adw.Window):
         return min(1.0, max(0.0, (db - lo) / (0.0 - lo)))
 
     def _paint_meters(self):
-        """Every bar showing a channel, wherever it is drawn.
-
-        A LIST per channel, not one bar: the picker offers the same
-        channel under every target, so one channel can be on screen
-        four times at once, and a single-bar registry would leave
-        three of them frozen while the fourth moved.
-        """
-        for ch, bars in list(self._meter_bars.items()):
-            live = []
-            for bar in bars:
-                try:
-                    bar.set_value(self._meter_fraction(ch))
-                    live.append(bar)
-                except Exception:                       # noqa: BLE001
-                    pass
-            if live:
-                self._meter_bars[ch] = live
-            else:
-                self._meter_bars.pop(ch, None)
-
-    def _meter_bar(self, col):
-        """A bar for a capture channel, registered so it stays live."""
-        bar = Gtk.LevelBar()
-        bar.set_min_value(0.0)
-        bar.set_max_value(1.0)
-        bar.set_size_request(90, -1)
-        bar.set_valign(Gtk.Align.CENTER)
-        bar.set_value(self._meter_fraction(col))
-        self._meter_bars.setdefault(col, []).append(bar)
-        return bar
-
-
-
+        if self.mic_inputs is not None:
+            self.mic_inputs.paint()
 
     def _open_cal_manager(self):
         """The cal history, reified the HIG way: a boxed list in
@@ -4429,7 +4248,7 @@ class MeasureWindow(Adw.Window):
         self._sync_relevel()
         self._sync_level_fader()
         self._ladder_repaint()
-        self._rebuild_map_slots()
+        self._dress_act_row()
         self._refresh_gain()
         self._rebuild_page()
         self._update_pult()
@@ -4564,10 +4383,10 @@ class MeasureWindow(Adw.Window):
         nid = src.get("id")
         if nid is None:
             return
-        if self.mic_col is None:
+        if self._take_gain_col is None:
             return
         try:
-            self._run_gains = self._write_gain(src, self.mic_col,
+            self._run_gains = self._write_gain(src, self._take_gain_col,
                                                self._take_gain)
         except Exception as e:
             debug.log("capture gain: %s" % e)
@@ -5026,6 +4845,7 @@ class MeasureWindow(Adw.Window):
         # Only the actions that start a sweep require both.
         target = self._key_of(self._selected_ch)
         mapped = target in self._mapped_targets
+        self._dress_record(target)
         for i, key in enumerate(self.ch_keys):
             btn = self.tabs.widget(key)
             if btn is None:
@@ -5256,6 +5076,7 @@ class MeasureWindow(Adw.Window):
         # the session only witnesses" -- and _write_gain's docstring
         # already lists a pre-flight before a sweep among its callers.
         # Only the caller was missing.
+        self._take_gain_col = self.mic_col
         self._take_gain = self.gain_spin.get_value() / 100.0
         self._stop_asked = False
         self._walk_why = None
@@ -5705,9 +5526,7 @@ class MeasureWindow(Adw.Window):
                 self.routing.popup.popdown()
             self.routing.panel.set_sensitive(on)
             self._via_picker.set_sensitive(on)
-        # the + and the x beside the tabs answer for the target a run
-        # is measuring, the capture strip's for the column it listens
-        # on, and a run has just started or ended
+        # Protect the target and its capture input for the duration of a run.
         self._dress_add_button()
         self._dress_col_buttons()
 
@@ -5941,6 +5760,14 @@ class MeasureWindow(Adw.Window):
                                           chosen=chosen):
             return
         chans = {str(c): {} for c in self.mic_cols}
+        for k, old in (existing or {}).get("columns", {}).items():
+            if k in chans or not k.isdigit():
+                continue
+            if int(k) >= self.mic_ch:
+                # A narrower device configuration can hide existing inputs.
+                chans[k] = {n: v for n, v in old.items() if n != "takes"}
+            else:
+                chans[k] = {"disabled": True}
         by_name = (self._takes_pending if self._takes_pending is not None
                    else self._stored_takes())
         # THE PROFILE IN FRONT OF THE RIG DECIDES NOTHING HERE. This
@@ -5954,7 +5781,7 @@ class MeasureWindow(Adw.Window):
         rest = sorted(k for k in by_name if k not in self.ch_keys)
         for key in list(self.ch_keys) + rest:
             col = by_name.get(key)
-            if col in self.mic_cols:
+            if str(col) in chans:
                 chans[str(col)].setdefault("takes", []).append(key)
         for k, path in cal.items():
             chans.setdefault(str(k), {})["cal"] = path

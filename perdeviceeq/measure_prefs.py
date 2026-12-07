@@ -121,20 +121,14 @@ def sane_columns(body):
     lifetime. A new per-column setting is then one line here rather
     than a second dictionary to keep in step with this one.
 
-    A RECORD MAY BE EMPTY, and an empty one is not noise: its
-    PRESENCE is the declaration that this column is in use. The app
-    cannot know how many of a card's columns carry a capsule -- one
-    microphone on a two-column card is not two microphones -- so the
-    hand says, once, and this is where the saying is kept. An empty
-    record used to be dropped here, which would have thrown the
-    declaration away on the next load.
+    An empty record still declares an active input. Only an explicit
+    disabled flag takes it out of use, keeping its settings for later.
 
     `takes` names the profile channels this column captures, by their
     own names. It belongs to the SOURCE and not to the earphone: which
     capsule sits in which ear is a fact about the rig, so changing the
-    earphone must not disturb it. Only stated when there is something
-    to state -- with one declared column there is nothing to choose and
-    nothing is written.
+    earphone must not disturb it. A single active input implicitly
+    records every target without overwriting explicit assignments.
     """
     out = {}
     if not isinstance(body, dict):
@@ -143,6 +137,8 @@ def sane_columns(body):
         if not isinstance(v, dict):
             continue
         rec = {}
+        if v.get("disabled") is True:
+            rec["disabled"] = True
         if v.get("cal"):
             rec["cal"] = str(v["cal"])
         knee = sane_knee(v.get("knee"))
@@ -324,17 +320,14 @@ class MicProfileStore:
         return (p["columns"].get(str(channel)) or {}).get("knee")
 
     def columns_of(self, pid):
-        """Which columns this rig has DECLARED, as ints, in order.
-
-        Presence is the declaration -- see sane_columns. A card's
-        width is not an answer to this: it says how many wires exist,
-        not how many carry a capsule, and only a hand knows that.
-        """
+        """Active microphone inputs, including legacy empty records."""
         p = self.profiles.get(pid)
         if not p:
             return []
         out = []
-        for k in p["columns"]:
+        for k, rec in p["columns"].items():
+            if rec.get("disabled"):
+                continue
             try:
                 out.append(int(k))
             except (TypeError, ValueError):
