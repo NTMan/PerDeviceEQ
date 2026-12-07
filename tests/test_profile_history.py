@@ -395,6 +395,43 @@ def _close_measure(measure):
         ctx.iteration(False)
 
 
+def test_measure_takes_chevron(win):
+    from perdeviceeq.measure_session import TakeRecord
+
+    _enable_measure(win)
+    win._edit_profile(win.store.get("a"))
+    m = win._measure_win
+    page = m._page
+    button, rev = page["chevron"], page["takes_rev"]
+    assert not button.get_visible()
+    m._on_takes_face()
+    assert rev.get_reveal_child()
+
+    freqs = m.session.freqs
+    m.session.adopt_take("FL", TakeRecord(
+        1, "FL", freqs, freqs * 0, delay_ms=0, snr_db=45, peak_dbfs=-3,
+        clipped=0, repaired=0, wav_path=None))
+    m._rebuild_page()
+    assert isinstance(button, Gtk.Button) and button.get_visible()
+    assert button.has_css_class("flat") and button.get_focusable()
+    assert button.get_icon_name() == "pan-up-symbolic"
+    assert button.get_tooltip_text() == "Collapse Takes"
+    button.emit("clicked")
+    assert not rev.get_reveal_child()
+    assert button.get_icon_name() == "pan-down-symbolic"
+    assert button.get_tooltip_text() == "Expand Takes"
+    assert page["graph_box"].get_visible()
+    m._rebuild_page()
+    assert not rev.get_reveal_child()
+    m._on_takes_face()
+    assert rev.get_reveal_child() and button.get_icon_name() == "pan-up-symbolic"
+
+    m.session.discard("FL", 1)
+    m._rebuild_page()
+    assert not button.get_visible()
+    _close_measure(m)
+
+
 def test_custom_eq_survives_opening_and_closing_measure(win):
     w = win
     _enable_measure(w)

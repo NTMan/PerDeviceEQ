@@ -1392,27 +1392,23 @@ class MeasureWindow(Adw.Window):
         # keeps ONE job -- dividing the cal groups
         lb.set_show_separators(False)
         lb.set_selection_mode(Gtk.SelectionMode.NONE)
-        face = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
-                       spacing=6)
-        for side in ("top", "bottom", "start", "end"):
-            getattr(face, "set_margin_" + side)(12)
-        trow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,
-                       spacing=6)
-        title = Gtk.Label(xalign=0.0)
+        face = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                       margin_top=6, margin_bottom=6)
+        # Allow the flat button to extend beyond the graph's inset.
+        # Keep the title padded even when there are no takes to reveal.
+        trow = Gtk.Box(spacing=6, margin_start=12, margin_end=3)
+        title = Gtk.Label(xalign=0.0, margin_top=6, margin_bottom=6)
         title.add_css_class("heading")
         trow.append(title)
-        header = Gtk.Label(xalign=0.0)
+        header = Gtk.Label(xalign=0.0, wrap=True)
         header.add_css_class("dim-label")
         header.add_css_class("caption")
         header.set_hexpand(True)
         trow.append(header)
-        chev = Gtk.Image.new_from_icon_name("pan-up-symbolic")
-        chev.set_valign(Gtk.Align.CENTER)
-        # born hidden: a fresh session opens with zero takes and
-        # _refresh_takes is not called until something changes
-        # (field round five caught the gap), so the initial
-        # state must not promise a fold either
-        chev.set_visible(False)
+        chev = Gtk.Button(css_classes=["flat"], valign=Gtk.Align.CENTER,
+                          visible=False)
+        chev.update_property([Gtk.AccessibleProperty.LABEL], ["Takes"])
+        chev.connect("clicked", self._on_takes_face)
         trow.append(chev)
         face.append(trow)
         # the face follows the channel tabs, so its button asks
@@ -1423,6 +1419,9 @@ class MeasureWindow(Adw.Window):
         # the gate lives on the WRAPPER now: hiding the canvas
         # inside it left the overlay visible and the face blank
         graph_box.set_visible(False)
+        graph_box.set_margin_start(12)
+        graph_box.set_margin_end(12)
+        graph_box.set_margin_bottom(6)
         face.append(graph_box)
         # the legend's hands: hover lights a name, a click pins
         # it. A hit CLAIMS the sequence so the face's own click
@@ -1444,7 +1443,6 @@ class MeasureWindow(Adw.Window):
         rev.set_transition_type(
             Gtk.RevealerTransitionType.SLIDE_DOWN)
         rev.set_transition_duration(200)
-        rev.set_reveal_child(True)
         lb.set_header_func(self._take_header)
         rev.set_child(lb)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -1455,7 +1453,6 @@ class MeasureWindow(Adw.Window):
         # is being walked, the takes come after
         col.append(self._build_ladder_card())
         col.append(card)
-        self._takes_open = True
         self._hl = cv.Highlight()
         self._face = None
         self._win = (-80.0, 0.0)
@@ -1466,17 +1463,19 @@ class MeasureWindow(Adw.Window):
                       "takes_list": lb,
                       "takes_rev": rev, "card": card,
                       "chevron": chev, "take_rows": []}
+        self._set_takes_open(True)
         return col
 
+    def _set_takes_open(self, opened):
+        self._page["takes_rev"].set_reveal_child(opened)
+        button = self._page["chevron"]
+        button.set_icon_name("pan-up-symbolic" if opened else "pan-down-symbolic")
+        button.set_tooltip_text("Collapse Takes" if opened else "Expand Takes")
+        button.update_state([Gtk.AccessibleState.EXPANDED], [int(opened)])
+
     def _on_takes_face(self, *_):
-        if not self._page["take_rows"]:
-            return
-        self._takes_open = not self._takes_open
-        self._page["chevron"].set_from_icon_name(
-            "pan-up-symbolic" if self._takes_open
-            else "pan-down-symbolic")
-        self._page["takes_rev"].set_reveal_child(
-            self._takes_open)
+        if self._page["take_rows"]:
+            self._set_takes_open(not self._page["takes_rev"].get_reveal_child())
 
     def _conf_curves(self, freqs, mag, thd, h2, h3, noise):
         """The confession as LEVELS on the response's own axis:
