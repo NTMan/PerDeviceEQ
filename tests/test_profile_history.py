@@ -967,3 +967,19 @@ def test_measure_card_follows_its_own_device_and_clears_stale_selections(win):
     w._undo()
     assert not w.store.pins_for("two")
     assert w.node == "one" and w.graphs["one"] == before
+
+
+def test_adding_the_last_target_keeps_focus_in_the_card(win):
+    w = win
+    _enable_measure(w)
+    keys = gui.eq.TARGETS[:-1]
+    w.store.save_user({"id": "b", "name": "Multi", "ch_keys": keys,
+                       "channels": {k: {"bands": []} for k in keys}})
+    w._edit_profile(w.store.get("b"))
+    m = w._measure_win
+    m._add_btn.grab_focus()
+    m.activate_action("measure.pair-add", GLib.Variant("s", gui.eq.TARGETS[-1]))
+    assert not m._add_btn.get_sensitive()
+    assert m.get_focus() is m.tabs.widget(m.tabs.selected)
+    assert m.tabs.keys == gui.eq.TARGETS
+    _close_measure(m)

@@ -215,11 +215,14 @@ measurement mic for speakers, plus its per-capsule calibration files.
 
 Mount the device on the rig, then open the profile picker on the output
 you are correcting and press **+** (New) — editing an existing profile
-opens the same window on the profile's *own* device. Start with the targets in
-the header. A new profile starts with the output's named positions. On
-an AUX-only device, use **+** to add targets such as FL and FR. **×**
-removes a target with no takes. Enter a name above the microphone.
-The target strip and sweep controls stay in reach while you scroll.
+opens the same window on the profile's *own* device. Enter a name above
+the microphone. A new profile starts with the output's named positions.
+On an AUX-only device, use **+** on the **Target** card to add targets
+such as FL and FR. **×** removes an empty target.
+
+In a wide window, the profile name and **Target** stay above the two
+scrolling columns. In a narrow window, **Target** follows **Output** and
+stays below the header as you scroll through takes.
 
 1. **Pick the measurement mic** in *Measurement mic* — the input the
    sweep is captured on.
@@ -248,7 +251,7 @@ The target strip and sweep controls stay in reach while you scroll.
    even when another profile is playing. The profile's targets stay
    unchanged. After closing Measure, **Undo** in the main window
    reverses a group assignment in one step.
-5. **Choose a target** in the header. If the tabs overflow, the menu
+5. **Choose a tab** on the **Target** card. If the tabs overflow, the menu
    lists all targets in the profile. You can inspect and delete takes
    even when the target has no output or microphone. Assign both before
    starting a sweep. **Sweep via** shows the output assigned to this

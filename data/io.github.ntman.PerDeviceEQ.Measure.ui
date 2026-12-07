@@ -8,11 +8,13 @@
     <child type="top">
       <object class="AdwHeaderBar" id="header_bar">
         <property name="title-widget">
+          <object class="GtkBox" id="report"/>
+        </property>
+        <child type="end">
           <object class="GtkBox" id="transport">
             <property name="spacing">6</property>
-            <property name="hexpand">true</property>
           </object>
-        </property>
+        </child>
       </object>
     </child>
     <child type="top">
@@ -32,38 +34,77 @@
           <object class="AdwLayout">
             <property name="name">narrow</property>
             <property name="content">
-              <object class="GtkScrolledWindow">
+              <object class="GtkScrolledWindow" id="single_scroll">
                 <property name="vexpand">true</property>
                 <property name="hscrollbar-policy">never</property>
                 <child>
-                  <object class="AdwClamp">
-                    <property name="maximum-size">760</property>
-                    <property name="margin-top">12</property>
-                    <property name="margin-bottom">12</property>
-                    <property name="margin-start">12</property>
-                    <property name="margin-end">12</property>
+                  <object class="AdwClamp" id="single_content">
+                    <property name="maximum-size">772</property>
+                    <property name="margin-start">6</property>
+                    <property name="margin-end">6</property>
                     <child>
                       <object class="GtkBox">
                         <property name="orientation">vertical</property>
-                        <property name="spacing">18</property>
+                        <property name="spacing">12</property>
+                        <property name="margin-top">12</property>
+                        <property name="margin-bottom">12</property>
                         <child>
-                          <object class="AdwLayoutSlot">
-                            <property name="id">profile</property>
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">18</property>
+                            <property name="margin-start">6</property>
+                            <property name="margin-end">6</property>
+                            <child>
+                              <object class="AdwLayoutSlot">
+                                <property name="id">profile</property>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="AdwLayoutSlot">
+                                <property name="id">mic</property>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="AdwLayoutSlot">
+                                <property name="id">ring</property>
+                              </object>
+                            </child>
                           </object>
                         </child>
+                        <!-- Reserve the card's height even when it follows the viewport. -->
                         <child>
-                          <object class="AdwLayoutSlot">
-                            <property name="id">mic</property>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="AdwLayoutSlot">
-                            <property name="id">ring</property>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="AdwLayoutSlot">
-                            <property name="id">channel</property>
+                          <object class="GtkOverlay" id="target_section">
+                            <child>
+                              <object class="GtkBox">
+                                <property name="orientation">vertical</property>
+                                <property name="spacing">12</property>
+                                <child>
+                                  <object class="GtkBox" id="target_space"/>
+                                </child>
+                                <child>
+                                  <object class="AdwLayoutSlot">
+                                    <property name="id">channel</property>
+                                    <property name="margin-start">6</property>
+                                    <property name="margin-end">6</property>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                            <child type="overlay">
+                              <object class="GtkBox" id="target_overlay">
+                                <style><class name="background"/></style>
+                                <child>
+                                  <object class="AdwLayoutSlot">
+                                    <property name="id">targets</property>
+                                    <property name="hexpand">true</property>
+                                    <property name="margin-top">6</property>
+                                    <property name="margin-bottom">6</property>
+                                    <property name="margin-start">6</property>
+                                    <property name="margin-end">6</property>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
                           </object>
                         </child>
                       </object>
@@ -80,66 +121,82 @@
             <property name="name">wide</property>
             <property name="content">
               <object class="GtkBox">
-                <property name="spacing">18</property>
-                <!-- equal halves, ALWAYS: natural widths change
-                     when the takes fold (hidden rows stop counting)
-                     and the columns would breathe with every click
-                     of the accordion -->
+                <!-- Keep the columns equal when the takes fold. -->
                 <property name="homogeneous">true</property>
-                <!-- 6 here and 6 inside each column put a card 12
-                     from the window's edge, as the narrow layout
-                     does; the inner 6 is the cards' shadow air,
-                     which the column viewports would clip -->
-                <property name="margin-top">6</property>
+                <property name="spacing">12</property>
+                <property name="margin-top">12</property>
                 <property name="margin-bottom">6</property>
                 <property name="margin-start">6</property>
+                <property name="margin-end">6</property>
                 <child>
-                  <object class="GtkScrolledWindow">
-                    <property name="hscrollbar-policy">never</property>
+                  <object class="GtkBox">
+                    <property name="orientation">vertical</property>
+                    <property name="spacing">12</property>
                     <child>
-                      <object class="GtkBox">
-                        <property name="orientation">vertical</property>
-                        <property name="spacing">18</property>
-                        <property name="valign">start</property>
-                        <property name="margin-top">6</property>
-                        <property name="margin-bottom">6</property>
+                      <object class="AdwLayoutSlot" id="wide_profile">
+                        <property name="id">profile</property>
                         <property name="margin-start">6</property>
                         <property name="margin-end">6</property>
-                    <child>
-                      <object class="AdwLayoutSlot">
-                        <property name="id">profile</property>
                       </object>
                     </child>
                     <child>
-                      <object class="AdwLayoutSlot">
-                        <property name="id">mic</property>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="AdwLayoutSlot">
-                        <property name="id">ring</property>
-                      </object>
-                    </child>
+                      <object class="GtkScrolledWindow">
+                        <property name="vexpand">true</property>
+                        <property name="hscrollbar-policy">never</property>
+                        <child>
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">18</property>
+                            <property name="valign">start</property>
+                            <property name="margin-top">6</property>
+                            <property name="margin-bottom">6</property>
+                            <property name="margin-start">6</property>
+                            <property name="margin-end">6</property>
+                            <child>
+                              <object class="AdwLayoutSlot">
+                                <property name="id">mic</property>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="AdwLayoutSlot">
+                                <property name="id">ring</property>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
                       </object>
                     </child>
                   </object>
                 </child>
                 <child>
-                  <object class="GtkScrolledWindow">
-                    <property name="hexpand">true</property>
-                    <property name="vexpand">true</property>
-                    <property name="hscrollbar-policy">never</property>
+                  <object class="GtkBox">
+                    <property name="orientation">vertical</property>
+                    <property name="spacing">12</property>
                     <child>
-                      <object class="GtkBox">
-                        <property name="orientation">vertical</property>
-                        <property name="spacing">18</property>
-                        <property name="margin-top">6</property>
-                        <property name="margin-bottom">6</property>
+                      <object class="AdwLayoutSlot" id="wide_targets">
+                        <property name="id">targets</property>
                         <property name="margin-start">6</property>
-                        <property name="margin-end">12</property>
+                        <property name="margin-end">6</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkScrolledWindow">
+                        <property name="vexpand">true</property>
+                        <property name="hscrollbar-policy">never</property>
                         <child>
-                          <object class="AdwLayoutSlot">
-                            <property name="id">channel</property>
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">18</property>
+                            <property name="valign">start</property>
+                            <property name="margin-top">6</property>
+                            <property name="margin-bottom">6</property>
+                            <property name="margin-start">6</property>
+                            <property name="margin-end">6</property>
+                            <child>
+                              <object class="AdwLayoutSlot">
+                                <property name="id">channel</property>
+                              </object>
+                            </child>
                           </object>
                         </child>
                       </object>
@@ -192,6 +249,29 @@
             <property name="hexpand">true</property>
           </object>
         </child>
+        <child type="targets">
+          <object class="GtkBox" id="targets_host">
+            <style><class name="card"/></style>
+            <child>
+              <object class="GtkBox" id="target_row">
+                <property name="valign">center</property>
+                <property name="hexpand">true</property>
+                <property name="spacing">6</property>
+                <property name="margin-start">12</property>
+                <property name="margin-end">12</property>
+                <property name="margin-top">6</property>
+                <property name="margin-bottom">6</property>
+                <child>
+                  <object class="GtkLabel">
+                    <property name="label" translatable="yes">Target</property>
+                    <property name="margin-end">6</property>
+                    <style><class name="heading"/></style>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
         <child type="channel">
           <object class="GtkBox" id="channel_host">
             <property name="orientation">vertical</property>
@@ -200,6 +280,21 @@
         </child>
       </object>
     </child>
+  </object>
+
+  <object class="GtkSizeGroup">
+    <property name="mode">vertical</property>
+    <widgets>
+      <widget name="wide_profile"/>
+      <widget name="wide_targets"/>
+    </widgets>
+  </object>
+  <object class="GtkSizeGroup">
+    <property name="mode">vertical</property>
+    <widgets>
+      <widget name="target_space"/>
+      <widget name="target_overlay"/>
+    </widgets>
   </object>
 
   <object class="AdwPreferencesGroup" id="out_group">

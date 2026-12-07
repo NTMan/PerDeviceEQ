@@ -1,8 +1,7 @@
 """One channel row, for both windows.
 
 A channel tab can show its partner underneath if their names differ.
-The measurement header instead puts a count next to each target,
-so the title bar stays one line high.
+The Target card in Measure puts a take count next to each target.
 
 The row also carries a STATUS BUBBLE per tab. That is the ring's own
 invention and the one thing worth keeping from it: how many clean takes

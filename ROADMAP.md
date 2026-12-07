@@ -80,9 +80,10 @@ listener, headroom that never lies.
 ## WIP
 
 - The next release, in main since 5.2.0:
-  - Measure keeps targets and sweep controls in the header. Output
-    positions are edited on the device card, independently of profile
-    targets. A target without a route still shows its stored takes.
+  - Measure keeps the Target card in view while scrolling the takes.
+    Status and sweep controls stay in the header. Output positions are
+    edited on the device card, independently of profile targets. A target
+    without a route still shows its stored takes.
   - The correction, the taste and the preamp are separate filter graphs
     on a node (hook protocol 5): a change of the taste or the preamp is
     one write, and every device that is playing hears it as the hand

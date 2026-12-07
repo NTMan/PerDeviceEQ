@@ -150,6 +150,32 @@ def _node_identity(node):
     return re.sub(r"_\d+-\d+(?=\.)", "", node or "")
 
 
+def _pin_targets(builder):
+    """In a single column the target card sticks only once the rig scrolls away."""
+    page = builder.get_object("single_content")
+    section = builder.get_object("target_section")
+    space = builder.get_object("target_space")
+    adj = builder.get_object("single_scroll").get_vadjustment()
+
+    def place(overlay, child, rect):
+        ok, bounds = overlay.compute_bounds(page)
+        if not ok:
+            return False
+        rect.x = 0
+        rect.y = max(0, round(adj.get_value() - bounds.get_y()))
+        rect.width = overlay.get_width()
+        rect.height = space.get_height()
+        return True
+
+    # Allocate just the overlay. Changing margins here would make the
+    # whole page measure itself again on each scroll event.
+    section.connect("get-child-position", place)
+    adj.connect("value-changed", lambda *_: section.queue_allocate())
+    # Expanding the rig can move the section without changing the scroll
+    # offset. GtkViewport emits changed during allocation, so defer this one.
+    adj.connect("changed", lambda *_: GLib.idle_add(section.queue_allocate))
+
+
 class MeasureWindow(Adw.Window):
     """Measurement wizard for one output sink."""
 
@@ -359,18 +385,13 @@ class MeasureWindow(Adw.Window):
                                  b.get_object("source_row_btn"),
                                  b.get_object("mic_group"))
 
-        self._build_measure_col()
-        transport = b.get_object("transport")
-        transport.append(self._tab_box)
+        _pin_targets(b)
+        self._build_measure_col(b.get_object("target_row"))
         self._build_status()
-        # Keep the controls at the right edge even when idle.
-        report = Gtk.Box(hexpand=True, halign=Gtk.Align.CENTER)
-        report.append(self._status)
-        transport.append(report)
+        b.get_object("report").append(self._status)
+        transport = b.get_object("transport")
         for button in (self.relevel_btn, self.play_btn, self.stop_btn):
             transport.append(button)
-        self.stop_btn.set_margin_end(12)
-        bp.add_setter(self._status_summary, "visible", True)
         ring = b.get_object("ring_host")
         ring.set_orientation(Gtk.Orientation.VERTICAL)
         ring.set_spacing(18)
@@ -464,12 +485,12 @@ class MeasureWindow(Adw.Window):
         self._recompute_mic()
         self._rebuild_cal_row()
 
-    def _build_measure_col(self):
-        """Profile targets in the header, output channels on the rig."""
-        row = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+    def _build_measure_col(self, row):
+        """One target strip shared by both measurement layouts."""
+        self._target_row = row
         self.tabs, self._more = chantabs.channel_strip(
             row, self._on_tab_pick, targets=True, inline=True)
-        pair_box = Gtk.Box(spacing=3)
+        pair_box = Gtk.Box(spacing=6, hexpand=True, halign=Gtk.Align.END)
         row.append(pair_box)
         self._add_btn = Gtk.MenuButton(icon_name="tab-new-symbolic",
                                        valign=Gtk.Align.CENTER)
@@ -488,7 +509,6 @@ class MeasureWindow(Adw.Window):
         self._del_btn.connect("clicked", lambda _b: self._del_pair())
         pair_box.append(self._del_btn)      # remove, then add
         pair_box.append(self._add_btn)
-        self._tab_box = row
         self._via = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
         self._via_label = Gtk.Label(css_classes=["dim-label"])
         self._via.append(self._via_label)
@@ -2209,7 +2229,7 @@ class MeasureWindow(Adw.Window):
             self._page["take_rows"].clear()
             self._page["title"].set_text("No target")
             self._page["header"].set_markup(
-                "Use + in the header to add a profile target")
+                "Use + on the Target card")
             lb.set_visible(False)
             self._page["chevron"].set_visible(False)
             self._face = None
@@ -3691,7 +3711,7 @@ class MeasureWindow(Adw.Window):
         self._status_spinner = Gtk.Spinner(visible=False, valign=Gtk.Align.CENTER)
         self._status_icon = Gtk.Image()
         self._status_summary = Gtk.Label(
-            visible=False, max_width_chars=38,
+            max_width_chars=38,
             ellipsize=Pango.EllipsizeMode.END)
         self._status_summary.add_css_class("caption")
         self._status.append(self._status_spinner)
@@ -4025,6 +4045,8 @@ class MeasureWindow(Adw.Window):
         """Keep hardware and profile selections independent."""
         if self.tabs is None:
             return
+        focus = self.get_focus()
+        in_targets = focus is not None and focus.is_ancestor(self._target_row)
         got = self.tabs.rebuild(self.ch_keys, {},
                                 self._key_of(self._selected_ch))
         if got in self.ch_keys:
@@ -4032,6 +4054,10 @@ class MeasureWindow(Adw.Window):
         self.tabs.set_sensitive(not self._busy)
         self._more.set_sensitive(not self._busy)
         self._dress_add_button()
+        # A rebuild can remove the focused tab or disable + after the
+        # last available position is added. Keep keyboard focus in the card.
+        if in_targets and self.get_focus() is None and not self._busy:
+            (self.tabs.widget(got) or self._add_btn).grab_focus()
         self._dress_outputs()
 
     def _dress_add_button(self):
@@ -4872,7 +4898,7 @@ class MeasureWindow(Adw.Window):
         if not live and not self._busy:
             # Report the first missing step in setup order.
             if not self.ch_keys:
-                miss = "Use + in the header to add a profile target"
+                miss = "Use + on the Target card"
             elif not self.mic_picker.core.node:
                 miss = ("mic not resolved -- re-pick the mic"
                         if self.memory.mic_for(self.sink_node)
