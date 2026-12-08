@@ -161,12 +161,38 @@ listener, headroom that never lies.
 
 ## Planned
 
+### Sweep level limit
+
+- Give Measure an output ceiling independent of the microphone gain,
+  the working level and the level map. Check it before the first probe,
+  every step up, the second base sweep, a seating check, a resumed
+  search and a manual take. A saved level above the ceiling must not
+  raise it. Leave the old measurement intact if a run cannot start.
+- Check the output route and applied level before playback. Stop on
+  failed readback or a change of route. Stop must reach the sweep in
+  progress and prevent the next one, including repeats.
+- Require evidence of the sweep in the recording before going louder.
+  A live microphone can pick up room noise with no signal from the
+  selected output. A failed search must leave the working level alone.
+- Keep the last measured rung and say when the output limit ended
+  the walk. Distinguish that from a capture limit and from measured
+  compression. Leave unmeasured levels marked as such.
+- Compare the bare sweep with normal playback after EQ and preamp,
+  using the same output gain. Check peaks, short windows, frequency
+  bands and the whole sequence of sweeps. Music can help lower a
+  limit. A fader position alone cannot tell what the amplifier drives
+  or how much the connected transducer can take.
+
 ### Capture gain and level maps
 
-- The walk stops at the microphone limit. First model how to extend it
-  by lowering analogue gain on the M62. Verify the actual step in dB
-  and establish how many overlapping rungs are needed to join the two
-  parts of the walk.
+- Keep stopping at the microphone limit until the sweep ceiling is in
+  place. Before lowering analogue gain during a walk, check the M62's
+  actual gain steps and the overlap needed to join the two parts.
+  Lower gain cannot rule out overload at the capsule.
+- Replay recorded maps around the 2 dB comparison threshold. Check
+  whether a measured rise of 1.99 dB hides the first loss or moves the
+  knee up a rung. Keep repeated Bluetooth levels out of the comparison.
+  Detecting uniform compression needs a separate reference for drive.
 - Record the active Route's gain kind (analog, attenuator or software)
   on the take and use it in the tooltip, including at 100%. The input
   fader already uses this distinction.
@@ -183,6 +209,20 @@ listener, headroom that never lies.
 - The UMIK-2's analogue preamp over its vendor HID interface, with the
   M62 work, and only for rigs whose own chain already reaches their
   border.
+
+### Measurement time and decay
+
+- Keep the linear impulse response of each take with its sample rate,
+  time origin and sweep parameters. Keep old takes usable without it.
+  The stored magnitude and delay alone cannot recover the decay.
+- Add waterfall and cumulative spectral decay views. Compare decay
+  across driver types after matching level and frequency response,
+  and check how much changes with seating and the measurement rig.
+- Keep the 131072-sample exponential sweep at 48 kHz as the reference.
+  Time a complete session, including waits and repeats. Check any
+  shorter protocol against the reference for magnitude, distortion,
+  high-order noise floor, compression onset and decay. Include slow
+  limiters, room noise and transport latency in the comparison.
 
 ### Integration, calibration and export
 
