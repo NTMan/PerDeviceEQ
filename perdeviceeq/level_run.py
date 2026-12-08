@@ -1285,7 +1285,9 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
     duration = pre + sweep.duration_s + post
     back = pw_backend.backend()
 
-    rungs = list(have or [])
+    # The last rung gets a stop reason, even if Stop arrived before
+    # the first new sweep. Never stamp the saved map we may undo to.
+    rungs = [dict(r) for r in have or ()]
     # (level, peak) unrounded, for the decisions. Seeded from the
     # rungs being kept, because the step is chosen from the ratio
     # between the last two and a rebuild must not rediscover it.

@@ -663,10 +663,13 @@ def remove_takes(store, pid, take_ids):
     prof = dict(prof)
     m = dict(m)
     m["takes"] = kept
-    alive = {t.get("session") for t in kept}
+    # Prune only sessions emptied by this deletion. A legacy session
+    # may still be the sole owner of a level map.
+    emptied = ({t.get("session") for t in takes} -
+               {t.get("session") for t in kept})
     m["sessions"] = {sid: blk
                      for sid, blk in (m.get("sessions") or {}).items()
-                     if sid in alive}
+                     if sid not in emptied or blk.get("headroom")}
     prof["measurement"] = m
     store.save_user(prof)
     return removed

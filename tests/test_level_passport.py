@@ -53,11 +53,16 @@ def _walker(saved):
     w._run_gains = [0.1, 0.5]
     w._gain_kind = "hardware"
     w._run_gain = lambda col: mw.MeasureWindow._run_gain(w, col)
-    w._store_headroom = (
-        lambda *a: mw.MeasureWindow._store_headroom(w, *a))
+    w._commit_name = lambda: None
+    w._source_name = lambda: None
+    w._show_map_edit = lambda *a: None
+    w._map_entry = mw.MeasureWindow._map_entry.__get__(w)
+    w._save_map_edit = mw.MeasureWindow._save_map_edit.__get__(w)
     w.parent = types.SimpleNamespace(store=types.SimpleNamespace(
         get=lambda _pid: prof, save_user=saved.append))
-    w.session = types.SimpleNamespace(
+    w.parent._push_history = lambda *a: None
+    w.parent.current_pid = "other"
+    w.session = types.SimpleNamespace(_level_found=None,
         sink=None, source=None, sweep=None, freqs=None,
         cfg=types.SimpleNamespace(channels=2, pre_silence=1.0,
                                   post_silence=0.5, ppo=96),
@@ -68,6 +73,12 @@ def _walker(saved):
         set_headroom=lambda *a: None)
     w._key_of = lambda ch: mw.MeasureWindow._key_of(w, ch)
     return w
+
+
+def _walk_and_commit(w, ch):
+    w._run_target, w._run_col = w.ch_keys[ch], w.mic_of[ch]
+    level, found, rungs = mw.MeasureWindow._walk_map(w, ch, lambda *a: None, 0.12, [])
+    mw.MeasureWindow._commit_map(w, dict(rungs=rungs, level=level, found=found))
 
 
 def test_a_passport_names_the_column_that_heard_the_walk(monkeypatch):
@@ -82,7 +93,7 @@ def test_a_passport_names_the_column_that_heard_the_walk(monkeypatch):
     monkeypatch.setattr(level_run, "headroom_map", walk)
     monkeypatch.setattr(mw, "GLib", _Idle)
     w = _walker(saved)
-    mw.MeasureWindow._walk_map(w, 1, lambda *a: None, 0.12, [])
+    _walk_and_commit(w, 1)
     assert heard == [(1, "FLC")]
     assert saved, "the walk was not written down"
     assert saved[-1]["passport"]["FR"]["conditions"]["output_channel"] == "AUX6"
@@ -106,7 +117,7 @@ def test_a_passport_names_the_jack_the_walk_was_on(monkeypatch):
                   "routes": [{"description": "Microphone",
                               "active": False},
                              {"description": "Line In", "active": True}]}]
-    mw.MeasureWindow._walk_map(w, 0, lambda *a: None, 0.12, [])
+    _walk_and_commit(w, 0)
     got = saved[-1]["passport"]["FL"]["conditions"]["route"]
     assert got == "Line In", ("the passport names %r, the jack before the "
                               "switch" % got)
@@ -143,7 +154,7 @@ def test_a_walk_records_the_gain_of_the_column_that_heard_it(monkeypatch):
     w = _walker(saved)
     w.session.freqs = [100.0, 200.0, 400.0, 800.0]
     w.session._gain_now = [0.1, "hardware"]      # the last take's
-    mw.MeasureWindow._walk_map(w, 1, lambda *a: None, 0.12, [])
+    _walk_and_commit(w, 1)
     fr = saved[-1]["passport"]["FR"]
     said = fr["conditions"].get("capture_gain")
     assert said is None, ("the passport names %r, the gain of the last "
@@ -184,7 +195,7 @@ def test_a_node_the_list_no_longer_shows_keeps_the_session_s_jack(
         {"level": 0.1, "mag_db": [0.0], "stopped_by": None}])
     monkeypatch.setattr(mw, "GLib", _Idle)
     w = _walker(saved)
-    mw.MeasureWindow._walk_map(w, 0, lambda *a: None, 0.12, [])
+    _walk_and_commit(w, 0)
     assert saved[-1]["passport"]["FL"]["conditions"]["route"] == \
         "Microphone"
 

@@ -11,7 +11,7 @@ measure_prefs (mic profiles + per-sink recall). A sweep blocks for
 seconds, so take() runs on a worker thread and results are marshalled
 back with GLib.idle_add, the same pattern meter.py uses for capture.
 """
-import copy
+from dataclasses import replace
 import math
 import os
 import re
@@ -41,6 +41,7 @@ from . import debug
 from .history_controls import add_history_buttons
 from .mic_inputs import MicInputs
 from .routing import RoutingCard
+from .canvas_history import LevelMapEdit, TakeEdit
 from .profiles import TakeCalibration
 from .picker import NodeMenu                       # noqa: E402
 from . import measure_core as mc                    # noqa: E402
@@ -941,6 +942,11 @@ class MeasureWindow(Adw.Window):
         self._record_link = Gtk.Button(child=via, css_classes=["flat"])
         self._record_link.connect("clicked", self._focus_input)
         heading.append(self._record_link)
+        self._delete_map = Gtk.Button(icon_name="user-trash-symbolic",
+                                      css_classes=["flat"], visible=False,
+                                      tooltip_text="Delete Level Map")
+        self._delete_map.connect("clicked", self._on_delete_map)
+        heading.append(self._delete_map)
         box.append(heading)
         self.ladder_area = Gtk.DrawingArea()
         self.ladder_area.set_hexpand(True)
@@ -961,6 +967,9 @@ class MeasureWindow(Adw.Window):
         area = getattr(self, "ladder_area", None)
         if area is None:
             return False
+        self._delete_map.set_sensitive(not self._busy)
+        if not self._busy:
+            self._delete_map.set_visible(bool(self._map_rungs()))
         rows = self._ladder_rows()
         area.set_content_height(LADDER_ROW_H * max(4, len(rows) + 1) + 60)
         area.queue_draw()
@@ -2200,20 +2209,9 @@ class MeasureWindow(Adw.Window):
         self._sync_level_fader()
 
     def _on_relevel(self, _btn):
-        """Measure the level here and now: forget the remembered value
-        and run the level search on the selected channel.
-
-        The spin STANDS STILL through it and lands on the answer at the
-        end -- the search narrates itself in the status line, and the
-        control shows a decision rather than a process. Nothing has to
-        be discarded afterwards: the search plays its own sweeps and
-        produces no takes to pretend away."""
+        """Keep the old level until the new map has been saved."""
         if self._busy:
             return
-        src = self._source_name()
-        if src:
-            self.memory.forget_volume(self.sink_node, src)
-        self._refresh_all()
         self._start_measure(self._selected_ch, level_only=True)
 
     def _odd_takes(self, ch):
@@ -4168,24 +4166,56 @@ class MeasureWindow(Adw.Window):
             self._set_input_cal(ch, None)
         return cb
 
+    def _record_take_edit(self, old, cid, rec, recorded):
+        new = self.parent.store.get(old["id"])
+        change = TakeEdit.between(old, new, cid, rec, recorded)
+        label = "%s Take %d (%s)" % ("Record" if recorded else "Delete",
+                                     change.position + 1, rec.channel)
+        self.parent._push_history(label, change)
+
     def _make_discard_cb(self, key, take_id):
         def cb(_btn):
             if self.session is None or self._busy:
                 return
-            try:
-                self.session.discard(key, take_id)
-            except ms.MeasureError:
+            rec = next((r for r in self.session.takes_of(key) if r.id == take_id), None)
+            if rec is None:
                 return
-            cid = self._canvas_ids.pop((key, take_id), None)
-            if cid is not None and self.edit_pid:
+            cid = self._canvas_ids.get((key, take_id))
+            if cid is not None:
+                self._commit_name()
+                store = self.parent.store
+                old = store.get(self.edit_pid)
                 try:
-                    measure_build.remove_takes(
-                        self.parent.store, self.edit_pid, [cid])
-                except Exception as e:
-                    self._error("Could not delete the stored take: "
-                                "%s" % e)
+                    if not measure_build.remove_takes(store, self.edit_pid, [cid]):
+                        return
+                except OSError as e:
+                    self._error("Could not delete the stored take: %s" % e)
+                    return
+                del self._canvas_ids[key, take_id]
+            self.session.discard(key, take_id)
+            if cid is not None:
+                self._record_take_edit(old, cid, rec, False)
             self._refresh_all()
         return cb
+
+    def _show_take_edit(self, change, redo):
+        if self.session is None:
+            return
+        key, cid = change.take["channel"], change.take["id"]
+        if redo == change.recorded:
+            rec = change.record
+            # A different rig can have reused the same local number.
+            # Its adopted takes are keyed by persistent id.
+            if self._canvas_session != change.take.get("session"):
+                rec = replace(rec, id=cid, wav_path=None)
+            self.session.adopt_take(key, rec, change.position)
+            self._canvas_ids[key, rec.id] = cid
+        else:
+            for (channel, rid), stored in self._canvas_ids.items():
+                if channel == key and stored == cid:
+                    self.session.discard(key, rid)
+                    del self._canvas_ids[key, rid]
+                    break
 
     # ---- measurement ------------------------------------------------------
     def _dress_tabs(self):
@@ -5261,7 +5291,7 @@ class MeasureWindow(Adw.Window):
         t.start()
 
     def _hunt_level(self, ch):
-        """Find the level, on the worker thread, and return it.
+        """Return the level, search report and completed map together.
 
         The search is a DIFFERENT JOB with a different owner. It plays
         its own sweeps, claims the hardware for each, and hands back a
@@ -5356,10 +5386,8 @@ class MeasureWindow(Adw.Window):
             replay=replay,
             gain_of=lambda: self._run_gain(col))
 
-        # REMEMBERED WITH THE MAP. The probes ride to the passport on
-        # the same write as the rungs, so a walk with no map still
-        # leaves its search behind -- the replayed steps first, then
-        # the ones this search played.
+        # Keep replayed steps before the probes made by this search.
+        # Publish them only with the completed map.
         self._walk_probes = replay + level_run.probe_records(probes)
         self._walk_settled = None if vol is None else float(vol)
         # THE EPILOGUE. The search stops as soon as it can name a safe
@@ -5373,15 +5401,17 @@ class MeasureWindow(Adw.Window):
             # that was settled properly -- his case, and an ordinary
             # one: a search started by accident and stopped in time
             # must leave what was there alone.
-            return None, None
-        if not self._stop_asked:
-            self._walk_map(ch, about_to,
-                           vol * 10.0 ** (-level_run.MAP_BELOW_DB / 60.0),
-                           None)
-        return vol, level_run.summary(vol, probes)
+            return None, None, None
+        if self._stop_asked:
+            return None, None, None
+        start = vol * 10.0 ** (-level_run.MAP_BELOW_DB / 60.0)
+        _, _, rungs = self._walk_map(ch, about_to, start, None)
+        if not rungs:
+            return None, None, None
+        return vol, level_run.summary(vol, probes), rungs
 
     def _walk_map(self, ch, about_to, start, have):
-        """The map itself. Returns (level, summary) so the search's
+        """The map itself. Returns (level, summary, rungs) so the search's
         caller and the rebuild can share one exit.
 
         A REBUILD ENTERS HERE DIRECTLY, without a search: the level is
@@ -5430,78 +5460,20 @@ class MeasureWindow(Adw.Window):
             debug.crashed("the level map", e, expected=EXPECTED_FAILURES)
             self._walk_why = "the level map could not be walked: %s" % e
             rungs = None
-        if rungs:
-            self.session.set_headroom(self.ch_keys[ch], rungs)
-            self._store_headroom(self.ch_keys[ch], rungs, col)
-            # the choice is spent: what it named has been measured
-            self._map_pick = None
-            # THE WALK'S RUNGS STAY WITH THE WALK UNTIL IT ENDS. They
-            # were emptied here, on the worker, while _walk_live still
-            # said a walk was in progress -- so between this line and
-            # _measure_done both canvases read "a walk with no rungs":
-            # the map said there was no map yet and the passport lost
-            # every rung it had just drawn, for the second it takes
-            # the moratorium to let go. _measure_done hands the canvas
-            # back to what is on disk, and does so on the thread that
-            # draws.
-            GLib.idle_add(self._sync_relevel)
+        # Stop may return all the rungs measured so far. Only the GTK
+        # completion callback can publish a finished walk.
+        if not rungs or self._stop_asked or rungs[-1].get("stopped_by") == "asked":
+            return None, None, None
         got = level_run.working_level(
-            {self.ch_keys[ch]: rungs} if rungs else {},
+            {self.ch_keys[ch]: rungs},
             (self.session.cfg.ppo if hasattr(self.session.cfg, "ppo")
              else None),
             {self.ch_keys[ch]: self._walk_settled}
             if self._walk_settled is not None else None)[0]
-        return got, None
+        return got, None, rungs
 
-    def _store_headroom(self, ch_key, rungs, col):
-        """Write the map into the bound profile straight away; `col`
-        is the capture column the walk listened on.
-
-        A map used to reach the profile only when a whole measurement
-        was saved, so re-walking a rig meant re-measuring it -- and
-        the graph went on drawing yesterday's two rungs. The search IS
-        the remeasure for this: it walks the rig and knows the answer
-        by the time it returns.
-
-        IT CARRIES ITS OWN PROVENANCE, because a map belongs to a
-        CHAIN and not to a rig. The analogue knob on his iLoud, the
-        sink, the microphone's place -- change any of them and the map
-        is about a machine that no longer exists, and nothing in the
-        profile would notice. So the date and the sink it was walked
-        through ride with it, and a reader can see when the two stopped
-        matching.
-        """
-        store = getattr(self.parent, "store", None)
-        if store is None:
-            return
-        # A WALK IS ONE OF THE MOMENTS THAT NEEDS A PROFILE TO EXIST,
-        # alongside a committed take and the plain close. It was not
-        # on that list, so running only the search left the map
-        # nowhere to go and dropped it without a word -- which is how
-        # a profile came back carrying nothing but two empty band
-        # lists after a full walk of the rig.
-        try:
-            pid = self._ensure_pid()
-        except Exception:
-            return
-        if not pid:
-            return
-        prof = store.get(pid)
-        if not prof:
-            return
-
-        # A MAP IS NOT A BY-PRODUCT OF A MEASUREMENT. It is a property
-        # of the rig, walked with sweeps the correction never touches,
-        # and it used to be thrown away whenever the profile had no
-        # session yet -- so a hand that ran only the search got
-        # nothing, silently. Somewhere to put it is made if there is
-        # none.
-        prof = copy.deepcopy(prof)
-        m = prof.setdefault("measurement", {})
-        m.setdefault("grid", {"f_lo": mc.GRID_F_LO,
-                              "f_hi": mc.GRID_F_HI,
-                              "ppo": mc.GRID_PPO})
-        book = dict(prof.get(level_run.PASSPORT) or {})
+    def _map_entry(self, ch_key, rungs, col, old):
+        """Stamp the walk with the wires it actually used."""
         src = self.session.source_ident or {}
         # THE JACK THE WALK WAS ON, as the window's source list shows it
         # once the walk is over. The session read the jack when it was
@@ -5516,18 +5488,18 @@ class MeasureWindow(Adw.Window):
             jack = next((r.get("description")
                          for r in seen.get("routes") or []
                          if r.get("active")), None)
-        book[str(ch_key)] = {
+        return {
             "rungs": list(rungs),
             # a rebuild never searches, so it keeps the search it had
             "probes": list(getattr(self, "_walk_probes", None)
-                           or (book.get(str(ch_key)) or {}).get("probes")
+                           or old.get("probes")
                            or []),
             # THE SEARCH'S ANSWER IS KEPT WITH THE MAP: it is the
             # recording level, and a rebuild that never searches must
             # still know it
             "settled": (self._walk_settled
                         if getattr(self, "_walk_settled", None) is not None
-                        else (book.get(str(ch_key)) or {}).get("settled")),
+                        else old.get("settled")),
             # WHERE THE FINE STEP BEGAN, as an observation. Nothing
             # reads it to decide anything -- coarse or fine follows
             # from a rung's POSITION in the ladder, which needs no
@@ -5567,14 +5539,66 @@ class MeasureWindow(Adw.Window):
                 # that take, whichever column the walk listened on.
             },
         }
-        prof[level_run.PASSPORT] = book
-        try:
-            store.save_user(prof)
-        except OSError:
+    def _commit_map(self, result):
+        self._commit_name()
+        pid = self._ensure_pid()
+        profile = self.parent.store.get(pid)
+        key = self._run_target
+        old = level_run.passport_of(profile).get(key)
+        entry = self._map_entry(key, result["rungs"], self._run_col, old or {})
+        grid = None
+        if "grid" not in (profile.get("measurement") or {}):
+            grid = {"f_lo": mc.GRID_F_LO, "f_hi": mc.GRID_F_HI, "ppo": mc.GRID_PPO}
+        level = None
+        src = self._source_name()
+        if src and result["level"] is not None:
+            level = measure_prefs.SweepLevel(
+                self.sink_node, src, self.memory.volume_for(self.sink_node, src),
+                result["level"])
+        change = LevelMapEdit(pid, key, old, entry, grid, level,
+                              self.session._level_found, result.get("found"))
+        label = "Rebuild" if old or key in level_run.maps_of(profile) else "Record"
+        self._save_map_edit(change, label)
+
+    def _on_delete_map(self, _button):
+        if self._busy or not self._map_rungs():
             return
-        if hasattr(self.parent, "_canvas_refresh"):
-            GLib.idle_add(self.parent._canvas_refresh)
-        GLib.idle_add(self._sync_level_fader)
+        self._commit_name()
+        profile = self.parent.store.get(self.edit_pid)
+        key = self.ch_keys[self._selected_ch]
+        try:
+            self._save_map_edit(LevelMapEdit.delete(profile, key), "Delete")
+        except OSError as e:
+            self._error("Could not delete the level map: %s" % e)
+            return
+        self._refresh_all()
+
+    def _save_map_edit(self, change, verb):
+        store = self.parent.store
+        store.save_user(change.apply(store.get(change.pid), True))
+        if change.level:
+            try:
+                change.level.apply(None, self.memory, True)
+            except OSError as e:
+                # The profile is already on disk. Keep its Undo available.
+                self._error("Could not remember the sweep level: %s" % e)
+        self._show_map_edit(change, True)
+        self.parent._push_history("%s Level Map (%s)" % (verb, change.key), change)
+        if self.parent.current_pid == change.pid:
+            self.parent._canvas_refresh()
+
+    def _show_map_edit(self, change, redo):
+        self._map_pick = None
+        self._rebuild_ack = False
+        self._sync_relevel()
+        if self.session is None:
+            return
+        profile = self.parent.store.get(change.pid)
+        self.session.set_headroom(change.key, level_run.maps_of(profile).get(change.key))
+        level = change.level
+        if level and (level.sink, level.source) == (self.sink_node, self._source_name()):
+            self.session.set_level(level.after if redo else level.before)
+            self.session._level_found = change.search if redo else change.previous_search
 
     def _measure_worker(self, ch):
         """One take on a worker thread, or one level search.
@@ -5590,7 +5614,7 @@ class MeasureWindow(Adw.Window):
             self._assert_capture_gain()
             if self._level_only:
                 _, self._run_output = self.session.prepare_sweep(self._run_target)
-                result["level"], result["found"] = self._hunt_level(ch)
+                result["level"], result["found"], result["rungs"] = self._hunt_level(ch)
                 # IT TRAVELS WITH THE RESULT, and does not go through
                 # _post_status. That channel is for progress, which is
                 # meant to be overwritten -- including by the "Ready"
@@ -5628,6 +5652,17 @@ class MeasureWindow(Adw.Window):
         GLib.idle_add(self._say, text)
 
     def _measure_done(self, ch, result):
+        if result.get("rungs") and result["error"] is None:
+            if self._stop_asked:
+                result["word"] = "%s: search stopped -- the level is unchanged" % self._run_target
+            else:
+                try:
+                    self._commit_map(result)
+                except OSError as e:
+                    result["error"] = e
+        self._walk_ch = None
+        self._walk_probes = []
+        self._walk_old = []
         self._busy = False
         self._run_target = None
         self._run_output = None
@@ -5664,24 +5699,11 @@ class MeasureWindow(Adw.Window):
         if (out is not None and getattr(out, "kind", "") == "take"
                 and out.take is not None):
             self._commit_live_take(out.take)
-        # A SEARCH RETURNS A NUMBER, and this is where it lands: on the
-        # session, on the fader and in the memory, in that order. It
-        # was never on the hardware to begin with -- the moratorium
-        # takes the measurement volume as a parameter, so whoever
-        # sweeps next passes this number to their own claim.
-        found = result.get("level")
-        if found is not None:
-            self.session.set_level(found, found=result.get("found"))
-        v = getattr(self.session, "_v_cur", None)
-        src = self._source_name()
-        if v is not None and src:
-            self.memory.remember(self.sink_node, source=src, volume=v)
-        # AND NOW THE FADER LANDS: _refresh_all ends in _refresh_volume,
-        # which no longer refuses because the hunt has finished.
         self._refresh_all()
         return False
 
     def _set_row_sensitive(self, on):
+        self._delete_map.set_sensitive(on)
         self.parent._update_undo_buttons()
         if self.tabs is not None:
             self.tabs.set_sensitive(on)
@@ -5772,14 +5794,18 @@ class MeasureWindow(Adw.Window):
             cal = None
             if col is not None:
                 cal = self.cal.get(col, self.cal.get(str(col)))
+            self._commit_name()
+            old = self.parent.store.get(pid)
             ids = measure_build.commit_take(
                 self.parent.store, pid, self.session, key, key, rec.id,
                 cal=cal, source=self._source_info(),
                 canvas_session=self._canvas_session)
             self._canvas_session = ids["session"]
-            self._canvas_ids[(key, rec.id)] = ids["take"]
         except Exception as e:
             self._error("Could not store the take: %s" % e)
+            return
+        self._canvas_ids[(key, rec.id)] = ids["take"]
+        self._record_take_edit(old, ids["take"], rec, True)
 
     def _adopt_canvas(self):
         """Seed the fresh session with the profile's stored takes so
@@ -5831,12 +5857,15 @@ class MeasureWindow(Adw.Window):
                 soft_vol=t.get("soft_vol"),
                 noise_dbfs=t.get("noise_dbfs"),
                 capture_channel=t.get("capture_channel"),
+                capture_gain=t.get("capture_gain"),
                 output_channel=t.get("output_channel"),
                 created_utc=t.get("created_utc"),
                 h2_db=conf(t.get("h2_db")),
                 h3_db=conf(t.get("h3_db")),
                 thd_db=conf(t.get("thd_db")),
-                thd_noise_db=conf(t.get("thd_noise_db")))
+                thd_noise_db=conf(t.get("thd_noise_db")),
+                hohd_db=conf(t.get("hohd_db")),
+                hohd_floor_db=conf(t.get("hohd_floor_db")))
             self.session.adopt_take(key, rec)
             self._canvas_ids[(key, rec.id)] = rec.id
         self._refresh_all()
@@ -6100,6 +6129,7 @@ class MeasureWindow(Adw.Window):
 
     def _on_parent_close(self, *_):
         if self._busy and self.session is not None:
+            self._stop_asked = True
             try:
                 self.session.cancel()
             except Exception:

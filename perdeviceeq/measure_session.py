@@ -757,6 +757,8 @@ class MeasureSession:
         """
         if rungs:
             self._headroom[str(ch_key)] = list(rungs)
+        else:
+            self._headroom.pop(str(ch_key), None)
 
     def _meas_volume_arg(self):
         """The measurement volume for this sweep, or None when the
@@ -1100,7 +1102,7 @@ class MeasureSession:
         """The channel's accepted TakeRecords, oldest first."""
         return [rec for rec, _ in self._takes.get(channel, [])]
 
-    def adopt_take(self, channel, rec):
+    def adopt_take(self, channel, rec, position=None):
         """Seed the accumulation with a take from a previous session
         (the profile's canvas): the take list, the counts, the
         spread statistics and the quality gates treat it as one of
@@ -1110,7 +1112,8 @@ class MeasureSession:
         canvas re-fit path never needs raw samples)."""
         rec.freq_hz = np.asarray(rec.freq_hz, float)
         rec.mag_db = np.asarray(rec.mag_db, float)
-        self._takes.setdefault(channel, []).append((rec, None))
+        entries = self._takes.setdefault(channel, [])
+        entries.insert(len(entries) if position is None else position, (rec, None))
 
     def _comp_factors(self, entries):
         """gain_comp_factors over the entries' recorded soft gains;

@@ -1,0 +1,232 @@
+"""Measure's recording actions, using the real editor and profile files."""
+from copy import deepcopy
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+pytest.importorskip("gi")
+import test_mic_first as mic
+import test_profile_history as history
+from perdeviceeq import level_run, measure_prefs, measure_session as ms, sweep_io
+from perdeviceeq.canvas_history import LevelMapEdit
+
+
+win = history.win
+rig = mic.rig
+
+
+@pytest.fixture
+def ready(rig, monkeypatch):
+    m = rig
+    m.mic_inputs.checks[0].set_active(True)
+    m._add_pair("FL")
+    monkeypatch.setattr(m, "_error", pytest.fail)
+    m.session = ms.MeasureSession(ms.SessionConfig(m.sink_node, "mic", channels=3),
+                                  resolve=False)
+    m._refresh_all()
+    return m
+
+
+def _record(m, number):
+    f = m.session.freqs
+    rec = ms.TakeRecord(number, "FL", f, np.zeros_like(f) + number + 0.001,
+                        0.3, 60., -10., 0, 0, None, capture_channel=0,
+                        capture_gain=(0.1, "hardware"), output_channel="AUX5",
+                        hohd_db=np.full_like(f, -80.))
+    m.session.adopt_take("FL", rec)
+    m._measure_done(0, dict(error=None, outcome=SimpleNamespace(kind="take", take=rec)))
+
+
+def _map(m, v, stop=False, error=None):
+    m._busy = m._walk_live = True
+    m._run_target, m._run_output, m._run_col = "FL", "FL", 0
+    m._stop_asked = stop
+    m._walk_ch, m._walk_settled = 0, v
+    mag = [0.] * len(m.session.freqs)
+    m._walk_probes = [{"level": v, "step": 1, "mag_db": mag}]
+    m._measure_done(0, dict(error=error, level=v, found={"level": v},
+                            rungs=[{"level": v, "mag_db": mag, "stopped_by": "knob"}]))
+
+
+def test_record_and_delete_keep_identity_and_order(ready, tmp_path):
+    m, w = ready, ready.parent
+    cal = tmp_path / "mic.txt"
+    cal.write_text("20 1\n1000 0\n20000 -1\n")
+    m.cal[0] = str(cal)
+    before = deepcopy(w.store.get("b"))
+    for i in (1, 2, 3):
+        _record(m, i)
+    history._tips(w, "Record Take 3 (FL)")
+    full = deepcopy(w.store.get("b"))
+    takes = full["measurement"]["takes"]
+    assert takes[1]["cal_sha"] and takes[1]["output_channel"] == "AUX5"
+    cal.unlink()
+    m._make_discard_cb("FL", 2)(None)
+    history._tips(w, "Delete Take 2 (FL)")
+    assert w.store.get("b")["measurement"]["takes"] == [takes[0], takes[2]]
+    for _ in range(2):
+        w._undo()
+        assert w.store.get("b") == full
+        assert [r.id for r in m.session.takes_of("FL")] == [1, 2, 3]
+        assert m.session.takes_of("FL")[1].mag_db[0] == 2.001
+        w._redo()
+        assert [r.id for r in m.session.takes_of("FL")] == [1, 3]
+    w._undo()
+    for _ in range(3):
+        w._undo()
+    assert w.store.get("b") == before
+    assert not m._canvas_ids and not m.session.takes_of("FL")
+    w._undo()
+    assert not m.ch_keys
+    w._redo()
+    for _ in range(3):
+        w._redo()
+    assert w.store.get("b") == full and w.current_pid == "a"
+
+
+def test_replay_after_reopening_the_rig_and_after_close(ready, monkeypatch):
+    m, w = ready, ready.parent
+    _record(m, 1)
+    original = deepcopy(w.store.get("b"))
+    cid = m._canvas_ids["FL", 1]
+    monkeypatch.setattr(m, "_source_present", lambda: False)
+    m._rebuild_session()
+    assert m.session.takes_of("FL")[0].id == cid
+    w._undo()
+    assert not m.session.takes_of("FL")
+    w._redo()
+    assert m._canvas_ids == {("FL", cid): cid}
+    m._make_discard_cb("FL", cid)(None)
+    assert not w.store.get("b")["measurement"]["sessions"]
+    history._close_measure(m)
+    w._undo()
+    assert w.current_pid == "a" and w.store.get("b") == original
+    w._redo()
+    assert not w.store.get("b")["measurement"]["takes"]
+
+
+def test_walk_and_delete_restore_map_probes_and_level(ready):
+    m, w = ready, ready.parent
+    m.vol_spin.set_value(19)
+    pair = m.sink_node, m._source_name()
+    initial = deepcopy(w.store.get("b"))
+    assert not m._delete_map.get_visible()
+    _map(m, 0.24)
+    history._tips(w, "Record Level Map (FL)")
+    first = deepcopy(w.store.get("b"))
+    assert m._delete_map.get_visible()
+    assert first["passport"]["FL"]["conditions"]["capture_channel"] == 0
+    _map(m, 0.35)
+    history._tips(w, "Rebuild Level Map (FL)")
+    second = deepcopy(w.store.get("b"))
+    w._undo()
+    assert w.store.get("b") == first
+    assert m._ladder_probes()[0]["level"] == m.memory.volume_for(*pair) == 0.24
+    assert m.session._level_found == {"level": 0.24}
+    w._undo()
+    assert w.store.get("b") == initial and not m._map_rungs()
+    assert m.vol_spin.get_value() == 19 and m.memory.volume_for(*pair) == 0.19
+    assert not m.session._headroom and not m._ladder_probes()
+    w._redo()
+    w._redo()
+    assert w.store.get("b") == second
+    m._delete_map.emit("clicked")
+    history._tips(w, "Delete Level Map (FL)")
+    assert not m._delete_map.get_visible() and not m._ladder_probes()
+    assert not m.session._headroom and m.vol_spin.get_sensitive()
+    w._undo()
+    assert w.store.get("b") == second and m._map_rungs()
+    history._close_measure(m)
+    w._undo()
+    assert w.store.get("b") == first
+    assert measure_prefs.MeasureMemory().volume_for(*pair) == 0.24
+    w._redo()
+    assert w.store.get("b") == second
+    assert measure_prefs.MeasureMemory().volume_for(*pair) == 0.35
+
+
+def test_stop_cancel_and_failed_writes_leave_redo_intact(ready, monkeypatch):
+    m, w = ready, ready.parent
+    _map(m, 0.24)
+    _map(m, 0.35)
+    w._undo()
+    old = deepcopy(w.store.get("b"))
+    _map(m, 0.4, stop=True)
+    _map(m, 0.4, error=sweep_io.MeasureCancelled())
+    errors = []
+
+    def fail(_):
+        raise OSError("disk full")
+    with monkeypatch.context() as patch:
+        patch.setattr(w.store, "save_user", fail)
+        patch.setattr(m, "_error", errors.append)
+        _map(m, 0.5)
+    assert "disk full" in errors[0]
+    assert w.store.get("b") == old and m._ladder_probes()[0]["level"] == 0.24
+    assert m.memory.volume_for(m.sink_node, m._source_name()) == 0.24
+    history._tips(w, "Record Level Map (FL)", "Rebuild Level Map (FL)")
+
+
+def test_delete_map_does_not_uncover_a_legacy_copy():
+    left, right = [{"level": 0.11}], [{"level": 0.22}]
+    old = {"id": "p", "passport": {"FL": {"rungs": [{"level": 0.33}]}},
+           "measurement": {"sessions": {"s": {"headroom": {"FL": left, "FR": right}},
+                                        "headroom": {"FL": left}}}}
+    original = deepcopy(old)
+    change = LevelMapEdit.delete(old, "FL")
+    deleted = change.apply(old, True)
+    assert level_run.maps_of(deleted) == {"FR": right}
+    assert change.apply(deleted, False) == old == original
+
+
+def test_worker_publishes_once_and_redo_never_plays(ready, monkeypatch):
+    m, w = ready, ready.parent
+    monkeypatch.setattr(m, "_assert_entry_route", lambda: None)
+    monkeypatch.setattr(m, "_assert_capture_gain", lambda: None)
+    monkeypatch.setattr(m.session, "prepare_sweep", lambda key: (0, "AUX5"))
+    monkeypatch.setattr(m.session, "_channel_map", lambda key: "FL")
+    monkeypatch.setattr(level_run, "hunt", lambda *a, **k: (0.25, []))
+    calls = []
+
+    def walk(*a, **kw):
+        calls.append(kw["analyze"])
+        return [{"level": 0.3, "mag_db": [0.] * len(m.session.freqs),
+                 "stopped_by": "knob" if len(calls) == 1 else "asked"}]
+
+    monkeypatch.setattr(level_run, "headroom_map", walk)
+    for _ in range(2):
+        before = w._history.peek(False)
+        m._run_target, m._run_col = "FL", 0
+        m._level_only, m._stop_asked, m._walk_why = True, False, None
+        m._arm_walk(True)
+        m._busy = True
+        m._measure_worker(0)
+        assert w._history.peek(False) is before
+        while m._busy:
+            history.GLib.MainContext.default().iteration(True)
+        history._tips(w, "Record Level Map (FL)")
+    profile = deepcopy(w.store.get("b"))
+    assert profile["passport"]["FL"]["conditions"]["output_channel"] == "AUX5"
+    w._undo()
+    assert "passport" not in w.store.get("b")
+    w._redo()
+    assert w.store.get("b") == profile and calls == [0, 0]
+
+
+def test_failed_delete_keeps_the_live_take(ready, monkeypatch):
+    m, w = ready, ready.parent
+    _record(m, 1)
+    original = deepcopy(w.store.get("b"))
+    errors = []
+
+    def fail(_):
+        raise OSError("disk full")
+    with monkeypatch.context() as patch:
+        patch.setattr(w.store, "save_user", fail)
+        patch.setattr(m, "_error", errors.append)
+        m._make_discard_cb("FL", 1)(None)
+    assert "disk full" in errors[0]
+    assert w.store.get("b") == original
+    assert m.session.takes_of("FL")[0].id == 1 and ("FL", 1) in m._canvas_ids
+    history._tips(w, "Record Take 1 (FL)")

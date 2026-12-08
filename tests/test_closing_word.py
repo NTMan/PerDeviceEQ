@@ -78,7 +78,6 @@ def _win():
     w._map_pick = None
     w._map_partial = []
     w._map_live = lambda *a: None
-    w._store_headroom = lambda *a: None
     w._sync_relevel = lambda: None
     w._set_row_sensitive = lambda on: None
     w._update_pult = lambda: None
@@ -125,10 +124,8 @@ def _refuse(monkeypatch, exc):
     def boom(*a, **k):
         raise exc
     monkeypatch.setattr(level_run, "headroom_map", boom)
-    stored = []
-    win._store_headroom = lambda *a: stored.append(a)
     got = mw.MeasureWindow._walk_map(win, 0, lambda *a: None, 0.12, [])
-    return win, got, stored
+    return win, got[:2], got[2]
 
 
 def test_a_seating_that_moved_leaves_its_reason(monkeypatch):
@@ -160,7 +157,7 @@ def test_a_refusal_survives_to_the_line(monkeypatch):
 
     def hunt(ch):
         win._walk_why = "the level map could not be walked: wpctl failed"
-        return None, None
+        return None, None, None
     win._hunt_level = hunt
 
     mw.MeasureWindow._measure_worker(win, 0)
@@ -174,7 +171,7 @@ def test_a_run_that_walked_cleanly_says_its_level(monkeypatch):
     monkeypatch.setattr(mw, "GLib", _Idle)
     seen = {}
     win._measure_done = lambda ch, result: seen.update(result)
-    win._hunt_level = lambda ch: (0.24, None)
+    win._hunt_level = lambda ch: (0.24, None, None)
 
     mw.MeasureWindow._measure_worker(win, 0)
     assert _done(_win(), dict(seen, error=None)) == "FL: level 24%"
@@ -274,7 +271,7 @@ def test_a_resumed_search_keeps_the_steps_it_replayed(monkeypatch):
                             mag_db=[0.0], floor_db=[-60.0])
         return 0.19, [p]
     monkeypatch.setattr(level_run, "hunt", hunt)
-    win._walk_map = lambda *a, **k: (0.19, None)
+    win._walk_map = lambda *a, **k: (0.19, None, [{"level": 0.19}])
     win._post_status = lambda *a: None
     win._probe_judged = lambda p: False
     win._ladder_announce = lambda *a: False

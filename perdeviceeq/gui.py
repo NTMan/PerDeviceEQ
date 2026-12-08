@@ -51,6 +51,7 @@ from .config import (APP_ID, BYPASS_KEY, BYPASS_ON, CLEAN_ID,
                      load_ui_state, save_ui_state,
                      UI_FILE_CANDIDATES, read_state)
 from . import level_strip
+from .canvas_history import LevelMapEdit, TakeEdit
 from .routing import RoutingCard
 from .peq_view import CollapsibleCard, PeqView
 from .preferences import PreferenceLayers
@@ -2917,8 +2918,15 @@ class EqWindow(Adw.ApplicationWindow):
         body = change.apply(self.store.get(pid), redo)
         self.store.save_user(body)
         measure = self._measure_win
-        if isinstance(change, TakeCalibration):
+        if isinstance(change, (TakeCalibration, TakeEdit, LevelMapEdit)):
+            if isinstance(change, LevelMapEdit) and change.level:
+                memory = measure.memory if measure is not None else measure_prefs.MeasureMemory()
+                change.level.apply(None, memory, redo)
             if measure is not None and measure.edit_pid == pid:
+                if isinstance(change, TakeEdit):
+                    measure._show_take_edit(change, redo)
+                elif isinstance(change, LevelMapEdit):
+                    measure._show_map_edit(change, redo)
                 measure._sync_cal_labels()
                 measure._refresh_all()
             if self.current_pid == pid:
@@ -3000,7 +3008,7 @@ class EqWindow(Adw.ApplicationWindow):
             change = step.change
             if isinstance(change, RoutingChange):
                 self._replay_routing(change, redo)
-            elif isinstance(change, (ProfileEdit, TakeCalibration)):
+            elif isinstance(change, (ProfileEdit, TakeCalibration, TakeEdit, LevelMapEdit)):
                 self._replay_profile_edit(change, redo)
             elif isinstance(change, (measure_prefs.MicEdit, measure_prefs.MicChoice,
                                      measure_prefs.SweepLevel)):
