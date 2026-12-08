@@ -2131,3 +2131,25 @@ def test_a_room_speaker_is_not_read_at_the_edge_of_its_own_band():
         m[:12] -= 8.0 * j
         r["mag_db"] = list(m)
     assert level_run.linear_top(quiet) == 0.56
+
+
+def test_search_gain_belongs_to_the_answer_not_the_last_probe():
+    rec = {"settled": .19, "conditions": {"capture_gain": [.8, "hardware"]},
+           "probes": [{"level": .19, "verdict": "quiet", "capture_gain": [.06, None]},
+                      {"level": .19, "verdict": "ok", "capture_gain": [.1002, "hardware"]},
+                      {"level": .18, "verdict": "quiet", "capture_gain": [.3, None]}]}
+    assert level_run.search_gain(rec) == 10
+    rec["settled"] = .18999
+    assert level_run.search_gain(rec) is None
+    del rec["settled"]
+    assert level_run.search_gain(rec) is None
+
+
+@pytest.mark.parametrize("gain, expected", [
+    (None, None), ([], None), ([None, "hardware"], None), ([float("nan"), None], None),
+    ([1.2, None], None), ([0, None], 0), ([1., None], 100)])
+def test_search_gain_never_falls_back_to_the_walk_or_a_rung(gain, expected):
+    rec = {"settled": .19, "conditions": {"capture_gain": [.5, None]},
+           "rungs": [{"level": .19, "capture_gain": [.2, None]}],
+           "probes": [{"level": .19, "capture_gain": gain}]}
+    assert level_run.search_gain(rec) == expected

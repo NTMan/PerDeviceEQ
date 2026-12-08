@@ -39,6 +39,7 @@ from . import knee_run                               # noqa: E402
 from . import level_run                              # noqa: E402
 from . import eq                                     # noqa: E402
 from . import debug
+from .gain_scale import GainScale
 from .history_controls import add_history_buttons
 from .mic_inputs import MicInputs
 from .routing import RoutingCard
@@ -453,7 +454,11 @@ class MeasureWindow(Adw.Window):
         self.level_note.set_wrap(True)
         self.level_note.set_visible(False)
         level = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        level.append(self.vol_spin)
+        level_row = Gtk.Box(spacing=6)
+        level_row.append(self.vol_spin)
+        self.level_lock = Gtk.Image(visible=False, css_classes=["dim-label"])
+        level_row.append(self.level_lock)
+        level.append(level_row)
         level.append(self.level_note)
         self.routing = RoutingCard(
             level, self._assign_outputs,
@@ -624,22 +629,18 @@ class MeasureWindow(Adw.Window):
             "Sweep playback level (%). Auto-level sets it; drag to "
             "override if it misses.")
         self._level_drag = None
+        self._manual_pairs = set()
         self.vol_spin.connect("state-flags-changed", self._fader_state)
         self.vol_spin.connect("value-changed", self._on_vol_edited)
         self._tame_scroll(self.vol_spin)
-        gadj = Gtk.Adjustment(lower=0, upper=100, step_increment=1,
-                              page_increment=5)
-        self.gain_spin = Gtk.Scale(
-            orientation=Gtk.Orientation.HORIZONTAL, adjustment=gadj)
-        self.gain_spin.set_draw_value(True)
-        self.gain_spin.set_value_pos(Gtk.PositionType.RIGHT)
-        self.gain_spin.set_digits(0)
-        self.gain_spin.set_hexpand(True)
+        self.vol_spin.set_format_value_func(lambda _, v: f"{v:.0f}%")
+        self.gain_spin = GainScale()
         self._gain_drag = None
         self.gain_spin.connect("state-flags-changed", self._fader_state)
         self.gain_spin.connect("value-changed", self._on_gain_edited)
         self._tame_scroll(self.gain_spin)
         self._gain_guard = False
+        self._gain_ok = False
         self._gain_seeded = None
         # Working percentages for enabled inputs, keyed like the knee.
         # A graph update may correct the card, never these values.
@@ -651,6 +652,31 @@ class MeasureWindow(Adw.Window):
         self.relevel_btn = self._pult_btn(
             "pde-level-symbolic", RELEVEL_TIP, self._on_relevel)
         self.relevel_btn.set_halign(Gtk.Align.CENTER)
+
+    def _sync_gain_reference(self, prof, drift, usable):
+        """Compare Record via even when a different input tab is open."""
+        target = self._key_of(self._selected_ch)
+        col = self.mic_of.get(self._selected_ch)
+        key = self._knee_key()
+        ref = None
+        if key and col is not None and target and target not in drift:
+            rec = level_run.passport_of(prof).get(target) or {}
+            if rec.get("rungs"):
+                ref = level_run.search_gain(rec)
+        # Browsing targets must never select an input or set its gain.
+        self.gain_spin.set_reference(ref if col == self.mic_col else None, target)
+        self.level_lock.set_visible(usable and ref is not None)
+        if ref is None or not usable:
+            return False
+        held = self._gain_set.get((*key[:2], col)) if self._gain_ok else 100
+        mismatch = held is not None and held != ref
+        self.level_lock.set_from_icon_name(
+            "changes-allow-symbolic" if mismatch else "changes-prevent-symbolic")
+        hint = f"{target} · {self._mic_labels()[col]} · level map at {ref}% input gain"
+        if mismatch:
+            hint += ". Sweep level is manual."
+        self.level_lock.set_tooltip_text(hint)
+        return mismatch
 
     def _sync_level_fader(self):
         """The level fader: the passport's level, locked, while the
@@ -683,27 +709,39 @@ class MeasureWindow(Adw.Window):
         says which passport and what differs, until the walk is made
         again. Nothing is refused: what to do about it is his call.
         """
-        if self._busy:
-            self.vol_spin.set_sensitive(False)
-            return
         gone = getattr(self, "_sink_gone", False)
         prof = ((self.parent.store.get(self.edit_pid) or {})
                 if self.edit_pid and getattr(self.parent, "store", None)
                 else {})
         ppo = ((prof.get("measurement") or {}).get("grid") or {}).get("ppo")
         maps = level_run.maps_of(prof)
+        drift = {ch: kinds for ch, kinds in self._passport_drift(prof).items()
+                 if ch in maps} if maps else {}
+        if self._busy:
+            self._sync_gain_reference(prof, drift, False)
+            self.vol_spin.set_sensitive(False)
+            return
         v, who, why = level_run.working_level(
             maps, ppo, level_run.settled_of(prof))
         note = None
         if v is not None:
-            drift = {ch: kinds
-                     for ch, kinds in self._passport_drift(prof).items()
-                     if ch in maps}
             note = level_run.drift_words(
                 drift, [k for k in self.ch_keys if k in maps])
+        mismatch = self._sync_gain_reference(prof, drift, v is not None and not note)
         self.level_note.set_text(note or "")
         self.level_note.set_visible(note is not None)
-        if v is None or note is not None:
+        if mismatch:
+            # Restore a hand edit across a temporary lock (including Undo).
+            # The pair's memory alone can predate this profile. Do not
+            # recall an unrelated level on the first move off the mark.
+            pair = self.sink_node, self._source_name()
+            if pair in self._manual_pairs:
+                manual = self.memory.volume_for(*pair)
+                if manual is not None:
+                    self._set_volume_display(manual)
+                    if self.session is not None:
+                        self.session.set_level(manual)
+        if v is None or note is not None or mismatch:
             self.vol_spin.set_sensitive(not gone)
             self.vol_spin.set_tooltip_text(
                 "Sweep playback level (%). Auto-level sets it; drag "
@@ -2219,6 +2257,7 @@ class MeasureWindow(Adw.Window):
             # pair remembers every hand, in-session or before,
             # and because it is remembered IMMEDIATELY, any
             # later refresh reads the hand's own number back
+            self._manual_pairs.add((self.sink_node, src))
             before = self.memory.volume_for(self.sink_node, src)
             self.memory.remember(self.sink_node, source=src, volume=v)
             if self._level_drag is None:
@@ -3268,6 +3307,7 @@ class MeasureWindow(Adw.Window):
             if (current and current[:2] == (name, route)
                     and col in self.mic_cols and self._gain_ok):
                 self._refresh_gain()
+                self._sync_level_fader()
                 # The last graph dump may predate the drag. Queue the
                 # restored vector behind any outstanding fader writes.
                 self._sync_input_gain(force=True)
@@ -3295,8 +3335,8 @@ class MeasureWindow(Adw.Window):
             return
         self._load_inputs(self._selected_source())
         self._rebuild_map_slots()
-        self._sync_level_fader()
         self._update_pult()
+        self._sync_level_fader()
 
     def _rebuild_session(self):
         """The input or the capture width changed: the session's cfg
@@ -3495,9 +3535,9 @@ class MeasureWindow(Adw.Window):
             self._takes_pending = None
         self._recompute_mic()
         self._rebuild_map_slots()
-        # Level maps depend on the physical input used for each target.
-        self._sync_level_fader()
+        # Seed newly enabled inputs before comparing the recording gain.
         self._update_pult()
+        self._sync_level_fader()
         self._sync_input_gain()
 
     def _mic_channels(self):
@@ -3733,7 +3773,8 @@ class MeasureWindow(Adw.Window):
             # was being found, and this row has no heading to say it
             kb = Gtk.Button()
             kb.set_icon_name("pde-find-gain-symbolic")
-            kb.set_valign(Gtk.Align.CENTER)
+            # Keep the button level with the trough above the mark.
+            kb.set_valign(Gtk.Align.START)
             kb.add_css_class("flat")
             kb.set_tooltip_text(
                 "Walk this input's gain in SILENCE -- nothing is played "
@@ -3866,6 +3907,7 @@ class MeasureWindow(Adw.Window):
         self.mic_col = col
         self._rebuild_cal_row()
         self._dress_col_buttons()
+        self._sync_level_fader()
         self._update_pult()
 
     def _focus_input(self, *_):
@@ -5140,8 +5182,12 @@ class MeasureWindow(Adw.Window):
         seed = self._knee_key()
         if seed is not None and self._gain_ok:
             before = self._gain_set[seed]
-            self._gain_set[seed] = round(scale.get_value())
-            if self._gain_drag is None and before != self._gain_set[seed]:
+            after = round(scale.get_value())
+            self._gain_set[seed] = after
+            # Only entering or leaving the mark requires reading the maps.
+            if before != after and scale.reference in (before, after):
+                self._sync_level_fader()
+            if self._gain_drag is None and before != after:
                 self._commit_name()
                 label = f"Change Input Gain ({self._mic_labels()[col]})"
                 if scale.get_state_flags() & Gtk.StateFlags.ACTIVE:
@@ -5726,6 +5772,8 @@ class MeasureWindow(Adw.Window):
         self._map_pick = None
         self._rebuild_ack = False
         self._sync_relevel()
+        if change.level and redo:
+            self._manual_pairs.discard((change.level.sink, change.level.source))
         if self.session is None:
             return
         profile = self.parent.store.get(change.pid)

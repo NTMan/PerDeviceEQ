@@ -100,6 +100,11 @@ listener, headroom that never lies.
     corrects its gain if needed and refuses to play if it cannot verify
     the setting. Each take, probe and rung records the gain set for
     its capture column.
+  - The selected target marks the input gain used by its level search
+    on the Record via input. Click the mark to restore that gain.
+    Moving away from it frees the sweep level. Returning to it restores
+    the shared level when the rig still matches the maps. Older searches
+    without a recorded gain leave the faders as before.
   - The playback fader marks unmeasured levels in grey. Once output
     falls short, red continues to 100%, striped beyond the measured
     range. Without a map the fader has no extra marks.
@@ -155,11 +160,6 @@ listener, headroom that never lies.
 
 ### Capture gain and level maps
 
-- Compare the recording input's working gain with the gain at which
-  the search found the passport's level. If they differ, release the
-  measurement level fader and show the difference below it. Use the
-  recorded probes and leave unknown gains unjudged. The old map-wide
-  value could come from an unrelated take.
 - Before a partial rebuild, check the gain of the probes or rungs to
   be reused. Report a gain change before testing for a change of seating.
 - The walk stops at the microphone limit. First model how to extend it

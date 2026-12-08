@@ -740,3 +740,139 @@ def test_preflight_checks_the_input_that_will_record(rig, monkeypatch):
     assert writes == [[.1, .27, .65]]
     assert m._run_gain(1)[0] == .27
     m._measure_done({"error": None})
+
+
+def _gain_maps(m, right=0):
+    from test_curve_view import map_rungs
+    m._add_pair("FL")
+    m._add_pair("FR")
+    m.mic_inputs.checks[0].set_active(True)
+    if right:
+        m.mic_inputs.checks[1].set_active(True)
+        m.mic_inputs.assign_buttons["FR"].emit("clicked")
+        m._on_col_pick(0)
+        m.mic_inputs.assign_buttons["FL"].emit("clicked")
+    assert m.mic_of == {0: 0, 1: right}
+    book = {}
+    for key, col, gain, level in (("FL", 0, .1, .18), ("FR", right, .3, .19)):
+        book[key] = dict(conditions=dict(source="mic", capture_channel=col),
+                         settled=level, rungs=map_rungs([6., 6.]),
+                         probes=[dict(level=level, step=1, verdict="ok",
+                                      capture_gain=[gain, "hardware"])])
+    store = m.parent.store
+    store.save_user(dict(store.get("b"), passport=book))
+    m._select_channel(0)
+
+
+def test_one_gain_mark_per_target_without_writing_the_input(rig, monkeypatch):
+    m, w = rig, rig.parent
+    writes = _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    _gain_maps(m)
+    scale = m.gain_spin
+    assert scale.reference == scale.get_value() == 10
+    assert not m.vol_spin.get_sensitive() and m.vol_spin.get_value() == 19
+    assert m.level_lock.get_icon_name() == "changes-prevent-symbolic"
+    before = w._history.peek(False)
+    writes.clear()
+    m._select_channel(1)
+    assert scale.reference == 30 and scale.get_value() == 10
+    assert m.vol_spin.get_sensitive() and not m.level_note.get_visible()
+    assert m.level_lock.get_icon_name() == "changes-allow-symbolic"
+    assert not writes and w._history.peek(False) == before
+    m.vol_spin.set_value(23)
+    scale.set_value(30)
+    assert writes == [[.3, .3, .4]]
+    assert not m.vol_spin.get_sensitive() and m.vol_spin.get_value() == 19
+    w._undo()
+    assert m.vol_spin.get_sensitive() and scale.get_value() == 10
+    assert m.vol_spin.get_value() == 23
+    w._redo()
+    assert not m.vol_spin.get_sensitive() and scale.get_value() == 30
+    m._select_channel(0)
+    assert scale.reference == 10 and scale.get_value() == 30
+    assert m.vol_spin.get_sensitive()
+    m._delete_map.emit("clicked")
+    assert scale.reference is None and not m.level_lock.get_visible()
+    w._undo()
+    assert scale.reference == 10 and m.vol_spin.get_sensitive()
+
+
+def test_gain_comparison_follows_record_via_not_the_visible_fader(rig, monkeypatch):
+    m = rig
+    _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    _gain_maps(m, right=1)
+    m._select_channel(1)
+    assert m.mic_col == 0 and m.gain_spin.reference is None
+    assert not m.vol_spin.get_sensitive()
+    m.gain_spin.set_value(15)
+    assert not m.vol_spin.get_sensitive()
+    m._record_link.emit("clicked")
+    assert m.mic_col == 1 and m.gain_spin.reference == 30
+    m.gain_spin.set_value(44)
+    assert m.vol_spin.get_sensitive()
+    m._on_col_pick(0)
+    assert m.gain_spin.reference is None and m.vol_spin.get_sensitive()
+    m.parent._undo()
+    assert m.mic_col == 0 and not m.vol_spin.get_sensitive()
+    m._point_col(0, ["FL", "FR"])
+    assert m.gain_spin.reference is None and m.level_note.get_visible()
+    assert m.vol_spin.get_sensitive()
+
+
+def test_gain_mark_during_a_run_and_after_a_sensitivity_search(rig, monkeypatch):
+    from test_ladder_end import _verdict
+    m, w = rig, rig.parent
+    writes = _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    _gain_maps(m)
+    writes.clear()
+    m._run_target, m._run_col, m._take_gain = "FL", 0, .1
+    m._busy = True
+    m._set_row_sensitive(False)
+    m._select_channel(1)
+    assert m.gain_spin.reference == 30 and m.gain_spin.get_value() == 10
+    assert not m.gain_spin.is_sensitive() and not m.vol_spin.get_sensitive()
+    assert m._run_target == "FL" and m._take_gain == .1 and not writes
+    m._measure_done(dict(error=None))
+    assert m.vol_spin.get_sensitive()
+    m._select_channel(0)
+    m._knee_done(dict(src=m._selected_source(), col=0, verdict=_verdict(-20), error=None))
+    assert m.gain_spin.reference == 10 and m.vol_spin.get_sensitive()
+    w._undo()
+    assert m.gain_spin.get_value() == 10 and not m.vol_spin.get_sensitive()
+
+
+def test_old_search_does_not_invent_a_mark_or_free_the_level(rig, monkeypatch):
+    m, w = rig, rig.parent
+    _track_writes(monkeypatch)
+    _gain_maps(m)
+    prof = w.store.get("b")
+    rec = prof["passport"]["FL"]
+    rec["conditions"]["capture_gain"] = [.8, None]
+    del rec["probes"][0]["capture_gain"]
+    w.store.save_user(prof)
+    m._refresh_all()
+    assert m.gain_spin.reference is None and not m.level_lock.get_visible()
+    m.gain_spin.set_value(26)
+    assert not m.vol_spin.get_sensitive() and m.vol_spin.get_value() == 19
+
+
+def test_reopen_marks_the_search_without_overwriting_the_working_gain(rig, monkeypatch):
+    m, w = rig, rig.parent
+    writes = _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    _gain_maps(m)
+    m.gain_spin.set_value(26)
+    history._close_measure(m)
+    writes.clear()
+    monkeypatch.setattr(type(m), "_sync_inmeter", lambda self: None)
+    w._edit_profile(w.store.get("b"))
+    other = w._measure_win
+    try:
+        assert other.gain_spin.reference == 10 and other.gain_spin.get_value() == 26
+        assert other.vol_spin.get_sensitive()
+        assert writes and all(v == [.26, .3, .4] for v in writes)
+    finally:
+        history._close_measure(other)

@@ -1029,6 +1029,7 @@ def map_window(rungs, partial=None, pick=2, probes=None):
     f.ladder_icon = _Img()
     f.level_note = _Note()
     f._passport_drift = lambda _prof: {}      # walked on this rig
+    f._sync_gain_reference = lambda *args: False
     f._ladder_mark = None
     f._walk_phase = None
     f._probes_fresh = False

@@ -833,6 +833,33 @@ def settled_of(prof):
     return out
 
 
+def search_gain(record):
+    """Working input percentage at the probe that supplied the answer.
+
+    The search can finish on a quieter probe. A resumed search can
+    even have used a different gain for it. Both levels are stored
+    unrounded, so a nearby probe is never a substitute. Old map-wide
+    gain fields came from an unrelated take.
+    """
+    settled = record.get("settled")
+    if settled is None:
+        return None
+    hits = [p for p in record.get("probes") or [] if p.get("level") == settled]
+    # AutoLevel keeps the first successful probe at a given level.
+    probe = next((p for p in hits if p.get("verdict") == "ok"), None)
+    if probe is None:
+        if len(hits) != 1:
+            return None
+        probe = hits[0]
+    gain = probe.get("capture_gain")
+    if not isinstance(gain, (tuple, list)) or not gain:
+        return None
+    value = gain[0]
+    if type(value) not in (int, float) or not 0 <= value <= 1:
+        return None
+    return max(1, round(100 * value)) if value else 0
+
+
 def rolled_back(rungs, keep):
     """The map truncated to its lowest `keep` rungs.
 
