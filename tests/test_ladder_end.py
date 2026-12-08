@@ -52,6 +52,7 @@ def _window(monkeypatch, fader=10, stopped=False):
     w._set_row_sensitive = lambda on: None
     w._update_pult = lambda: None
     w._refresh_knee_caption = lambda: None
+    w._save_mic_edit = lambda label: None
     w._selected_source = lambda: SRC
     w._write_gain = lambda src, col, cubic: w.wrote.append(
         (col, round(cubic, 4)))

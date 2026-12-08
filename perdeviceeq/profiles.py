@@ -178,6 +178,29 @@ class ProfileEdit:
 
 
 @dataclass(frozen=True)
+class TakeCalibration:
+    """Only the takes moved by one reassignment. The destination may
+    already have takes of its own, including raw captures."""
+    pid: str
+    ids: frozenset
+    before: str
+    after: str
+
+    def apply(self, profile, redo):
+        src, dst = (self.before, self.after) if redo else (self.after, self.before)
+        canvas = profile.get("measurement") or {}
+        takes = list(canvas.get("takes") or [])
+        for i, t in enumerate(takes):
+            if t.get("id") in self.ids and t.get("cal_sha") == src:
+                take = takes[i] = dict(t)
+                if dst is None:
+                    take.pop("cal_sha", None)
+                else:
+                    take["cal_sha"] = dst
+        return dict(profile, measurement=dict(canvas, takes=takes))
+
+
+@dataclass(frozen=True)
 class RoutingChange:
     """One device gesture, including all the outputs moved together.
 

@@ -743,7 +743,8 @@ class MeasureSession:
         interpreting it would put the search back inside here through
         the schema.
         """
-        self._v_cur = max(0.0, min(1.0, float(cubic)))
+        # Undo of the first manual level restores an unlevelled session.
+        self._v_cur = None if cubic is None else max(0.0, min(1.0, float(cubic)))
         if found is not None:
             self._level_found = dict(found)
 

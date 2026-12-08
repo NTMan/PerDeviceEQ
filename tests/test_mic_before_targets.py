@@ -53,6 +53,7 @@ def _win(mw, store, ch_keys, cols, width=2):
     w._takes_pending = None
     w.sink_node = "sink"
     w.memory = _Obj()
+    w.memory.mic_for = lambda sink: None
     w.memory.remember = lambda *a, **k: None
     w.mic_picker = _Obj()
     w.mic_picker.core = _Obj()
@@ -64,7 +65,7 @@ def _win(mw, store, ch_keys, cols, width=2):
         setattr(w, name, lambda *a: None)
     w._save_inputs = mw.MeasureWindow._save_inputs.__get__(w)
     w._stored_takes = lambda: mw.MeasureWindow._stored_takes(w)
-    w._persist_mic = lambda by_hand=False: mw.MeasureWindow._persist_mic(
+    w._save_mic_edit = lambda label, by_hand=False: mw.MeasureWindow._persist_mic(
         w, by_hand)
     return w
 

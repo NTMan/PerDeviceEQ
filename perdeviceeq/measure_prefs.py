@@ -16,6 +16,7 @@ Both save atomically (tmp + os.replace) and tolerate a missing or
 corrupt file by starting empty, mirroring profiles.py. Filesystem + JSON
 only, so this imports cleanly anywhere (CLI, tests, GUI) without GTK.
 """
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -434,6 +435,15 @@ class MeasureMemory:
         self.state[sink] = e
         _atomic_write(MEASURE_STATE_FILE, self.state)
 
+    def forget_mic(self, sink):
+        """Remove only the exact pick. A sibling may supply the fallback."""
+        entry = self.for_sink(sink)
+        if "mic_profile" in entry:
+            del entry["mic_profile"]
+            if not entry:
+                del self.state[sink]
+            _atomic_write(MEASURE_STATE_FILE, self.state)
+
     def forget_volume(self, sink, source):
         """Drop the remembered volume for a sink+source pair (the wizard's
         re-level: the next sweep finds the level afresh)."""
@@ -448,3 +458,70 @@ class MeasureMemory:
         if sink in self.state:
             del self.state[sink]
             _atomic_write(MEASURE_STATE_FILE, self.state)
+
+
+@dataclass(frozen=True)
+class MicChoice:
+    """The output remembers a rig by id. Its other settings stay with it."""
+    sink: str
+    before: str
+    after: str
+
+    def apply(self, mics, memory, redo):
+        pid = self.after if redo else self.before
+        if pid is None:
+            memory.forget_mic(self.sink)
+        else:
+            memory.remember(self.sink, mic_profile=pid)
+
+
+@dataclass(frozen=True)
+class MicEdit:
+    """Save just the changed input records, including disabled inputs.
+
+    None means the input didn't exist. An empty record enables it.
+    """
+    pid: str
+    before: dict
+    after: dict
+
+    @classmethod
+    def between(cls, old, new):
+        a, b = old["columns"], new["columns"]
+        keys = {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
+
+        def values(profile):
+            out = {"columns": {k: profile["columns"].get(k) for k in keys}}
+            if old["serial"] != new["serial"]:
+                out["serial"] = profile["serial"]
+            return out
+        return cls(new["id"], values(old), values(new))
+
+    def apply(self, mics, memory, redo):
+        profile = mics.get(self.pid)
+        if profile is None:
+            return
+        values = self.after if redo else self.before
+        cols = dict(profile["columns"])
+        for k, rec in values["columns"].items():
+            if rec is None:
+                cols.pop(k, None)
+            else:
+                cols[k] = rec
+        mics.save(dict(profile, columns=cols, serial=values.get("serial", profile["serial"])))
+
+
+@dataclass(frozen=True)
+class SweepLevel:
+    """An explicit sweep level belongs to a single output and input pair."""
+    sink: str
+    source: str
+    before: float
+    after: float
+
+    def apply(self, mics, memory, redo):
+        level = self.after if redo else self.before
+        if level is None:
+            memory.forget_volume(self.sink, self.source)
+        else:
+            memory.remember(self.sink, source=self.source, volume=level)

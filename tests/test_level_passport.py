@@ -265,7 +265,8 @@ def test_pointing_a_capsule_reads_the_passports_again():
     w._listening = lambda col: mw.MeasureWindow._listening(w, col)
     w._save_inputs = mw.MeasureWindow._save_inputs.__get__(w)
     w._stored_takes = lambda: {}
-    w._persist_mic = lambda by_hand=False: None
+    w._save_mic_edit = lambda label, by_hand=False: None
+    w._mic_labels = lambda: ["L", "R"]
     for name in ("_recompute_mic", "_rebuild_map_slots", "_update_pult"):
         setattr(w, name, lambda *a: None)
     w._sync_level_fader = lambda: synced.append("point")

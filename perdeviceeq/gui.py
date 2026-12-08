@@ -42,6 +42,7 @@ from . import (__version__, chantabs, config, debug, eq, focus,
                level_run, pw_backend, integration)
 
 import numpy as np
+from . import measure_prefs
 from .history import History
 from .history_controls import add_history_buttons
 from .picker import NodeMenu
@@ -53,7 +54,8 @@ from . import level_strip
 from .routing import RoutingCard
 from .peq_view import CollapsibleCard, PeqView
 from .preferences import PreferenceLayers
-from .profiles import ProfileEdit, ProfileStore, RoutingChange, editor_body
+from .profiles import (ProfileEdit, ProfileStore, RoutingChange, TakeCalibration,
+                       editor_body)
 
 DB_MAX = 24.0
 FMIN, FMAX = config.FMIN, config.FMAX
@@ -2915,6 +2917,14 @@ class EqWindow(Adw.ApplicationWindow):
         body = change.apply(self.store.get(pid), redo)
         self.store.save_user(body)
         measure = self._measure_win
+        if isinstance(change, TakeCalibration):
+            if measure is not None and measure.edit_pid == pid:
+                measure._sync_cal_labels()
+                measure._refresh_all()
+            if self.current_pid == pid:
+                self._canvas_refresh()
+            self._history.baseline = self._snapshot()
+            return
         if measure is not None and measure.edit_pid == pid:
             measure._show_profile_edit(change)
         self._refresh_edited_profile(change)
@@ -2930,6 +2940,15 @@ class EqWindow(Adw.ApplicationWindow):
         if "ch_keys" in change.before:
             self._publish_sharers(pid)
         self._populate_picker()
+        self._history.baseline = self._snapshot()
+
+    def _replay_rig(self, change, redo):
+        measure = self._measure_win
+        if measure is None:
+            change.apply(measure_prefs.MicProfileStore(), measure_prefs.MeasureMemory(), redo)
+        else:
+            change.apply(measure.mic_store, measure.memory, redo)
+            measure._show_rig_edit(change)
         self._history.baseline = self._snapshot()
 
     def _push_history(self, label=None, change=None):
@@ -2971,6 +2990,7 @@ class EqWindow(Adw.ApplicationWindow):
         # can also invalidate the redo branch.
         self._land_save()
         if self._measure_win is not None:
+            self._measure_win._finish_level_drag()
             self._measure_win._commit_name()
         if self._history_step(redo) is None:
             return
@@ -2980,8 +3000,11 @@ class EqWindow(Adw.ApplicationWindow):
             change = step.change
             if isinstance(change, RoutingChange):
                 self._replay_routing(change, redo)
-            elif isinstance(change, ProfileEdit):
+            elif isinstance(change, (ProfileEdit, TakeCalibration)):
                 self._replay_profile_edit(change, redo)
+            elif isinstance(change, (measure_prefs.MicEdit, measure_prefs.MicChoice,
+                                     measure_prefs.SweepLevel)):
+                self._replay_rig(change, redo)
             elif change:
                 present = change.created if redo else not change.created
                 self._replay_profile(change, present)
@@ -2996,8 +3019,11 @@ class EqWindow(Adw.ApplicationWindow):
         # timer runs, reflect what pressing the key would commit.
         busy = self._measure_win is not None and self._measure_win._busy
         pending = self._step_due
-        if self._measure_win is not None and self._measure_win._name_changed():
-            pending = "Rename Profile"
+        if self._measure_win is not None:
+            if self._measure_win._name_changed():
+                pending = "Rename Profile"
+            if self._measure_win._level_drag is not None:
+                pending = "Change Sweep Level"
         for name, button, shortcut in (("undo", self.undo_btn, "Ctrl+Z"),
                                        ("redo", self.redo_btn, "Ctrl+Shift+Z")):
             redo = name == "redo"

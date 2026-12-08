@@ -41,6 +41,7 @@ from . import debug
 from .history_controls import add_history_buttons
 from .mic_inputs import MicInputs
 from .routing import RoutingCard
+from .profiles import TakeCalibration
 from .picker import NodeMenu                       # noqa: E402
 from . import measure_core as mc                    # noqa: E402
 from . import measure_session as ms
@@ -577,6 +578,8 @@ class MeasureWindow(Adw.Window):
         self.vol_spin.set_tooltip_text(
             "Sweep playback level (%). Auto-level sets it; drag to "
             "override if it misses.")
+        self._level_drag = None
+        self.vol_spin.connect("state-flags-changed", self._level_state)
         self.vol_spin.connect("value-changed", self._on_vol_edited)
         self._tame_scroll(self.vol_spin)
         gadj = Gtk.Adjustment(lower=0, upper=100, step_increment=1,
@@ -2003,25 +2006,15 @@ class MeasureWindow(Adw.Window):
                                   bool(prof),
                                   (prof or {}).get("node_match"),
                                   len(self.sources)))
-        if prof:
-            # cal BEFORE the dropdown: set_selected fires the
-            # source-change handler synchronously, and
-            # _persist_mic must never see an empty self.cal
-            # while a remembered rig exists (the field wipe).
-            # Restore every stored capsule, not range(mic_ch)
-            # -- the channel count may not be restored yet.
-            for k, path in (prof.get("cal") or {}).items():
-                try:
-                    self.cal[int(k)] = path
-                except (TypeError, ValueError):
-                    pass
-        if prof and prof.get("node_match"):
-            debug.mic_trace("prefill select nm")
-            e = self._entry_for(prof["node_match"])
-            self.mic_picker.select(
-                (e or {}).get("name") or prof["node_match"],
-                (e or {}).get("desc")
-                or prof.get("name") or prof["node_match"])
+        key = (prof or {}).get("node_match")
+        if key or self.parent._restoring:
+            entry = self._entry_for(key)
+            self.mic_picker.select(entry["name"] if entry else key,
+                                   entry["desc"] if entry else (prof or {}).get("name", ""))
+            self._mic_gone = bool(key and not entry)
+            self.mic_banner.set_revealed(self._mic_gone)
+            if self.parent._restoring and entry:
+                self._apply_entry_route()
             self._adopt_selected_source()
         debug.mic_trace("prefill done core=%r"
                      % self.mic_picker.core.node)
@@ -2109,7 +2102,11 @@ class MeasureWindow(Adw.Window):
                       if s["name"] == key), None)
         if exact is not None:
             return exact
-        node = pw_backend.entry_node(key)
+        # A remembered jack can be offline while another jack on the
+        # same node is live. Only a legacy bare node may follow it.
+        node, port = pw_backend.split_entry(key)
+        if port is not None:
+            return None
         mine = [s for s in self.sources
                 if (s.get("node") or s["name"]) == node]
         live = next((s for s in mine
@@ -2126,6 +2123,25 @@ class MeasureWindow(Adw.Window):
         self.vol_spin.handler_block_by_func(self._on_vol_edited)
         self.vol_spin.set_value(round(100 * v))
         self.vol_spin.handler_unblock_by_func(self._on_vol_edited)
+
+    def _level_state(self, scale, previous):
+        # GtkRange claims pointer sequences itself. Its active state
+        # spans the press and all the motion up to release.
+        if (previous & Gtk.StateFlags.ACTIVE
+                and not scale.get_state_flags() & Gtk.StateFlags.ACTIVE):
+            self._finish_level_drag()
+
+    def _finish_level_drag(self):
+        if self._level_drag is not None:
+            start, self._level_drag = self._level_drag, None
+            self._record_level(*start)
+            self.parent._update_undo_buttons()
+
+    def _record_level(self, sink, src, before):
+        after = self.memory.volume_for(sink, src)
+        if before != after:
+            self.parent._push_history("Change Sweep Level",
+                                      measure_prefs.SweepLevel(sink, src, before, after))
 
     def _on_vol_edited(self, _spin):
         """Manual override of the sweep level -- the stop-crane when
@@ -2144,8 +2160,15 @@ class MeasureWindow(Adw.Window):
             # pair remembers every hand, in-session or before,
             # and because it is remembered IMMEDIATELY, any
             # later refresh reads the hand's own number back
-            self.memory.remember(self.sink_node, source=src,
-                                 volume=v)
+            before = self.memory.volume_for(self.sink_node, src)
+            self.memory.remember(self.sink_node, source=src, volume=v)
+            if self._level_drag is None:
+                self._commit_name()
+                if self.vol_spin.get_state_flags() & Gtk.StateFlags.ACTIVE:
+                    self._level_drag = (self.sink_node, src, before)
+                    self.parent._update_undo_buttons()
+                else:
+                    self._record_level(self.sink_node, src, before)
         self._refresh_volume()
 
     def _refresh_volume(self):
@@ -3004,9 +3027,7 @@ class MeasureWindow(Adw.Window):
         return any(s["name"] == self.sink_node for s in self._pw.sinks)
 
     def _source_present(self):
-        node = pw_backend.entry_node(self.mic_picker.core.node)
-        return bool(node) and any(
-            s["name"] == node for s in self._pw.sources)
+        return self._selected_source() is not None
 
     def _reconcile_source(self, st):
         """The rig is never substituted: a vanished mic keeps
@@ -3014,9 +3035,13 @@ class MeasureWindow(Adw.Window):
         locks, measuring waits. On the rig's return the mic
         state re-derives and the session rebuilds
         against it."""
-        node = pw_backend.entry_node(self.mic_picker.core.node)
-        gone = bool(node) and not any(
-            s["name"] == node for s in st.sources)
+        node = self.mic_picker.core.node
+        gone = bool(node) and not self._source_present()
+        if gone and self._mic_gone and self._entry_for(node):
+            # A bare key saved before ports were supported can first
+            # resolve to a jack when the mic returns after opening.
+            self._prefill_from_memory()
+            return
         if gone == self._mic_gone:
             return
         self._mic_gone = gone
@@ -3125,21 +3150,9 @@ class MeasureWindow(Adw.Window):
                         self.mic_picker.core.node,
                         any(s["name"] == self.mic_picker.core.node
                             for s in self.sources)))
-        if not src:
+        if chosen and not src:
             return
-        self._recompute_mic()
-        prof = self.mic_store.match(pw_backend.live_device_key(src["name"]))
-        self.cal = {}
-        if prof:
-            for i in range(self.mic_ch):
-                path = prof.get("cal", {}).get(str(i))
-                if path:
-                    self.cal[i] = path
-        # and its remembered sensitivity, so the line is there before
-        # anything is measured. A working point costs half a minute of
-        # silence and is worth the same on every earphone measured
-        # through this microphone -- there is no reason to find it twice
-        self._load_knees(src)
+        self._load_inputs(src)
         # the rig is row context: take passports compare against
         # the SELECTED mic, so a rig switch rebuilds the rows.
         # Field-caught with the liberty profile: opened native
@@ -3151,7 +3164,14 @@ class MeasureWindow(Adw.Window):
         self._rebuild_page()
         self._rebuild_map_slots()
         self._sync_cal_labels()
-        self._persist_mic(chosen=chosen)
+        if chosen:
+            self._commit_name()
+            before = self.memory.for_sink(self.sink_node).get("mic_profile")
+            self._persist_mic(chosen=True)
+            after = self.memory.for_sink(self.sink_node).get("mic_profile")
+            if before != after:
+                self.parent._push_history("Change Measurement Mic",
+                                          measure_prefs.MicChoice(self.sink_node, before, after))
         self._rebuild_session()
         # THE LEVEL TRAVELS ONE WAY ONLY: _ensure_session reads
         # the pair's memory when it builds the session, and
@@ -3168,6 +3188,43 @@ class MeasureWindow(Adw.Window):
         # outlived their own truth until the next graph event.
         # The law: the court sits again after every move of the
         # rig -- prefill, profile restore, user pick, cal alike.
+        self._update_pult()
+
+    def _load_inputs(self, src):
+        self._recompute_mic()
+        self.cal = {}
+        if src:
+            prof = self.mic_store.match(pw_backend.live_device_key(src["name"]))
+            for k, path in (prof or {}).get("cal", {}).items():
+                if k.isdigit():
+                    self.cal[int(k)] = path
+            self._load_knees(src)
+
+    def _show_rig_edit(self, change):
+        if isinstance(change, measure_prefs.MicChoice):
+            if change.sink == self.sink_node:
+                self._pending_port = None
+                self._prefill_from_memory()
+            return
+        if isinstance(change, measure_prefs.SweepLevel):
+            if (change.sink, change.source) == (self.sink_node, self._source_name()):
+                level = self.memory.volume_for(change.sink, change.source)
+                if self.session is not None:
+                    self.session.set_level(level)
+                self._refresh_volume()
+            return
+        # Drop cached verdicts even when disconnected. Otherwise a
+        # later reconnect/close could write the undone knee back.
+        profile = self.mic_store.get(change.pid)
+        if not profile:
+            return
+        node = profile["node_match"]
+        self._knee = {k: v for k, v in self._knee.items() if k[0] != node}
+        if self.mic_picker.core.node != node:
+            return
+        self._load_inputs(self._selected_source())
+        self._rebuild_map_slots()
+        self._sync_level_fader()
         self._update_pult()
 
     def _rebuild_session(self):
@@ -3339,14 +3396,16 @@ class MeasureWindow(Adw.Window):
         if col not in self.mic_cols:
             self.mic_cols = sorted(self.mic_cols + [col])
         self.mic_col = col
-        self._save_inputs(by_name)
+        label = ("Assign Input to " + ", ".join(keys) if keys else
+                 "Enable Input " + self._mic_labels()[col])
+        self._save_inputs(label, by_name)
 
     def _unassign_target(self, key):
         if len(self.mic_cols) < 2 or self._measuring(key):
             return
         by_name = dict(self._stored_takes())
         by_name.pop(key, None)
-        self._save_inputs(by_name)
+        self._save_inputs("Unassign Input from " + key, by_name)
 
     def _undeclare_col(self, col):
         """Disconnect an input without discarding its calibration or gain."""
@@ -3355,12 +3414,12 @@ class MeasureWindow(Adw.Window):
         self.mic_cols = [c for c in self.mic_cols if c != col]
         if self.mic_col == col:
             self.mic_col = self.mic_cols[0] if self.mic_cols else None
-        self._save_inputs()
+        self._save_inputs("Disable Input " + self._mic_labels()[col])
 
-    def _save_inputs(self, by_name=None):
+    def _save_inputs(self, label, by_name=None):
         self._takes_pending = by_name
         try:
-            self._persist_mic(by_hand=True)
+            self._save_mic_edit(label, by_hand=True)
         finally:
             self._takes_pending = None
         self._recompute_mic()
@@ -4031,8 +4090,7 @@ class MeasureWindow(Adw.Window):
             def done2(_d, resp):
                 if resp != "move":
                     return
-                measure_build.reassign_cal(
-                    self.parent.store, self.edit_pid, sha, path)
+                self._reassign_cal(sha, path)
                 refill()
                 self._refresh_all()
             ask.connect("response", done2)
@@ -4059,9 +4117,34 @@ class MeasureWindow(Adw.Window):
             dialog.open(self, None, done)
         return cb
 
+    def _reassign_cal(self, sha, path):
+        self._commit_name()
+        store, pid = self.parent.store, self.edit_pid
+        takes = store.get(pid)["measurement"]["takes"]
+        ids = frozenset(t["id"] for t in takes if t.get("cal_sha") == sha)
+        if measure_build.reassign_cal(store, pid, sha, path):
+            updated = store.get(pid)["measurement"]["takes"]
+            new = next(t.get("cal_sha") for t in updated if t["id"] in ids)
+            self.parent._push_history("Change Recorded Calibration",
+                                      TakeCalibration(pid, ids, sha, new))
+            self._sync_cal_labels()
+
+    def _set_input_cal(self, ch, path):
+        if self._mic_gone or ch not in self.mic_cols or self.cal.get(ch) == path:
+            return
+        if path:
+            self.cal[ch] = path
+        else:
+            self.cal.pop(ch, None)
+        self._sync_cal_labels()
+        label = "Change" if path else "Remove"
+        self._save_mic_edit(f"{label} Microphone Calibration ({self._mic_labels()[ch]})",
+                            by_hand=True)
+
     def _make_cal_cb(self, ch):
         def cb(_btn):
             dialog = Gtk.FileDialog()
+            identity = self._input_identity
             dialog.set_title("Choose cal for rig channel %s"
                              % self._mic_labels()[ch])
 
@@ -4071,10 +4154,8 @@ class MeasureWindow(Adw.Window):
                 except GLib.Error:
                     return
                 path = gfile.get_path() if gfile else None
-                if path:
-                    self.cal[ch] = path
-                    self._sync_cal_labels()
-                    self._persist_mic()
+                if path and identity == self._input_identity:
+                    self._set_input_cal(ch, path)
             dialog.open(self, None, done)
         return cb
 
@@ -4084,11 +4165,7 @@ class MeasureWindow(Adw.Window):
         measured with -- provenance is not undone by a later
         choice. Only what the NEXT take will carry changes."""
         def cb(_btn):
-            if not self.cal.get(ch):
-                return
-            self.cal.pop(ch, None)
-            self._sync_cal_labels()
-            self._persist_mic(by_hand=True)
+            self._set_input_cal(ch, None)
         return cb
 
     def _make_discard_cb(self, key, take_id):
@@ -4597,8 +4674,11 @@ class MeasureWindow(Adw.Window):
         elif v is None or not v.usable:
             self._say("No working gain found: %s"
                       % (v.note if v is not None else "nothing measured"))
-        elif self._apply_knee(out["src"], v):
-            return
+        else:
+            moved = self._apply_knee(out["src"], v)
+            self._save_mic_edit("Measure Input Sensitivity")
+            if moved:
+                return
         self._gain_back(out["src"], out.get("col"))
 
     def _gain_back(self, src, col):
@@ -5823,6 +5903,20 @@ class MeasureWindow(Adw.Window):
             pass
         return False
 
+    def _save_mic_edit(self, label, by_hand=False):
+        self._commit_name()
+        src = self._selected_source()
+        if not src:
+            return
+        key = pw_backend.live_device_key(src["name"])
+        before = self.mic_store.match(key) or {"columns": {}, "serial": ""}
+        self._persist_mic(by_hand=by_hand)
+        after = self.mic_store.match(key)
+        if after:
+            change = measure_prefs.MicEdit.between(before, after)
+            if change.before != change.after:
+                self.parent._push_history(label, change)
+
     def _persist_mic(self, by_hand=False, chosen=False):
         """Save the chosen mic + its per-capture-channel cal (bound to the
         source node) and remember the mic for this sink as soon as either
@@ -5887,7 +5981,8 @@ class MeasureWindow(Adw.Window):
         if existing:
             body["id"] = existing["id"]
         pid = self.mic_store.save(body)
-        self.memory.remember(self.sink_node, mic_profile=pid)
+        if chosen or self.memory.mic_for(self.sink_node) != pid:
+            self.memory.remember(self.sink_node, mic_profile=pid)
 
     def _source_info(self):
         """What the session cannot know about the rig: its display
@@ -6018,6 +6113,7 @@ class MeasureWindow(Adw.Window):
             return True                  # a sweep is in the air
         for win, _a, _h in list(self._big.values()):
             win.close()                  # no orphaned pictures
+        self._finish_level_drag()
         self._commit_name()
         self.bands_spin.update()
         self._range_drag_end()
