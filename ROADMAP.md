@@ -80,10 +80,29 @@ listener, headroom that never lies.
 ## WIP
 
 - The next release, in main since 5.2.0:
+  - Both windows edit the same output positions on the device. Changing
+    profiles leaves them in place. Unassigned outputs get no device EQ,
+    even with a single correction. Each Correction tab edits one target.
   - Measure keeps the Target card in view while scrolling the takes.
-    Status and sweep controls stay in the header. Output positions are
-    edited on the device card, independently of profile targets. A target
-    without a route still shows its stored takes.
+    A target without a route still shows its stored takes. Where several
+    outputs share a position, Sweep via picks one. Takes and level maps
+    keep the physical output used.
+  - A run locks the microphone card (including its input tabs) and the
+    output settings. You can still switch targets and delete earlier
+    takes. The run keeps the target name and input it started with.
+  - Each enabled input keeps its working gain, set by hand or by the
+    gain search. While the meter runs, Measure restores it on activation
+    and after an external change, even in the background. Attenuators
+    and software volume controls stay at 100%.
+  - Input levels come from the active PipeWire Route, falling back to
+    the node when necessary. Writes run in order and carry all columns.
+    Before a take or a level walk, Measure checks the Record via input,
+    corrects its gain if needed and refuses to play if it cannot verify
+    the setting. Each take, probe and rung records the gain set for
+    its capture column.
+  - The playback fader marks unmeasured levels in grey. Once output
+    falls short, red continues to 100%, striped beyond the measured
+    range. Without a map the fader has no extra marks.
   - The correction, the taste and the preamp are separate filter graphs
     on a node (hook protocol 5): a change of the taste or the preamp is
     one write, and every device that is playing hears it as the hand
@@ -108,17 +127,24 @@ listener, headroom that never lies.
   - An export carries Safe over the channels it carries, each at its
     balance; the window's preamp, Auto or set by hand, stays home.
   - A saved profile plays on every device bound to it.
-  - A drag of a band is one undo step, however long the hand rests
-    in it.
+  - Both windows share one history. The Undo and Redo tooltips name
+    the next action. Measure can undo and redo only edits made since
+    it opened. After it closes the main window can step through the
+    whole history. A drag of a band is one undo step.
+  - Undo covers profile and target edits, refits, routing, microphone
+    settings, calibration changes, takes and level maps. Redo restores
+    a recording without playing another sweep. Deleting a populated
+    target asks for confirmation in either window. Undo restores its
+    correction and measurements.
   - Only clean takes are measured with: a silent, clipped or flagged
     take, or one that differs from the others where they agree, stays
     on the canvas, shown and deletable, and goes into no mean, spread
     or count -- in the window, the fit, the export and the trust score
     alike.
-  - The level fader holds the passport's level only while the passport
-    was walked on the output, the microphone and the capture channel in
-    the window. Walked on another, the fader is yours, and a line under
-    it says which passport and what differs until it is walked again.
+  - A known change of output device or channel, microphone, jack or
+    capture column releases the measurement level fader. The line under
+    it names the passport and the difference. Select a probe to resume
+    the search there, or a rung to repeat it and the rungs above it.
   - A launch while the program is already running says so, with the
     running one's pid, instead of ending without a word.
 - A reference profile and a comparison of desktop speakers (iLoud Micro
@@ -127,21 +153,42 @@ listener, headroom that never lies.
 
 ## Planned
 
-- Level passport, to decide: the first sweep of a search; the mirror
-  mark; rebuilding from a rung and from a probe; takes from sittings
-  with different conditions on one canvas.
-- Level map: a map is bound to its chain, and a common axis would carry
-  it to another amplifier; whether every rung needs two sweeps
-  (tools/scatter_probe.py).
+### Capture gain and level maps
+
+- Compare the recording input's working gain with the gain at which
+  the search found the passport's level. If they differ, release the
+  measurement level fader and show the difference below it. Use the
+  recorded probes and leave unknown gains unjudged. The old map-wide
+  value could come from an unrelated take.
+- Before a partial rebuild, check the gain of the probes or rungs to
+  be reused. Report a gain change before testing for a change of seating.
+- The walk stops at the microphone limit. First model how to extend it
+  by lowering analogue gain on the M62. Verify the actual step in dB
+  and establish how many overlapping rungs are needed to join the two
+  parts of the walk.
+- Record the active Route's gain kind (analog, attenuator or software)
+  on the take and use it in the tooltip, including at 100%. The input
+  fader already uses this distinction.
+- Field-test both partial rebuilds on the same rig, one from a rung
+  and one from a search probe.
+- A first search probe has no neighbour to draw a difference against.
+  Decide whether to repeat it or use the mirror rule. Judge the mirror
+  mark on the iLoud when a step shows an event.
+- Only the base rung is played twice on a fresh walk. Check whether
+  every rung needs a pair (tools/scatter_probe.py).
+- Decide when takes from different sittings on one canvas can be
+  averaged together if the measurement conditions changed.
+- Find a common level axis for carrying a map to another amplifier.
 - The UMIK-2's analogue preamp over its vendor HID interface, with the
   M62 work, and only for rigs whose own chain already reaches their
   border.
+
+### Integration, calibration and export
+
 - Once a PipeWire release reports a node's loaded graph (master
   d4329600d): check the hook's half of "a node seen before its card",
   and detect another writer's graph and offer to take over or leave it,
   per device.
-- One undo stack per measurement-window sitting: take deletion,
-  calibration reassignment, refits.
 - Loopback calibration of an output: a REW soundcard cal per sink, so a
   take carries both the microphone's and the output's calibration.
 - Frames: a canvas carries the rig it was measured on; bridge ORIGIN
@@ -149,9 +196,8 @@ listener, headroom that never lies.
   plus the taste fails to match an EARS-to-Harman profile.
 - Hardware PEQ export: per-device capability tables, bank naming,
   multi-bank export.
-- Earbuds' own EQ and phone EQ apps as export targets: measure a vendor
-  app's band shapes one slider at a time and fit gains for entry by
-  hand.
+- For earbud and phone EQ presets, measure the vendor's actual band
+  shapes one slider at a time and use them in the fit for manual entry.
 - Write-ups of what the measurements established, demo videos, a
   comparison with static AutoEq presets.
 - Flathub: the submission was closed under its AI policy
