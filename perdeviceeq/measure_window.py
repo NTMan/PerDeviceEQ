@@ -653,6 +653,10 @@ class MeasureWindow(Adw.Window):
             "pde-level-symbolic", RELEVEL_TIP, self._on_relevel)
         self.relevel_btn.set_halign(Gtk.Align.CENTER)
 
+    def _record_gain_percent(self, key, col):
+        """Working gain of the recording input, even on a hidden tab."""
+        return self._gain_set.get((*key[:2], col)) if self._gain_ok else 100
+
     def _sync_gain_reference(self, prof, drift, usable):
         """Compare Record via even when a different input tab is open."""
         target = self._key_of(self._selected_ch)
@@ -668,7 +672,7 @@ class MeasureWindow(Adw.Window):
         self.level_lock.set_visible(usable and ref is not None)
         if ref is None or not usable:
             return False
-        held = self._gain_set.get((*key[:2], col)) if self._gain_ok else 100
+        held = self._record_gain_percent(key, col)
         mismatch = held is not None and held != ref
         self.level_lock.set_from_icon_name(
             "changes-allow-symbolic" if mismatch else "changes-prevent-symbolic")
@@ -861,8 +865,7 @@ class MeasureWindow(Adw.Window):
         # A SEARCH RESUMED FROM A STEP keeps the probes before it:
         # they are replayed to the controller, not to the room, and
         # they stay on the canvas as what they are -- records.
-        self._walk_replay = ([p for p in shown
-                              if int(p.get("step") or 0) < st]
+        self._walk_replay = (level_run.probes_before(shown, st)
                              if st is not None else [])
         self._walk_probes = list(self._walk_replay)
         self._walk_settled = None
@@ -6269,6 +6272,37 @@ class MeasureWindow(Adw.Window):
         return True
 
     # ---- dialogs / teardown -----------------------------------------------
+    def _rebuild_gain_warning(self, rungs, keep, step):
+        """Check only the measurements this partial walk will reuse."""
+        col = self.mic_of.get(self._selected_ch)
+        key = self._knee_key()
+        if col is None or key is None:
+            return ""
+        current = self._record_gain_percent(key, col)
+        if current is None:
+            return ""
+        if keep is not None:
+            # Even a rebuild from the lowest rung keeps the search answer.
+            saved = {level_run.search_gain(self._ladder_record())}
+            kept = level_run.rolled_back(rungs, keep)
+        else:
+            saved = set()
+            kept = level_run.probes_before(self._ladder_probes(), step)
+        saved.update(level_run.sweep_gain_percent(row) for row in kept)
+        saved.discard(None)
+        if not saved or saved == {current}:
+            return ""
+        gains = ", ".join(f"{n}%" for n in sorted(saved))
+        target = self.ch_keys[self._selected_ch]
+        label = self._mic_labels()[col]
+        note = (f"{label} input gain is now {current}%. "
+                f"The {target} measurements you’re keeping used {gains}.")
+        if keep:
+            return note + " A gain change can look like a shift in seating."
+        if step is not None:
+            return note + " Earlier steps may skew the level search."
+        return note + " The saved sweep level may no longer be valid."
+
     def _confirm_loud(self, on_ok, level_only=False):
         """The last gate before minutes and data are spent.
 
@@ -6290,7 +6324,9 @@ class MeasureWindow(Adw.Window):
         got = self._map_rungs() if level_only else []
         k = self._pick_rung() if level_only else None
         st = self._pick_step() if level_only else None
+        warning = ""
         if got and k is not None and len(got) - k > 0:
+            warning = self._rebuild_gain_warning(got, k, None)
             body += (
                 "\n\nThe level map of this channel will also be "
                 "rebuilt from the rung at %d%%: its %d loudest "
@@ -6299,6 +6335,7 @@ class MeasureWindow(Adw.Window):
                 % (round(100.0 * got[k]["level"]), len(got) - k, k))
             go = "Play and rebuild"
         elif st is not None:
+            warning = self._rebuild_gain_warning(got, None, st)
             body += (
                 "\n\nThe search of this channel will be resumed from "
                 "step %d: the %d step(s) before it are kept, the rest "
@@ -6314,13 +6351,17 @@ class MeasureWindow(Adw.Window):
             if not self._map_output_changed():
                 body += " To keep the quiet ones, choose the rung to rebuild from first."
             go = "Play and replace the map"
+        if warning:
+            body = warning + "\n\n" + body
+            go = "Play anyway"
         dlg = Adw.AlertDialog(
             heading="This will play loudly",
             body=body)
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("go", go)
-        dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
-        dlg.set_default_response("go")
+        if not warning:
+            dlg.set_response_appearance("go", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("cancel" if warning else "go")
         dlg.set_close_response("cancel")
 
         def on_resp(_d, resp):

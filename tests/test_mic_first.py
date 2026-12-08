@@ -876,3 +876,78 @@ def test_reopen_marks_the_search_without_overwriting_the_working_gain(rig, monke
         assert writes and all(v == [.26, .3, .4] for v in writes)
     finally:
         history._close_measure(other)
+
+
+def test_rebuild_warning_uses_record_via_and_leaves_the_choice_to_the_user(rig, monkeypatch):
+    m = rig
+    writes = _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    _gain_maps(m, right=1)
+    m._select_channel(1)
+    m._on_col_pick(1)
+    m.gain_spin.set_value(44)
+    m._on_col_pick(0)
+    assert m.gain_spin.get_value() == 10 and m.mic_of[1] == 1
+    m._map_pick = m._ladder_first() + 2
+    writes.clear()
+    played = []
+    m._confirm_loud(lambda: played.append(True), level_only=True)
+    dialog = m.get_visible_dialog()
+    assert dialog.get_default_response() == dialog.get_close_response() == "cancel"
+    assert "AUX1 input gain is now 44%" in dialog.get_body()
+    assert "FR measurements" in dialog.get_body() and "30%" in dialog.get_body()
+    assert "seating" in dialog.get_body()
+    assert "Take your headphones off" in dialog.get_body()
+    dialog.emit("response", "cancel")
+    dialog.close()
+    assert not played and not m._rebuild_ack and m._pick_rung() == 1
+    assert not writes
+    m._confirm_loud(lambda: played.append(True), level_only=True)
+    dialog = m.get_visible_dialog()
+    assert dialog.get_response_label("go") == "Play anyway"
+    dialog.emit("response", "go")
+    dialog.close()
+    assert played == [True] and m._rebuild_ack and not writes
+
+
+def test_rebuild_checks_the_kept_rungs_even_when_the_fader_is_on_the_mark(rig, monkeypatch):
+    m = rig
+    _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    _gain_maps(m)
+    assert m.gain_spin.reference == m.gain_spin.get_value() == 10
+    rungs = m._map_rungs()
+    rungs[0]["capture_gain"] = [.1, "hardware"]
+    rungs[1]["capture_gain"] = [.26, "hardware"]
+    rungs[2]["capture_gain"] = [.44, "hardware"]
+    assert not m._rebuild_gain_warning(rungs, 1, None)
+    warning = m._rebuild_gain_warning(rungs, 2, None)
+    assert "10%, 26%" in warning and "44%" not in warning
+    m.gain_spin.set_value(35)
+    assert "saved sweep level" in m._rebuild_gain_warning(rungs, 0, None)
+    monkeypatch.setattr(m, "_ladder_record", lambda: {"conditions": {"capture_gain": [.1, "hardware"]}})
+    assert not m._rebuild_gain_warning([{"level": .12}], 1, None)
+
+
+def test_resume_checks_only_earlier_probes_and_never_warns_on_replacement(rig, monkeypatch):
+    m = rig
+    _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    _gain_maps(m)
+    m.gain_spin.set_value(26)
+    monkeypatch.setattr(m, "_ladder_probes", lambda: [
+        dict(step=1, capture_gain=[.26, "hardware"]),
+        dict(step=2, capture_gain=[.10, "hardware"]),
+        dict(step=3, capture_gain=[.40, "hardware"])])
+    for pick, level_only in [(None, True), (1, True), (2, True), (3, False), (3, True)]:
+        m._map_pick = pick
+        m._confirm_loud(lambda: None, level_only=level_only)
+        dialog = m.get_visible_dialog()
+        if pick == 3 and level_only:
+            assert "10%, 26%" in dialog.get_body() and "40%" not in dialog.get_body()
+            assert "level search" in dialog.get_body()
+            assert dialog.get_default_response() == "cancel"
+        else:
+            assert "input gain" not in dialog.get_body()
+            assert dialog.get_default_response() == "go"
+        dialog.close()

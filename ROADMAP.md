@@ -105,6 +105,9 @@ listener, headroom that never lies.
     Moving away from it frees the sweep level. Returning to it restores
     the shared level when the rig still matches the maps. Older searches
     without a recorded gain leave the faders as before.
+  - Before a partial rebuild, the sweep confirmation compares the
+    Record via gain with the retained rungs and search answer, or with
+    the earlier steps of a resumed search. A mismatch defaults to Cancel.
   - The playback fader marks unmeasured levels in grey. Once output
     falls short, red continues to 100%, striped beyond the measured
     range. Without a map the fader has no extra marks.
@@ -160,8 +163,6 @@ listener, headroom that never lies.
 
 ### Capture gain and level maps
 
-- Before a partial rebuild, check the gain of the probes or rungs to
-  be reused. Report a gain change before testing for a change of seating.
 - The walk stops at the microphone limit. First model how to extend it
   by lowering analogue gain on the M62. Verify the actual step in dB
   and establish how many overlapping rungs are needed to join the two
