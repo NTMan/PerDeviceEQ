@@ -4788,10 +4788,12 @@ class MeasureWindow(Adw.Window):
         window is open (_assert_capture_gain). His field case: the
         M62's IN 1 at full gain in GNOME Settings and in the meter,
         under a fader showing 10, after "Gain left where it was"."""
+        # _finish_knee posts the final report. Its icon is chosen
+        # when the text is set, before the controls are enabled again.
+        self._busy = False
         try:
             self._finish_knee(out)
         finally:
-            self._busy = False
             self._run_col = None
             self._set_row_sensitive(True)
             self._update_pult()

@@ -427,6 +427,35 @@ def test_same_sensitivity_verdict_can_still_move_the_fader(rig, monkeypatch):
     assert m.gain_spin.get_value() == auto
 
 
+@pytest.mark.parametrize("ending, message", [
+    ("in band", "Gain left where it was"),
+    ("moved", "Gain set to"),
+    ("stopped", "Stopped."),
+    ("unusable", "No working gain found"),
+    ("error", "Could not walk the gain"),
+])
+def test_sensitivity_result_replaces_the_spinner(rig, monkeypatch, ending, message):
+    from perdeviceeq import knee_run
+    from test_ladder_end import _verdict
+    m = rig
+    m._add_pair("FL")
+    m._point_col(0, ["FL"])
+    assert m.play_btn.get_sensitive()
+    monkeypatch.setattr(m._input_jobs, "submit", lambda *args: None)
+    m._on_knee(None)
+    assert m._status_spinner.get_visible() and m._status_spinner.get_spinning()
+    if ending == "stopped":
+        m._on_stop(None)
+    db = knee_run.cubic_to_db(.1) if ending == "in band" else -20
+    m._knee_done(dict(src=m._selected_source(), col=0,
+                      verdict=_verdict(db, usable=ending != "unusable"),
+                      error=RuntimeError("no capture") if ending == "error" else None))
+    assert m._status_summary.get_text().startswith(message)
+    assert not m._status_spinner.get_spinning()
+    assert not m._status_spinner.get_visible()
+    assert m._status_icon.get_visible()
+
+
 def test_sensitivity_in_band_only_undoes_the_verdict(rig, monkeypatch):
     from perdeviceeq import knee_run
     from test_ladder_end import _verdict
