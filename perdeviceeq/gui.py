@@ -3081,7 +3081,7 @@ class EqWindow(Adw.ApplicationWindow):
         # can also invalidate the redo branch.
         self._land_save()
         if self._measure_win is not None:
-            self._measure_win._finish_level_drag()
+            self._measure_win._finish_fader_drags()
             self._measure_win._commit_name()
         if self._history_step(redo) is None:
             return
@@ -3094,7 +3094,7 @@ class EqWindow(Adw.ApplicationWindow):
             elif isinstance(change, (ProfileEdit, TakeCalibration, TakeEdit, LevelMapEdit)):
                 self._replay_profile_edit(change, redo)
             elif isinstance(change, (measure_prefs.MicEdit, measure_prefs.MicChoice,
-                                     measure_prefs.SweepLevel)):
+                                     measure_prefs.SweepLevel, measure_prefs.InputGain)):
                 self._replay_rig(change, redo)
             elif change:
                 present = change.created if redo else not change.created
@@ -3115,6 +3115,8 @@ class EqWindow(Adw.ApplicationWindow):
                 pending = "Rename Profile"
             if self._measure_win._level_drag is not None:
                 pending = "Change Sweep Level"
+            if self._measure_win._gain_drag is not None:
+                pending = self._measure_win._gain_drag[0]
         for name, button, shortcut in (("undo", self.undo_btn, "Ctrl+Z"),
                                        ("redo", self.redo_btn, "Ctrl+Shift+Z")):
             redo = name == "redo"

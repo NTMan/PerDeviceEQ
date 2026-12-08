@@ -316,29 +316,133 @@ def test_one_step_for_a_sweep_level_drag_and_back_to_no_level(rig):
     assert measure_prefs.MeasureMemory().volume_for("one", src) is None
 
 
-def test_undo_sensitivity_does_not_run_the_ladder_or_write_hardware(rig, monkeypatch):
+def test_one_gain_drag_restores_the_original_input_even_on_another_tab(rig, monkeypatch):
+    m, w = rig, rig.parent
+    writes = _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    m._point_col(0, [])
+    m._point_col(1, [])
+    scale = m.gain_spin
+    scale.set_state_flags(history.Gtk.StateFlags.ACTIVE, False)
+    for value in (24, 16, 0):
+        scale.set_value(value)
+    label = "Change Input Gain (AUX1)"
+    history._tips(w, label)
+    scale.unset_state_flags(history.Gtk.StateFlags.ACTIVE)
+    m._on_col_pick(0)
+    writes.clear()
+    w._undo()
+    history._tips(w, "Enable Input AUX1", label)
+    assert m.mic_col == 0 and scale.get_value() == 10
+    assert writes == [[.1, .3, .4]]
+    w._redo()
+    assert writes[-1] == [.1, 0., .4]
+    m._on_col_pick(1)
+    assert scale.get_value() == 0
+    source = m._selected_source()["name"]
+    history._close_measure(m)
+    writes.clear()
+    w._undo()
+    assert measure_prefs.MeasureMemory().input_fader(source, 1) == 30
+    w._redo()
+    assert measure_prefs.MeasureMemory().input_fader(source, 1) == 0
+    assert not writes
+
+
+def test_gain_drag_back_to_start_keeps_redo_and_undo_can_end_a_drag(rig, monkeypatch):
+    m, w = rig, rig.parent
+    _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    m._point_col(0, [])
+    scale = m.gain_spin
+    scale.set_value(19)
+    w._undo()
+    assert scale.get_value() == 10
+    scale.set_state_flags(history.Gtk.StateFlags.ACTIVE, False)
+    scale.set_value(15)
+    scale.set_value(10)
+    scale.unset_state_flags(history.Gtk.StateFlags.ACTIVE)
+    history._tips(w, "Enable Input AUX0", "Change Input Gain (AUX0)")
+    scale.set_state_flags(history.Gtk.StateFlags.ACTIVE, False)
+    scale.set_value(11)
+    scale.set_value(12)
+    w._undo()
+    scale.unset_state_flags(history.Gtk.StateFlags.ACTIVE)
+    assert scale.get_value() == 10
+    w._redo()
+    assert scale.get_value() == 12
+
+
+def test_undo_sensitivity_restores_gain_and_verdict_in_one_step(rig, monkeypatch):
     from test_ladder_end import _verdict
     m, w = rig, rig.parent
+    writes = _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
     m._point_col(0, [])
     src = m._selected_source()
-    writes = []
-    monkeypatch.setattr(history.gui.pw_backend, "in_thread", lambda fn: fn())
-    monkeypatch.setattr(m, "_write_gain", lambda *args: writes.append(args))
     m.gain_spin.set_value(12)
-    history._tips(w, "Enable Input AUX0")
+    history._tips(w, "Change Input Gain (AUX0)")
     m._stop_asked = False
     m._knee_done(dict(src=src, col=0, verdict=_verdict(-20), error=None))
     history._tips(w, "Measure Input Sensitivity")
     key = m._knee_key()
-    assert key in m._knee
+    auto = m.gain_spin.get_value()
+    assert key in m._knee and auto != 12
     writes.clear()
     w._undo()
-    assert key not in m._knee and not writes
+    history._tips(w, "Change Input Gain (AUX0)", "Measure Input Sensitivity")
+    assert key not in m._knee and m.gain_spin.get_value() == 12
+    assert writes == [[.12, .3, .4]]
     w._redo()
-    assert key in m._knee and not writes
+    assert key in m._knee and m.gain_spin.get_value() == auto
+    assert writes[-1] == [auto / 100, .3, .4]
+    m.gain_spin.set_value(21)
+    w._undo()
+    assert key in m._knee and m.gain_spin.get_value() == auto
     w._undo()
     history._close_measure(m)
+    assert measure_prefs.MeasureMemory().input_fader(src["name"], 0) == 12
     assert "knee" not in measure_prefs.MicProfileStore().match(src["name"])["columns"]["0"]
+    writes.clear()
+    w._redo()
+    assert measure_prefs.MeasureMemory().input_fader(src["name"], 0) == auto
+    assert "knee" in measure_prefs.MicProfileStore().match(src["name"])["columns"]["0"]
+    assert not writes
+
+
+def test_same_sensitivity_verdict_can_still_move_the_fader(rig, monkeypatch):
+    from test_ladder_end import _verdict
+    m, w = rig, rig.parent
+    _track_writes(monkeypatch)
+    m._point_col(0, [])
+    out = dict(src=m._selected_source(), col=0, verdict=_verdict(-20), error=None)
+    m._knee_done(out)
+    auto = m.gain_spin.get_value()
+    m.gain_spin.set_value(13)
+    m._knee_done(out)
+    history._tips(w, "Measure Input Sensitivity")
+    w._undo()
+    assert m.gain_spin.get_value() == 13 and m._knee_key() in m._knee
+    w._redo()
+    assert m.gain_spin.get_value() == auto
+
+
+def test_sensitivity_in_band_only_undoes_the_verdict(rig, monkeypatch):
+    from perdeviceeq import knee_run
+    from test_ladder_end import _verdict
+    m, w = rig, rig.parent
+    writes = _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    m._point_col(0, [])
+    verdict = _verdict(knee_run.cubic_to_db(.1))
+    m._knee_done(dict(src=m._selected_source(), col=0, verdict=verdict, error=None))
+    key = m._knee_key()
+    writes.clear()
+    w._undo()
+    assert key not in m._knee and m.gain_spin.get_value() == 10
+    w._redo()
+    assert key in m._knee and m.gain_spin.get_value() == 10
+    assert not writes
 
 
 def test_recorded_calibration_undo_does_not_move_other_takes(rig, tmp_path):

@@ -624,7 +624,7 @@ class MeasureWindow(Adw.Window):
             "Sweep playback level (%). Auto-level sets it; drag to "
             "override if it misses.")
         self._level_drag = None
-        self.vol_spin.connect("state-flags-changed", self._level_state)
+        self.vol_spin.connect("state-flags-changed", self._fader_state)
         self.vol_spin.connect("value-changed", self._on_vol_edited)
         self._tame_scroll(self.vol_spin)
         gadj = Gtk.Adjustment(lower=0, upper=100, step_increment=1,
@@ -635,6 +635,8 @@ class MeasureWindow(Adw.Window):
         self.gain_spin.set_value_pos(Gtk.PositionType.RIGHT)
         self.gain_spin.set_digits(0)
         self.gain_spin.set_hexpand(True)
+        self._gain_drag = None
+        self.gain_spin.connect("state-flags-changed", self._fader_state)
         self.gain_spin.connect("value-changed", self._on_gain_edited)
         self._tame_scroll(self.gain_spin)
         self._gain_guard = False
@@ -2175,14 +2177,18 @@ class MeasureWindow(Adw.Window):
         self.vol_spin.set_value(round(100 * v))
         self.vol_spin.handler_unblock_by_func(self._on_vol_edited)
 
-    def _level_state(self, scale, previous):
+    def _fader_state(self, scale, previous):
         # GtkRange claims pointer sequences itself. Its active state
         # spans the press and all the motion up to release.
         if (previous & Gtk.StateFlags.ACTIVE
                 and not scale.get_state_flags() & Gtk.StateFlags.ACTIVE):
-            self._finish_level_drag()
+            self._finish_fader_drags()
 
-    def _finish_level_drag(self):
+    def _finish_fader_drags(self):
+        if self._gain_drag is not None:
+            start, self._gain_drag = self._gain_drag, None
+            self._record_gain(*start)
+            self.parent._update_undo_buttons()
         if self._level_drag is not None:
             start, self._level_drag = self._level_drag, None
             self._record_level(*start)
@@ -3249,6 +3255,23 @@ class MeasureWindow(Adw.Window):
             self._load_knees(src)
 
     def _show_rig_edit(self, change):
+        if isinstance(change, measure_prefs.InputGain):
+            # Keep the working copy in step with the saved one, even
+            # when the user has since selected another input tab.
+            name, route, col = change.key
+            self._gain_set[change.key] = self.memory.input_fader(name, col)
+            if self._gain_seeded == change.key:
+                self._gain_seeded = None
+            if change.sensitivity is not None:
+                self._show_rig_edit(change.sensitivity)
+            current = self._knee_key()
+            if (current and current[:2] == (name, route)
+                    and col in self.mic_cols and self._gain_ok):
+                self._refresh_gain()
+                # The last graph dump may predate the drag. Queue the
+                # restored vector behind any outstanding fader writes.
+                self._sync_input_gain(force=True)
+            return
         if isinstance(change, measure_prefs.MicChoice):
             if change.sink == self.sink_node:
                 self._pending_port = None
@@ -4783,8 +4806,9 @@ class MeasureWindow(Adw.Window):
             self._say("No working gain found: %s"
                       % (v.note if v is not None else "nothing measured"))
         else:
+            before = round(self.gain_spin.get_value())
             moved = self._apply_knee(out["src"], v)
-            self._save_mic_edit("Measure Input Sensitivity")
+            self._save_mic_edit("Measure Input Sensitivity", gain_before=before)
             if moved:
                 return
         self._gain_back(out["src"], out.get("col"))
@@ -5094,6 +5118,11 @@ class MeasureWindow(Adw.Window):
                                     row.get_value() / 100.0))
         krow.set_text(text or "not measured yet")
 
+    def _record_gain(self, label, key, before):
+        after = self._gain_set[key]
+        if before != after:
+            self.parent._push_history(label, measure_prefs.InputGain(key, before, after))
+
     def _on_gain_edited(self, scale):
         if self._gain_guard or self._busy:
             return
@@ -5107,8 +5136,17 @@ class MeasureWindow(Adw.Window):
         if col is None:
             return
         seed = self._knee_key()
-        if seed is not None:
+        if seed is not None and self._gain_ok:
+            before = self._gain_set[seed]
             self._gain_set[seed] = round(scale.get_value())
+            if self._gain_drag is None and before != self._gain_set[seed]:
+                self._commit_name()
+                label = f"Change Input Gain ({self._mic_labels()[col]})"
+                if scale.get_state_flags() & Gtk.StateFlags.ACTIVE:
+                    self._gain_drag = (label, seed, before)
+                    self.parent._update_undo_buttons()
+                else:
+                    self._record_gain(label, seed, before)
 
         self._queue_gain(src, col, cubic)
 
@@ -6047,7 +6085,7 @@ class MeasureWindow(Adw.Window):
             pass
         return False
 
-    def _save_mic_edit(self, label, by_hand=False):
+    def _save_mic_edit(self, label, by_hand=False, gain_before=None):
         self._commit_name()
         src = self._selected_source()
         if not src:
@@ -6056,10 +6094,17 @@ class MeasureWindow(Adw.Window):
         before = self.mic_store.match(key) or {"columns": {}, "serial": ""}
         self._persist_mic(by_hand=by_hand)
         after = self.mic_store.match(key)
-        if after:
-            change = measure_prefs.MicEdit.between(before, after)
-            if change.before != change.after:
-                self.parent._push_history(label, change)
+        change = measure_prefs.MicEdit.between(before, after) if after else None
+        if change and change.before == change.after:
+            change = None
+        # A repeat can find the same knee but move a manually set fader.
+        if gain_before is not None:
+            gain_after = round(self.gain_spin.get_value())
+            if gain_before != gain_after:
+                change = measure_prefs.InputGain(self._knee_key(), gain_before,
+                                                 gain_after, change)
+        if change is not None:
+            self.parent._push_history(label, change)
 
     def _persist_mic(self, by_hand=False, chosen=False):
         """Save the chosen mic + its per-capture-channel cal (bound to the
@@ -6258,7 +6303,7 @@ class MeasureWindow(Adw.Window):
             return True                  # a sweep is in the air
         for win, _a, _h in list(self._big.values()):
             win.close()                  # no orphaned pictures
-        self._finish_level_drag()
+        self._finish_fader_drags()
         self._commit_name()
         self.bands_spin.update()
         self._range_drag_end()

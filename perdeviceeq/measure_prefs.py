@@ -533,6 +533,20 @@ class MicEdit:
 
 
 @dataclass(frozen=True)
+class InputGain:
+    """One working fader, optionally moved by a sensitivity measurement."""
+    key: tuple
+    before: int
+    after: int
+    sensitivity: MicEdit = None
+
+    def apply(self, mics, memory, redo):
+        if self.sensitivity is not None:
+            self.sensitivity.apply(mics, memory, redo)
+        memory.remember_input_faders({self.key: self.after if redo else self.before})
+
+
+@dataclass(frozen=True)
 class SweepLevel:
     """An explicit sweep level belongs to a single output and input pair."""
     sink: str
