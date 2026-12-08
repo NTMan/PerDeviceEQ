@@ -45,7 +45,7 @@ def win():
         w._restore = lambda snap: setattr(w, "state", dict(snap))
         w._update_undo_buttons = lambda: None
         for name in ("_push_history", "_schedule_save", "_save_now",
-                     "_land_save", "_walk_history", "_undo", "_redo"):
+                     "_land_save", "_history_step", "_walk_history", "_undo", "_redo"):
             setattr(w, name,
                     functools.partial(getattr(gui.EqWindow, name), w))
         w._schedule_save("Edit Filter (FL)")

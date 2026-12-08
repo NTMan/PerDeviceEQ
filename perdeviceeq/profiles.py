@@ -104,7 +104,7 @@ def editor_body(body, stored, *, complete=False):
     # native package export packs it directly, and its schema
     # gate must not refuse the app's own working profile
     out.setdefault("version", SCHEMA_VERSION)
-    for key in V3_BLOCKS:
+    for key in (*V3_BLOCKS, "fit_prefs"):
         block = (stored or {}).get(key)
         if isinstance(block, dict) and block and key not in out:
             out[key] = block
@@ -136,6 +136,45 @@ def editor_body(body, stored, *, complete=False):
                         for k in SHAPE_KEYS)):
             out["fit"] = dict(fit, edited=True)   # pre-hash fits
     return out
+
+
+@dataclass(frozen=True)
+class ProfileEdit:
+    """Only the fields owned by a Measure edit. Never snapshot the canvas.
+
+    For a target edit keep the order and just that target's slot. A fit
+    replaces the whole correction, including the parameters it consumed.
+    """
+    pid: str
+    before: dict
+    after: dict
+    target: str = None
+
+    @classmethod
+    def between(cls, old, new, fields, target=None):
+        def select(profile):
+            values = {k: profile.get(k) for k in fields}
+            if target:
+                values["channels"] = (profile.get("channels") or {}).get(target)
+            return values
+        return cls(old["id"], select(old), select(new), target)
+
+    def apply(self, profile, redo):
+        values = self.after if redo else self.before
+        body = dict(profile)
+        for key, value in values.items():
+            if self.target and key == "channels":
+                channels = dict(profile.get(key) or {})
+                if value is None:
+                    channels.pop(self.target, None)
+                else:
+                    channels[self.target] = value
+                body[key] = channels
+            elif value is None:
+                body.pop(key, None)
+            else:
+                body[key] = value
+        return body
 
 
 @dataclass(frozen=True)

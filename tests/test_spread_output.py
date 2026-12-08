@@ -100,6 +100,8 @@ def test_routing_checks_the_live_device_layout_and_positions(monkeypatch):
     w._sink_gone = False
     w._refresh_routing = lambda: setattr(w.routing, "positions", w._positions())
     shown = tuple(outputs)
+    commits = []
+    w._commit_name = lambda: commits.append(dict(w.parent.store.pins))
 
     def assign(key="sink"):
         M._assign_outputs(w, key, shown, {"AUX5": "FL", "AUX6": "FL"})
@@ -119,7 +121,9 @@ def test_routing_checks_the_live_device_layout_and_positions(monkeypatch):
     assign()
     assert w.parent.store.pins == {"AUX5": "FR"}
     assert w.routing.positions["AUX5"] == "FR"
+    assert commits == []
     assign()
+    assert commits == [{"AUX5": "FR"}]  # before the routing edit
     assert w.parent.store.pins == {"AUX5": "FL", "AUX6": "FL"}
     assert M._play_map(w) == {"FL": None}
 

@@ -94,6 +94,10 @@ def _window(monkeypatch, keys, takes=None):
     w.parent = types.SimpleNamespace(store=_Store({"p1": prof}))
     w._pw_output_channels = lambda node: ["FL", "FR", "RL", "RR"]
     w._ensure_pid = lambda: "p1"
+    w._commit_name = lambda: None
+    w.parent._record_profile_edit = lambda *args: None
+    w._edit_target = M._edit_target.__get__(w)
+    w._show_targets = M._show_targets.__get__(w)
     w.rebuilt = []
     w._rebuild_session = lambda: w.rebuilt.append(True)
     for name in ("_recompute_mic", "_rebuild_map_slots",

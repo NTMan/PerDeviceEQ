@@ -72,11 +72,19 @@ def _available(w, undo, redo):
 
 
 def _new(w, active=True):
-    pid = w.store.save_user({"name": "New", "channels": {}})
-    if active:
-        w.store.set_binding(w.node, pid)
-    w._measure_win = SimpleNamespace(_minted=pid, edit_pid=pid)
-    w._on_measure_closed(w._measure_win)
+    _enable_measure(w)
+    # An AUX card starts with no targets. Keep the fixture's original
+    # playback layout when Main takes over again.
+    sink = w.sinks[0]
+    channels = sink["channels"]
+    sink.update(desc="New", channels=["AUX0", "AUX1"])
+    w._on_measure()
+    m = w._measure_win
+    pid = m.edit_pid
+    if not active:
+        m.sink_node = "other"
+    sink["channels"] = channels
+    _close_measure(m)
     return pid
 
 
@@ -652,7 +660,7 @@ def test_measure_shortcuts_leave_text_and_dialogs_alone(win):
     _close_measure(m)
 
 
-def test_new_hides_previous_steps_and_records_creation_on_close(win):
+def test_new_keeps_creation_before_the_session(win):
     w = win
     _enable_measure(w)
     w._on_balance_changed(-1)
@@ -687,6 +695,228 @@ def test_first_real_measure_edit_replaces_hidden_redo(win):
     w._redo()
     _tips(w, "Change Output Routing")
     assert w.bands[0].gain == 1
+
+
+def test_measure_new_can_undo_to_birth_and_redo_across_close(win):
+    w = win
+    _enable_measure(w)
+    w._on_measure()
+    m = w._measure_win
+    pid = m.edit_pid
+    assert w.store.has(pid) and w.store.binding_for("one") == "a"
+    assert m.ch_keys == ["FL", "FR"]
+    _tips(w)
+    m.name_row.set_text("M62 left")
+    m.name_row.set_text("Desk")
+    _tips(w, "Rename Profile")
+    m.name_row.emit("entry-activated")
+    m._add_pair("FC")
+    _tips(w, "Add Target FC")
+    m.undo_btn.emit("clicked")
+    m.undo_btn.emit("clicked")
+    _tips(w, None, "Rename Profile")
+    assert m.ch_keys == ["FL", "FR"] and m.name_row.get_text() == "M62"
+    assert profiles.ProfileStore().get(pid)["name"] == "M62"
+    m.redo_btn.emit("clicked")
+    _close_measure(m)
+    assert w.current_pid == pid
+    _tips(w, "Rename Profile", "Add Target FC")
+    w._undo()
+    _tips(w, "Create Profile “M62”", "Rename Profile")
+    w._undo()
+    assert w.current_pid == "a" and not w.store.has(pid)
+    w._redo()
+    w._redo()
+    w._redo()
+    assert w.current_pid == pid and w.tabs.keys == ["FL", "FR", "FC"]
+    assert profiles.ProfileStore().get(pid)["name"] == "Desk"
+
+
+def test_measure_rename_closes_as_one_step_and_noop_keeps_redo(win):
+    w = win
+    _enable_measure(w)
+    w._edit_profile(w.store.get("a"))
+    m = w._measure_win
+    m.name_row.set_text("Test")
+    m.undo_btn.emit("clicked")  # before Enter or focus loss
+    assert m.name_row.get_text() == "A"
+    _tips(w, None, "Rename Profile")
+    m.name_row.set_text("  A ")
+    m.name_row.emit("entry-activated")
+    _tips(w, None, "Rename Profile")
+    m.redo_btn.emit("clicked")
+    m.name_row.set_text("Different")
+    m.name_row.set_text("Final")
+    _close_measure(m)
+    assert w.store.get("a")["name"] == "Final"
+    w._undo()
+    assert w.profile_button.get_label() == "Test"
+    w._undo()
+    assert w.profile_button.get_label() == "A"
+    _tips(w, None, "Rename Profile")
+
+
+def test_measure_target_order_session_and_inactive_profile(win):
+    w = win
+    _enable_measure(w)
+    keys = ["FL", "FC", "FR"]
+    w.store.save_user({"id": "b", "name": "B", "ch_keys": keys,
+                       "channels": {k: {"bands": []} for k in keys}})
+    before = dict(w.graphs)
+    w._edit_profile(w.store.get("b"))
+    m = w._measure_win
+    session = m.session
+    m._select_channel(1)
+    _tips(w)
+    m._del_pair()
+    assert m.tabs.keys == ["FL", "FR"] and m.tabs.selected == "FR"
+    _tips(w, "Delete Target FC")
+    m.undo_btn.emit("clicked")
+    assert m.tabs.keys == keys and m.tabs.selected == "FR"
+    assert m._key_of(m._selected_ch) == "FR" and m.session is session
+    m.redo_btn.emit("clicked")
+    assert m._mapped_targets == {"FL": "FL", "FR": "FR"}
+    m._add_pair("SL")
+    m.name_row.set_text("Other")
+    m._assign_outputs("one", ("FL", "FR"), {"FR": None})
+    _tips(w, "Change Output Routing")
+    m.undo_btn.emit("clicked")
+    _tips(w, "Rename Profile", "Change Output Routing")
+    _close_measure(m)
+    for expected in (["FL", "FR", "SL"], ["FL", "FR"], keys):
+        w._undo()
+        assert profiles.ProfileStore().get("b")["ch_keys"] == expected
+        assert w.current_pid == "a" and w.store.bindings == {"one": "a"}
+        assert w.graphs == before and not w.store.pins_for("one")
+    assert w.store.get("b")["name"] == "B"
+
+
+def test_measure_target_undo_keeps_new_data_and_never_orphans_a_take(win):
+    w = win
+    _enable_measure(w)
+    w._edit_profile(w.store.get("a"))
+    m = w._measure_win
+    m._add_pair("FR")
+    assert w.tabs.keys == m.tabs.keys == ["FL", "FR"]
+    measurement = {"takes": [{"channel": "FL", "id": "one"}]}
+    w.store.save_user(dict(w.store.get("a"), measurement=measurement))
+    w._undo()
+    assert w.tabs.keys == m.tabs.keys == ["FL"]
+    assert w.store.get("a")["measurement"] == measurement
+    w._redo()
+    passport = {"FR": {"rungs": [{"level": 0.2}]}}
+    w.store.save_user(dict(w.store.get("a"), passport=passport))
+    w._update_undo_buttons()
+    _available(w, False, False)
+    w._undo()
+    assert m.ch_keys == ["FL", "FR"]
+    _close_measure(m)
+    w._undo()
+    assert w.tabs.keys == ["FL", "FR"]
+    assert profiles.ProfileStore().get("a")["passport"] == passport
+
+
+def test_measure_fit_preferences_and_drag_survive_reopen(win):
+    w = win
+    _enable_measure(w)
+    w._edit_profile(w.store.get("a"))
+    m = w._measure_win
+    original = m.bands_spin.get_value_as_int()
+    m.bands_spin.set_value(15)
+    _tips(w, "Change Band Count")
+    m._range_plot = (10, 0, 500, 60)
+    start = m._freq_to_x(m.fit_lo)
+    gesture = SimpleNamespace(get_start_point=lambda: (True, start, 0))
+    m._range_drag_begin(gesture, start, 0)
+    for f in (30, 45, 70):
+        m._range_drag_update(gesture, m._freq_to_x(f) - start, 0)
+    m._range_drag_end(gesture, 0, 0)
+    _tips(w, "Change EQ Range")
+    assert m.fit_lo == pytest.approx(70) and not m._lo_auto and m._hi_auto
+    m.undo_btn.emit("clicked")
+    _tips(w, "Change Band Count", "Change EQ Range")
+    assert m._lo_auto and m._hi_auto and m.fit_lo == 20
+    m.undo_btn.emit("clicked")
+    assert m.bands_spin.get_value_as_int() == original
+    assert "fit_prefs" not in w.store.get("a")
+    m.redo_btn.emit("clicked")
+    m.redo_btn.emit("clicked")
+    _close_measure(m)
+    w._edit_profile(w.store.get("a"))
+    m = w._measure_win
+    _tips(w)
+    assert m.bands_spin.get_value_as_int() == 15
+    assert m.fit_lo == pytest.approx(70) and not m._lo_auto and m._hi_auto
+    _close_measure(m)
+    w._on_balance_changed(-1)
+    w._land_save()
+    assert profiles.ProfileStore().get("a")["fit_prefs"]["bands"] == 15
+    w._undo()
+    w._undo()
+    assert w.store.get("a")["fit_prefs"] == {"bands": 15}
+    w._undo()
+    assert "fit_prefs" not in profiles.ProfileStore().get("a")
+
+
+def test_measure_late_fit_waits_for_the_next_window_to_close(win, monkeypatch):
+    w = win
+    _enable_measure(w)
+    w.store.save_user({"id": "b", "name": "B", "channels": {}})
+    done = _queue_fit(w, monkeypatch, "a", initial=False)
+    w._edit_profile(w.store.get("b"))
+    m = w._measure_win
+    done()
+    _tips(w)
+    assert w.bands[0].gain == 1
+    m._add_pair("SL")
+    _tips(w, "Add Target SL")
+    _close_measure(m)
+    _tips(w, "Fit Correction")
+    assert w.bands[0].gain == 4
+    w._undo()
+    assert w.bands[0].gain == 1
+    _tips(w, "Add Target SL", "Fit Correction")
+
+
+def test_measure_auto_fit_and_its_parameters_undo_separately(win, monkeypatch):
+    from perdeviceeq import refit
+
+    w = win
+    _enable_measure(w)
+    w.store.save_user({"id": "b", "name": "B", "ch_keys": ["FL"],
+                       "channels": {"FL": {"bands": _bands(2)}}})
+    w._edit_profile(w.store.get("b"))
+    m = w._measure_win
+    m.bands_spin.set_value(15)
+    _close_measure(m)
+
+    def fitted(source, **kwargs):
+        out = dict(source, fit={"params": {"bands": 15}},
+                   channels={"FL": {"bands": _bands(4)}})
+        out.pop("fit_prefs")
+        return out
+
+    monkeypatch.setattr(refit, "refit_profile", fitted)
+    monkeypatch.setattr(gui, "threading", SimpleNamespace(
+        Thread=lambda target, daemon: SimpleNamespace(start=target)))
+    w._start_profile_fit("b", bands=15)
+    ctx = GLib.MainContext.default()
+    while ctx.pending():
+        ctx.iteration(False)
+    _tips(w, "Fit Correction")
+    assert w.store.get("b")["fit"]["params"] == {"bands": 15}
+    w._undo()
+    _tips(w, "Change Band Count", "Fit Correction")
+    b = w.store.get("b")
+    assert b["fit_prefs"] == {"bands": 15} and "fit" not in b
+    assert b["channels"]["FL"]["bands"] == _bands(2)
+    w._undo()
+    assert "fit_prefs" not in w.store.get("b")
+    w._redo()
+    w._redo()
+    b = profiles.ProfileStore().get("b")
+    assert "fit_prefs" not in b and b["channels"]["FL"]["bands"] == _bands(4)
+    assert w.current_pid == "a" and w.bands[0].gain == 1
 
 
 def test_measure_takes_chevron(win):

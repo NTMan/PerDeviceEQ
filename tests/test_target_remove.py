@@ -62,6 +62,19 @@ def _win(keys, edit_pid=None, profiles=None, takes=()):
     w.sink_node = "sink"
     w.parent = _Obj()
     w.parent.store = _Store(profiles)
+    w.parent._record_profile_edit = lambda *args: None
+    w._commit_name = lambda: None
+    w._edit_target = mw.MeasureWindow._edit_target.__get__(w)
+    w._show_targets = mw.MeasureWindow._show_targets.__get__(w)
+
+    def ensure_pid():
+        if not w.edit_pid:
+            w.edit_pid = w.parent.store.save_user({
+                "id": "p1", "ch_keys": keys,
+                "channels": {key: {"bands": []} for key in keys}})
+        return w.edit_pid
+
+    w._ensure_pid = ensure_pid
     w.session = _Obj()
     w.session.takes_of = lambda ch: list(takes)
     w._run_target = None

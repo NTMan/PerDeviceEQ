@@ -18,7 +18,6 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
-from functools import partial
 
 import numpy as np
 
@@ -296,11 +295,8 @@ class MeasureWindow(Adw.Window):
         self._canvas_session = None  # one session entry per sitting
         self._mic_gone = False      # selected rig left the graph
         self._sink_gone = False
-        self.fit_lo, self.fit_hi = FIT_FLO, FMAX_PLOT
         self._big = {}              # subject -> (window, area, hold)
-        # each handle follows the statistics until dragged
-        self._hi_auto = True
-        self._lo_auto = True
+        self._read_range(prof.get("fit_prefs") or {})
         self._spread_driver = None      # LOO verdict, set on refresh
         self._page = None            # selected channel's page widgets
         self._selected_ch = 0        # target the row has selected
@@ -379,8 +375,11 @@ class MeasureWindow(Adw.Window):
         self.name_row.set_text(
             (self.edit_prof or {}).get("name") or self.sink_desc)
         self.name_row.set_tooltip_text(self.name_row.get_text())
-        self.name_row.connect("changed", lambda row:
-                              row.set_tooltip_text(row.get_text()))
+        self.name_row.connect("changed", self._name_input)
+        self.name_row.connect("entry-activated", self._commit_name)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("leave", self._commit_name)
+        self.name_row.add_controller(focus)
 
         self._build_mic_controls(b.get_object("source_row"),
                                  b.get_object("source_row_btn"),
@@ -1799,6 +1798,7 @@ class MeasureWindow(Adw.Window):
         drag = Gtk.GestureDrag()
         drag.connect("drag-begin", self._range_drag_begin)
         drag.connect("drag-update", self._range_drag_update)
+        drag.connect("drag-end", self._range_drag_end)
         self.range_area.add_controller(drag)
         box.append(self.range_area)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1814,6 +1814,7 @@ class MeasureWindow(Adw.Window):
             "bands", ((prof.get("fit") or {}).get("params")
                       or {}).get("bands", FIT_BANDS)))
         self.bands_spin.set_value(int(seed))
+        self.bands_spin.connect("value-changed", self._bands_changed)
         self.bands_spin.set_tooltip_text("Max biquads per channel; the fit "
                                          "stops early once the worst "
                                          "residual is under ~0.5 dB")
@@ -1894,12 +1895,43 @@ class MeasureWindow(Adw.Window):
             cr.move_to(gx + 2, h - 4)
             cr.show_text(txt)
 
+    def _read_range(self, prefs):
+        # Only explicit handles are preferences. An automatic handle
+        # follows today's takes, including after Undo and reopen.
+        self._lo_auto = "f_lo" not in prefs
+        self._hi_auto = "f_hi" not in prefs
+        self.fit_lo = float(prefs.get("f_lo", FIT_FLO))
+        self.fit_hi = float(prefs.get("f_hi", FMAX_PLOT))
+
+    def _bands_changed(self, spin):
+        if not self.parent._restoring:
+            self._save_fit_prefs("Change Band Count", bands=spin.get_value_as_int())
+
+    def _save_fit_prefs(self, label, **values):
+        self._commit_name()
+        store = self.parent.store
+        prof = store.get(self.edit_pid)
+        if prof.get("builtin"):
+            return
+        prefs = prof.get("fit_prefs") or {}
+        updated = {**prefs, **values}
+        if updated == prefs:
+            return
+        store.save_user(dict(prof, fit_prefs=updated))
+        self.parent._record_profile_edit(label, prof, ("fit_prefs",))
+        self._refresh_fit_status()
+
+    def _refresh_fit_status(self):
+        self._fit_ready = not self._busy and self._should_autofit(self.edit_pid)
+        self._dress_status()
+
     def _range_drag_begin(self, _g, sx, _sy):
         self._drag_handle = None
         if not self._range_plot:
             return
         xlo = self._freq_to_x(self.fit_lo)
         xhi = self._freq_to_x(self.fit_hi)
+        self._commit_name()
         self._drag_handle = "lo" if abs(sx - xlo) <= abs(sx - xhi) else "hi"
 
     def _range_drag_update(self, g, ox, _oy):
@@ -1918,6 +1950,13 @@ class MeasureWindow(Adw.Window):
         self.range_area.queue_draw()
         self._update_range_label()
 
+    def _range_drag_end(self, *_):
+        handle, self._drag_handle = self._drag_handle, None
+        if handle == "lo" and not self._lo_auto:
+            self._save_fit_prefs("Change EQ Range", f_lo=self.fit_lo)
+        elif handle == "hi" and not self._hi_auto:
+            self._save_fit_prefs("Change EQ Range", f_hi=self.fit_hi)
+
     def _update_range_label(self):
         lo_a = getattr(self, "_lo_auto", True)
         hi_a = getattr(self, "_hi_auto", True)
@@ -1934,8 +1973,8 @@ class MeasureWindow(Adw.Window):
         the start of the red otherwise -- the ceiling from the top,
         the floor from the bottom (a leaky-seal bass is a blind zone
         exactly like an HF cliff). A manual drag of a handle
-        disengages that handle's automation for the rest of the
-        window; the other keeps following."""
+        parks just that edge until the fit consumes it. The other
+        keeps following."""
         if self.session is None:
             return
         hi, lo = self.fit_hi, self.fit_lo
@@ -1945,7 +1984,9 @@ class MeasureWindow(Adw.Window):
         if self._lo_auto:
             floor = self.session.trusted_floor_hz()
             lo = FIT_FLO if floor is None else max(FIT_FLO, floor)
-        lo = min(lo, hi / 2.0)              # keep at least an octave
+            lo = min(lo, hi / 2.0)          # keep at least an octave
+        elif self._hi_auto:
+            hi = max(hi, lo + 1)            # respect the manual lower edge
         if abs(hi - self.fit_hi) >= 1.0:
             self.fit_hi = hi
         if abs(lo - self.fit_lo) >= 0.1:
@@ -2208,6 +2249,7 @@ class MeasureWindow(Adw.Window):
                                if self.session else None)
         self._rebuild_page()
         self._update_pult()
+        self.parent._update_undo_buttons()
         self._fit_ready = (ready and not self._busy
                            and self.edit_pid is not None
                            and self._should_autofit(self.edit_pid))
@@ -2902,8 +2944,7 @@ class MeasureWindow(Adw.Window):
         home are per-sink and follow the switch."""
         if node == self.sink_node or self._busy:
             return
-        pid = self._ensure_pid()
-        self._apply_name(pid)
+        self._commit_name()
         if self.session is not None and self._entered:
             try:
                 self.session.__exit__(None, None, None)
@@ -4140,6 +4181,7 @@ class MeasureWindow(Adw.Window):
         if (key == pw_backend.live_device_key(self.sink_node)
                 and outputs == tuple(positions)
                 and self.routing.positions == positions):
+            self._commit_name()
             self.parent._route_outputs(key, outputs, assignments)
         self._refresh_routing()
 
@@ -4193,84 +4235,72 @@ class MeasureWindow(Adw.Window):
             return False
         if self.session is not None and self.session.takes_of(key):
             return False
-        # NO PROFILE YET, NOTHING TYPED: a fresh window mints one only
-        # when something needs it, so until then the takes of this
-        # sitting are the whole answer.
         p = self.parent.store.get(self.edit_pid) if self.edit_pid else {}
         band = (((p or {}).get("channels") or {}).get(key) or {})
         return not (band.get("bands") or band.get("balance")
                     or level_run.has_measurements(p or {}, key))
 
     def _del_pair(self):
-        """Remove the target in view -- the way back from a wrong Add.
-
-        Both editors keep targets with measurements or manual edits.
-
-        THE LIST BEING EDITED IS THE WINDOW'S OWN. A fresh window has
-        no profile yet -- one is minted at the first take, a retarget
-        or the close -- so reading the surviving targets back out of
-        the store answered with nothing and took every tab with it.
-        The profile mirrors this list where one exists; it is not
-        where the list comes from.
-
-        AND A TARGET IS NOT A ROUTE. That this profile has no such
-        side says nothing about which output plays which, so nothing
-        is pinned here: a target that is gone is one the resolver
-        stops handing out by itself, while a pin reading "feeds from
-        nothing" is a fact about the CARD. It outlives the profile
-        that wrote it and costs every other profile on that card the
-        channel, which is what a removal here never meant to say.
-        """
         ch = self._selected_ch
-        if not (0 <= ch < len(self.ch_keys)) or not self._target_is_empty(ch):
-            return
-        target = self.ch_keys[ch]
-        if self.edit_pid:
-            store = self.parent.store
-            p = store.get(self.edit_pid) or {}
-            body = dict(p)
-            body["ch_keys"] = [
-                k for k in (p.get("ch_keys")
-                            or list((p.get("channels") or {})))
-                if k != target]
-            body["channels"] = {
-                k: v for k, v in (p.get("channels") or {}).items()
-                if k != target}
-            store.save_user(body)
-        self.ch_keys = [k for k in self.ch_keys if k != target]
-        self.n_ch = len(self.ch_keys)
-        self._selected_ch = min(ch, self.n_ch - 1)
-        self._recompute_mic()
-        self._rebuild_map_slots()
-        # no new session: the takes are kept under the targets' names,
-        # and the tabs hand the session the new pairing (_dress_tabs)
-        self._refresh_all()
+        if 0 <= ch < len(self.ch_keys) and self._target_is_empty(ch):
+            self._edit_target(self.ch_keys[ch], add=False)
 
     def _add_pair(self, target):
-        """Add an empty profile target without writing a device pin."""
-        if target not in eq.TARGETS or target in self.ch_keys:
-            return
+        if target in eq.TARGETS and target not in self.ch_keys:
+            self._edit_target(target, add=True)
+
+    def _edit_target(self, target, add):
+        """Edit the ordered profile targets, leaving device pins alone."""
+        self._commit_name()
         store = self.parent.store
         pid = self._ensure_pid()
-        p = store.get(pid) or {}
-        keys = list(p.get("ch_keys") or list((p.get("channels") or {})))
-        if target not in keys:
-            chans = dict(p.get("channels") or {})
-            chans.setdefault(target, {"bands": []})
-            body = dict(p)
-            body["channels"] = chans
-            body["ch_keys"] = keys + [target]
-            store.save_user(body)
-        p = store.get(pid) or {}
-        self.ch_keys = list(p.get("ch_keys")
-                            or list((p.get("channels") or {})))
+        prof = store.get(pid)
+        keys = list(self.ch_keys)
+        channels = dict(prof.get("channels") or {})
+        if add:
+            keys.append(target)
+            channels.setdefault(target, {"bands": []})
+        else:
+            keys.remove(target)
+            channels.pop(target, None)
+        store.save_user(dict(prof, ch_keys=keys, channels=channels))
+        label = ("Add Target " if add else "Delete Target ") + target
+        self.parent._record_profile_edit(label, prof, ("ch_keys",), target)
+        self._show_targets(keys)
+
+    def _show_targets(self, keys):
+        # Keep the selected speaker by name across insertions. The live
+        # session also keys its takes by name and must not be rebuilt.
+        selected = self._key_of(self._selected_ch)
+        self.ch_keys = list(keys)
         self.n_ch = len(self.ch_keys)
+        if selected in self.ch_keys:
+            self._selected_ch = self.ch_keys.index(selected)
+        else:
+            self._selected_ch = max(0, min(self._selected_ch, self.n_ch - 1))
+            self._map_pick = None
+            self._rebuild_ack = False
         self._recompute_mic()
         self._rebuild_map_slots()
-        # no new session, so a take running in it is not lost: the
-        # takes are kept under the targets' names, and the tabs hand
-        # the session the new pairing (_dress_tabs)
         self._refresh_all()
+
+    def _show_profile_edit(self, change):
+        """Refresh only controls owned by this history step."""
+        prof = self.parent.store.get(self.edit_pid)
+        if "name" in change.before:
+            self.name_row.set_text(prof["name"])
+            self._refresh_big()
+        if "ch_keys" in change.before:
+            self._show_targets(prof.get("ch_keys") or list(prof["channels"]))
+        if "fit_prefs" in change.before:
+            prefs = prof.get("fit_prefs") or {}
+            params = (prof.get("fit") or {}).get("params") or {}
+            self.bands_spin.set_value(prefs.get("bands", params.get("bands", FIT_BANDS)))
+            self._read_range(prefs)
+            self._auto_fit_range()
+            self._update_range_label()
+            self.range_area.queue_draw()
+            self._refresh_fit_status()
 
     def _on_tab_pick(self, key):
         """A hand chose a target. The window's currency is the index
@@ -5588,25 +5618,12 @@ class MeasureWindow(Adw.Window):
 
     # ---- the incremental contract ------------------------------------
     def _ensure_pid(self):
-        """The profile this window edits. A fresh window creates it
-        on first need -- the first committed take, or the plain close
-        that still leaves an empty profile behind (New's contract).
-
-        Where it BELONGS is decided at closing time, not here.
-        Creation happens at whichever moment first needs a profile
-        to exist -- a committed take, a retarget, the plain close --
-        and the retarget is the trap: it mints the profile while the
-        window still points at the sink it is LEAVING, so binding
-        here handed a new profile to the output the operator had
-        just walked away from, and the main window dutifully
-        switched to it."""
+        """New starts with the targets shown when the window opens.
+        Only the final output can claim its binding, at close.
+        """
         if self.edit_pid:
             return self.edit_pid
         store = self.parent.store
-        # IT DECLARES WHAT THE WINDOW IS SHOWING. Minting it empty was
-        # honest only while the window invented FL and FR to display;
-        # the targets came from the sink at open, and this writes them
-        # down so the profile and the tabs cannot disagree.
         keys = list(self.ch_keys)
         pid = store.save_user({
             "name": self._profile_name(),
@@ -5629,23 +5646,39 @@ class MeasureWindow(Adw.Window):
                 self.parent, "node", None):
             return
         try:
-            self.parent.store.set_binding(
-                pw_backend.live_device_key(self.sink_node), pid)
+            key = pw_backend.live_device_key(self.sink_node)
+            self._creation_step.device = key
+            self._creation_step.previous = self.parent.store.binding_for(key)
+            self.parent.store.set_binding(key, pid)
         except Exception as e:
             debug.log("settle home: %s" % e)
 
-    def _apply_name(self, pid):
-        name = self._profile_name()
+    def _name_input(self, row):
+        row.set_tooltip_text(row.get_text())
+        self.parent._update_undo_buttons()
+
+    def _name_changed(self):
+        if not self.edit_pid:
+            return False
+        prof = self.parent.store.get(self.edit_pid)
+        return (not prof.get("builtin") and self.name_row.get_text() != prof.get("name")
+                and self._profile_name() != prof.get("name"))
+
+    def _commit_name(self, *_):
+        # Leave typing to the entry's own undo stack until Enter, focus
+        # loss or the next model operation. A rename is one global step.
+        if self.parent._restoring or not self._name_changed():
+            return
         store = self.parent.store
-        prof = store.get(pid)
-        if prof and prof.get("name") != name:
-            store.save_user(dict(prof, name=name))
+        prof = store.get(self.edit_pid)
+        store.save_user(dict(prof, name=self._profile_name()))
+        self.parent._record_profile_edit("Rename Profile", prof, ("name",))
+        self._refresh_big()
 
     def _commit_live_take(self, rec):
         """An accepted take is a fact of the profile the moment it
         exists: kill the app, pull the plug -- the take survives.
-        Creates the profile on a fresh window's first take, threads
-        one canvas session entry through the sitting, and remembers
+        Threads one canvas session entry through the sitting and remembers
         the canvas id so this row's trash can deletes from the
         profile too.
 
@@ -5752,6 +5785,10 @@ class MeasureWindow(Adw.Window):
         have = (fit.get("params") or {}).get("bands")
         if have is not None and int(have) != want:
             return True    # the dial moved past the fitted budget
+        prefs = prof.get("fit_prefs") or {}
+        params = fit.get("params") or {}
+        if any(k in prefs and prefs[k] != params.get(k) for k in ("f_lo", "f_hi")):
+            return True
         from . import refit
         ids = refit.fit_take_ids(m)
         return (refit.fit_is_stale(prof)
@@ -5976,34 +6013,15 @@ class MeasureWindow(Adw.Window):
         self.close()
         return False                     # the parent proceeds
 
-    def _park_bands_pref(self, pid, bands):
-        """No fit runs at this close, but the dial's word must
-        outlive the window (the field: 12 -> 15, close, reopen,
-        12 again). Parked as `fit_prefs`; the next fit -- the
-        editor's Re-fit included -- resolves and consumes it
-        (see refit.resolve_fit_params)."""
-        prof = self.parent.store.get(pid)
-        if not prof or prof.get("builtin"):
-            return
-        prefs = prof.get("fit_prefs") or {}
-        params = (prof.get("fit") or {}).get("params") or {}
-        have = prefs.get("bands", params.get("bands", FIT_BANDS))
-        if int(have) == int(bands):
-            return
-        body = dict(prof)
-        body["fit_prefs"] = {**prefs, "bands": int(bands)}
-        try:
-            self.parent.store.save_user(body)
-        except Exception:
-            pass
-
     def _on_close(self, *_):
         if self._busy:
             return True                  # a sweep is in the air
         for win, _a, _h in list(self._big.values()):
             win.close()                  # no orphaned pictures
-        pid = self._ensure_pid()         # New: even empty stays
-        self._apply_name(pid)
+        self._commit_name()
+        self.bands_spin.update()
+        self._range_drag_end()
+        pid = self.edit_pid
         self._settle_home(pid)           # where it ENDED up, if minted
         try:
             self._persist_mic()
@@ -6011,8 +6029,6 @@ class MeasureWindow(Adw.Window):
             pass
         fit = self._should_autofit(pid)
         bands = self.bands_spin.get_value_as_int()
-        if not fit:
-            self._park_bands_pref(pid, bands)
         f_lo, f_hi = float(self.fit_lo), float(self.fit_hi)
         if getattr(self, "_parent_close_id", None) is not None:
             try:
@@ -6023,10 +6039,18 @@ class MeasureWindow(Adw.Window):
         self.parent.set_sensitive(True)
         self._teardown()
         GLib.idle_add(self._parent_reload, pid)
-        if fit:                # the parent shows the progress OSD
-            GLib.idle_add(partial(self.parent._start_profile_fit, pid,
-                                  bands, f_lo, f_hi,
-                                  initial=getattr(self, "_minted", None) == pid))
+        if fit:
+            source = self.parent.store.get(pid)
+
+            def start_fit():
+                # Undo may already have changed the profile by this idle.
+                if self.parent.store.profiles.get(pid) is source:
+                    self.parent._start_profile_fit(
+                        pid, bands, f_lo, f_hi,
+                        initial=getattr(self, "_minted", None) == pid)
+                return False
+
+            GLib.idle_add(start_fit)
         return False
 
     def _teardown(self):

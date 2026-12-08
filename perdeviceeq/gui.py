@@ -53,7 +53,7 @@ from . import level_strip
 from .routing import RoutingCard
 from .peq_view import CollapsibleCard, PeqView
 from .preferences import PreferenceLayers
-from .profiles import ProfileStore, RoutingChange, editor_body
+from .profiles import ProfileEdit, ProfileStore, RoutingChange, editor_body
 
 DB_MAX = 24.0
 FMIN, FMAX = config.FMIN, config.FMAX
@@ -421,6 +421,7 @@ class EqWindow(Adw.ApplicationWindow):
         over.set_child(self.view)
         over.add_overlay(self.fit_overlay)
         self._fitting = False
+        self._pending_fit_done = None
         wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
                        spacing=6)
         wrap.append(over)
@@ -1261,6 +1262,11 @@ class EqWindow(Adw.ApplicationWindow):
             GLib.idle_add(ui)
 
         def done():
+            # A fit launched by Main may finish during another Measure
+            # session. Its result must not become that session's first Undo.
+            if self._measure_win is not None:
+                self._pending_fit_done = done
+                return False
             self._fitting = False
             self.fit_overlay.set_visible(False)
             self.view.set_sensitive(True)
@@ -1279,11 +1285,17 @@ class EqWindow(Adw.ApplicationWindow):
                 dlg.present(self)
             else:
                 self._save_profile(res["profile"])
+                # Only fold the first fit into New when there is no
+                # intervening edit whose Undo needs the pre-fit state.
+                last = self._history.peek(False)
+                birth = last.change if last else None
+                if not (initial and isinstance(birth, _ProfileChange)
+                        and birth.created and birth.pid == pid):
+                    self._record_profile_edit(
+                        "Fit Correction", source,
+                        ("ch_keys", "channels", "fit", "fit_prefs"))
                 if self.current_pid == pid:
-                    # The first fit completes New. A later Re-fit
-                    # is an independent edit.
-                    edit = None if initial else "Fit Correction"
-                    self._load_profile(pid, edit=edit)
+                    self._load_profile(pid)
                 else:
                     self._populate_picker()
             return False
@@ -2889,6 +2901,37 @@ class EqWindow(Adw.ApplicationWindow):
         self._populate_picker()
         self._history.baseline = self._snapshot()
 
+    def _record_profile_edit(self, label, old, fields, target=None):
+        change = ProfileEdit.between(old, self.store.get(old["id"]), fields, target)
+        if change.before != change.after:
+            self._push_history(label, change)
+            if target or "name" in fields:
+                self._refresh_edited_profile(change)
+
+    def _replay_profile_edit(self, change, redo):
+        pid = change.pid
+        if not self._editable(pid):
+            return
+        body = change.apply(self.store.get(pid), redo)
+        self.store.save_user(body)
+        measure = self._measure_win
+        if measure is not None and measure.edit_pid == pid:
+            measure._show_profile_edit(change)
+        self._refresh_edited_profile(change)
+
+    def _refresh_edited_profile(self, change):
+        # Editing another profile must never select or bind it.
+        pid = change.pid
+        if self.current_pid == pid:
+            if "ch_keys" in change.before:
+                self._load_profile(pid)
+            elif "name" in change.before:
+                self.profile_button.set_label(self._display_name(self.store.get(pid)))
+        if "ch_keys" in change.before:
+            self._publish_sharers(pid)
+        self._populate_picker()
+        self._history.baseline = self._snapshot()
+
     def _push_history(self, label=None, change=None):
         if isinstance(change, _ProfileChange):
             label = change.label
@@ -2901,20 +2944,44 @@ class EqWindow(Adw.ApplicationWindow):
     def _redo(self, *_):
         self._walk_history(True)
 
+    def _history_step(self, redo):
+        step = self._history.peek(redo)
+        change = step.change if step else None
+        if not isinstance(change, ProfileEdit) or not change.target:
+            return step
+        # A take or a level walk may have landed since Add. Until that
+        # recording is undone, the target is no longer empty.
+        key = change.target
+        dest = change.after if redo else change.before
+        if key not in (dest["ch_keys"] or ()):
+            prof = self.store.get(change.pid)
+            slot = (prof.get("channels") or {}).get(key) or {}
+            m = self._measure_win
+            if (slot.get("bands") or slot.get("balance")
+                    or level_run.has_measurements(prof, key)
+                    or (m is not None and m.edit_pid == change.pid
+                        and m.session is not None and m.session.takes_of(key))):
+                return None
+        return step
+
     def _walk_history(self, redo):
         if self._measure_win is not None and self._measure_win._busy:
             return
         # Ctrl+Z can arrive before the save timer. A pending edit
         # can also invalidate the redo branch.
         self._land_save()
-        step = self._history.move(redo)
-        if step is None:
+        if self._measure_win is not None:
+            self._measure_win._commit_name()
+        if self._history_step(redo) is None:
             return
+        step = self._history.move(redo)
         self._restoring = True
         try:
             change = step.change
             if isinstance(change, RoutingChange):
                 self._replay_routing(change, redo)
+            elif isinstance(change, ProfileEdit):
+                self._replay_profile_edit(change, redo)
             elif change:
                 present = change.created if redo else not change.created
                 self._replay_profile(change, present)
@@ -2928,13 +2995,16 @@ class EqWindow(Adw.ApplicationWindow):
         # The header and shortcuts share these actions. While the
         # timer runs, reflect what pressing the key would commit.
         busy = self._measure_win is not None and self._measure_win._busy
+        pending = self._step_due
+        if self._measure_win is not None and self._measure_win._name_changed():
+            pending = "Rename Profile"
         for name, button, shortcut in (("undo", self.undo_btn, "Ctrl+Z"),
                                        ("redo", self.redo_btn, "Ctrl+Shift+Z")):
             redo = name == "redo"
-            if self._step_due:
-                label = None if redo else self._step_due
+            if pending:
+                label = None if redo else pending
             else:
-                step = self._history.peek(redo)
+                step = self._history_step(redo)
                 label = step.label if step is not None else None
             self.lookup_action(name).set_enabled(label is not None and not busy)
             title = name.title()
@@ -3578,6 +3648,13 @@ class EqWindow(Adw.ApplicationWindow):
     def _present_measure(self, win):
         # Both entry points settle pending Main edits before opening.
         # Presenting an existing window again keeps its original session.
+        # Creation precedes the session. Undo in Measure can reach the
+        # original profile, but only Main can remove it. Bind on close:
+        # the user can still move the session to another output.
+        if not win.edit_pid:
+            pid = win._ensure_pid()
+            win._creation_step = self._creation(pid, active=False)
+            self._push_history(change=win._creation_step)
         self._measure_win = win
         self._history.begin_session()
         self._update_undo_buttons()
@@ -3659,19 +3736,15 @@ class EqWindow(Adw.ApplicationWindow):
             # close during a sweep. Only a successful close gets here.
             self._history.end_session()
             self._measure_win = None
-            minted = getattr(win, "_minted", None)
             active = self.store.binding_for(self._dev()) or CLEAN_ID
-            if minted and minted != active:
-                # Measure may have been retargeted without moving
-                # playback. The new profile still belongs to history.
-                self._land_save()
-                self._push_history(change=self._creation(minted, active=False))
             if self.live and self.node:
-                change = self._creation(active) if active == minted else None
-                self._load_profile(active, change=change)
+                self._load_profile(active)
             else:
                 self._update_undo_buttons()
-            self._publish_sharers(getattr(win, "edit_pid", None))
+            self._publish_sharers(win.edit_pid)
+            if self._pending_fit_done:
+                done, self._pending_fit_done = self._pending_fit_done, None
+                done()
         return False
 
     def _on_create_new(self, _btn):
