@@ -43,6 +43,7 @@ from . import (__version__, chantabs, config, debug, eq, focus,
 
 import numpy as np
 from .history import History
+from .history_controls import add_history_buttons
 from .picker import NodeMenu
 from .config import (APP_ID, BYPASS_KEY, BYPASS_ON, CLEAN_ID,
                      FAVORITES_FILE, LISTENER_KEY, STRIP,
@@ -364,15 +365,7 @@ class EqWindow(Adw.ApplicationWindow):
     def _build_header_buttons(self):
         """Undo/redo at the start of the header bar, the primary menu
         and the bypass switch at its end."""
-        self.undo_btn = Gtk.Button.new_from_icon_name("edit-undo-symbolic")
-        self.undo_btn.set_action_name("win.undo")
-        self.redo_btn = Gtk.Button.new_from_icon_name("edit-redo-symbolic")
-        self.redo_btn.set_action_name("win.redo")
-        hist_pair = Gtk.Box(spacing=0, valign=Gtk.Align.CENTER)
-        hist_pair.add_css_class("linked")
-        hist_pair.append(self.undo_btn)
-        hist_pair.append(self.redo_btn)
-        self.header_bar.pack_start(hist_pair)
+        self.undo_btn, self.redo_btn = add_history_buttons(self.header_bar, "win")
         self.pref_layers = PreferenceLayers()
         menu = Gio.Menu()
         menu.append("Export EQ\u2026", "win.export-eq")
@@ -2909,6 +2902,8 @@ class EqWindow(Adw.ApplicationWindow):
         self._walk_history(True)
 
     def _walk_history(self, redo):
+        if self._measure_win is not None and self._measure_win._busy:
+            return
         # Ctrl+Z can arrive before the save timer. A pending edit
         # can also invalidate the redo branch.
         self._land_save()
@@ -2932,6 +2927,7 @@ class EqWindow(Adw.ApplicationWindow):
     def _update_undo_buttons(self):
         # The header and shortcuts share these actions. While the
         # timer runs, reflect what pressing the key would commit.
+        busy = self._measure_win is not None and self._measure_win._busy
         for name, button, shortcut in (("undo", self.undo_btn, "Ctrl+Z"),
                                        ("redo", self.redo_btn, "Ctrl+Shift+Z")):
             redo = name == "redo"
@@ -2940,7 +2936,7 @@ class EqWindow(Adw.ApplicationWindow):
             else:
                 step = self._history.peek(redo)
                 label = step.label if step is not None else None
-            self.lookup_action(name).set_enabled(label is not None)
+            self.lookup_action(name).set_enabled(label is not None and not busy)
             title = name.title()
             if label:
                 title += " " + label

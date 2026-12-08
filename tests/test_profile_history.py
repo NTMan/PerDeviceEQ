@@ -575,6 +575,83 @@ def test_measure_routing_uses_its_own_part_of_the_timeline(win):
     assert w.bands[0].gain == 3 and w.store.pins_for("one") == {"FL": None}
 
 
+def test_measure_header_follows_the_session_and_locks_during_a_run(win):
+    w = win
+    _enable_measure(w)
+    w._on_balance_changed(-1)
+    w._edit_profile(w.store.get("a"))
+    m = w._measure_win
+
+    def check(undo, redo):
+        _available(w, undo, redo)
+        for button, main in ((m.undo_btn, w.undo_btn), (m.redo_btn, w.redo_btn)):
+            assert button.get_ancestor(Adw.HeaderBar) is not None
+            assert button.get_sensitive() == main.get_sensitive()
+            assert button.get_tooltip_text() == main.get_tooltip_text()
+
+    check(False, False)
+    m._assign_outputs("one", ("FL", "FR"), {"FR": None})
+    check(True, False)
+    assert m.undo_btn.get_tooltip_text() == "Undo Change Output Routing (Ctrl+Z)"
+    m._assign_outputs("one", ("FL", "FR"), {"FL": None})
+    m.undo_btn.emit("clicked")
+    check(True, True)
+    assert m.redo_btn.get_tooltip_text() == "Redo Change Output Routing (Ctrl+Shift+Z)"
+    assert w.store.pins_for("one") == {"FR": None}
+
+    m._busy = True
+    m._set_row_sensitive(False)
+    check(False, False)
+    for name in ("undo", "redo"):
+        m.activate_action("measure." + name, None)
+        getattr(w, "_" + name)()
+        assert w.store.pins_for("one") == {"FR": None}
+    m._busy = False
+    m._set_row_sensitive(True)
+    check(True, True)
+    m.redo_btn.emit("clicked")
+    check(True, False)
+    assert not m._mapped_targets
+    _close_measure(m)
+    assert not m.activate_action("measure.undo", None)
+    _tips(w, "Change Output Routing")
+
+
+def test_measure_shortcuts_leave_text_and_dialogs_alone(win):
+    w = win
+    _enable_measure(w)
+    w._edit_profile(w.store.get("a"))
+    m = w._measure_win
+    keys = {s.get_trigger().to_string(): s.get_action()
+            for c in m.observe_controllers() if isinstance(c, Gtk.ShortcutController)
+            for s in c if isinstance(s.get_action(), Gtk.CallbackAction)}
+
+    def press(accel):
+        key = Gtk.ShortcutTrigger.parse_string(accel).to_string()
+        return keys[key].activate(Gtk.ShortcutActionFlags.EXCLUSIVE, m, None)
+
+    m._assign_outputs("one", ("FL", "FR"), {"FL": None})
+    m.name_row.grab_focus()
+    assert not press("<Control>z")
+    assert not m._mapped_targets
+    m.tabs.widget("FL").grab_focus()
+    for accel in ("<Control><Shift>z", "<Control>y"):
+        assert press("<Control>z")
+        assert m._mapped_targets == {"FL": "FL"}
+        m.name_row.grab_focus()
+        assert not press(accel)
+        m.tabs.widget("FL").grab_focus()
+        assert press(accel)
+        assert not m._mapped_targets
+    dialog = Adw.AlertDialog(heading="Test")
+    dialog.add_response("close", "Close")
+    dialog.present(m)
+    assert not press("<Control>z")
+    assert not m._mapped_targets
+    dialog.force_close()
+    _close_measure(m)
+
+
 def test_new_hides_previous_steps_and_records_creation_on_close(win):
     w = win
     _enable_measure(w)

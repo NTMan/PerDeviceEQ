@@ -39,6 +39,7 @@ from . import knee_run                               # noqa: E402
 from . import level_run                              # noqa: E402
 from . import eq                                     # noqa: E402
 from . import debug
+from .history_controls import add_history_buttons
 from .mic_inputs import MicInputs
 from .routing import RoutingCard
 from .picker import NodeMenu                       # noqa: E402
@@ -386,7 +387,10 @@ class MeasureWindow(Adw.Window):
                                  b.get_object("mic_group"))
 
         _pin_targets(b)
-        self._build_measure_col(b.get_object("target_row"))
+        group = Gio.SimpleActionGroup()
+        self.insert_action_group("measure", group)
+        self._build_history(b.get_object("header_bar"), group)
+        self._build_measure_col(b.get_object("target_row"), group)
         self._build_status()
         b.get_object("report").append(self._status)
         transport = b.get_object("transport")
@@ -485,7 +489,35 @@ class MeasureWindow(Adw.Window):
         self._recompute_mic()
         self._rebuild_cal_row()
 
-    def _build_measure_col(self, row):
+    def _build_history(self, header, group):
+        # This is an Adw.Window. Only the two history actions belong here
+        # from Main, with the same accelerators and live step descriptions.
+        self.undo_btn, self.redo_btn = add_history_buttons(header, "measure")
+        shortcuts = Gtk.ShortcutController()
+        app = self.parent.get_application()
+        for name, source, button in (("undo", self.parent.undo_btn, self.undo_btn),
+                                     ("redo", self.parent.redo_btn, self.redo_btn)):
+            group.add_action(self.parent.lookup_action(name))
+            source.bind_property("tooltip-text", button, "tooltip-text",
+                                 GObject.BindingFlags.SYNC_CREATE)
+            for accel in app.get_accels_for_action("win." + name):
+                shortcuts.add_shortcut(Gtk.Shortcut.new(
+                    Gtk.ShortcutTrigger.parse_string(accel),
+                    Gtk.CallbackAction.new(self._history_key, name)))
+        self.add_controller(shortcuts)
+
+    @staticmethod
+    def _history_key(window, _args, name):
+        # An entry with an empty undo stack can let the key bubble up.
+        # Don't let a second Ctrl+Z undo a routing edit behind it.
+        focus = window.get_focus()
+        if (window.get_visible_dialog() is not None or
+                isinstance(focus, (Gtk.Editable, Gtk.TextView)) or
+                (focus is not None and focus.get_ancestor(Gtk.Popover))):
+            return False
+        return window.activate_action("measure." + name, None)
+
+    def _build_measure_col(self, row, group):
         """One target strip shared by both measurement layouts."""
         self._target_row = row
         self.tabs, self._more = chantabs.channel_strip(
@@ -500,9 +532,7 @@ class MeasureWindow(Adw.Window):
                                     GLib.VariantType.new("s"))
         pair.connect("activate",
                      lambda _a, p: self._add_pair(p.get_string()))
-        group = Gio.SimpleActionGroup()
         group.add_action(pair)
-        self.insert_action_group("measure", group)
         self._del_btn = Gtk.Button(icon_name="window-close-symbolic",
                                    valign=Gtk.Align.CENTER)
         self._del_btn.add_css_class("flat")
@@ -5542,6 +5572,7 @@ class MeasureWindow(Adw.Window):
         return False
 
     def _set_row_sensitive(self, on):
+        self.parent._update_undo_buttons()
         if self.tabs is not None:
             self.tabs.set_sensitive(on)
             self._more.set_sensitive(on)
@@ -5999,6 +6030,8 @@ class MeasureWindow(Adw.Window):
         return False
 
     def _teardown(self):
+        # Drop the shared actions before Main reopens the full history.
+        self.insert_action_group("measure", None)
         if getattr(self, "_pw_unsub", None) is not None:
             self._pw_unsub()
             self._pw_unsub = None

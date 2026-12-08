@@ -33,7 +33,7 @@ def win():
 
     def make(hist, hidx, now):
         w = types.SimpleNamespace(
-            _history=gui.History(),
+            _history=gui.History(), _measure_win=None,
             _restoring=False, _step_due=None, _save_source=0,
             _dev_dirty=False, _born_pending=None, state=dict(now))
         w._history.baseline = hist[0]
