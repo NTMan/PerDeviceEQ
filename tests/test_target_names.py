@@ -176,8 +176,10 @@ def test_a_take_is_stored_under_the_target_it_was_started_for(
                  "_say", "_source_name"):
         setattr(w, name, lambda *a: None)
     w.memory = types.SimpleNamespace(remember=lambda *a, **k: None)
-    take = ms.TakeOutcome("take", take=_rec(4, "FR"))
-    M._measure_done(w, 1, {"error": None, "outcome": take,
+    w._run_cal = w._run_info = None
+    w.session.add_capture = lambda rec, samples: None
+    take = (_rec(4, "FR"), None, [])
+    M._measure_done(w, {"error": None, "capture": take,
                            "level": None, "found": None, "word": None})
     assert stored == [("FR", "FR", 4)], (
         "the take was stored as %r" % stored)

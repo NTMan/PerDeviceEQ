@@ -77,7 +77,7 @@ def _walker(saved):
 
 def _walk_and_commit(w, ch):
     w._run_target, w._run_col = w.ch_keys[ch], w.mic_of[ch]
-    level, found, rungs = mw.MeasureWindow._walk_map(w, ch, lambda *a: None, 0.12, [])
+    level, found, rungs = mw.MeasureWindow._walk_map(w, lambda *a: None, 0.12, [])
     mw.MeasureWindow._commit_map(w, dict(rungs=rungs, level=level, found=found))
 
 
@@ -103,10 +103,8 @@ def test_a_passport_names_the_column_that_heard_the_walk(monkeypatch):
 
 
 def test_a_passport_names_the_jack_the_walk_was_on(monkeypatch):
-    """A jack chosen in the open window is switched on a thread after
-    the session is built, so the session goes on naming the jack before
-    it. By the end of the walk the window's source list shows the jack
-    the walk was on."""
+    """prepare_sweep read the jack at the start. The next heartbeat
+    already shows a different one when the walk finishes."""
     saved = []
     monkeypatch.setattr(level_run, "headroom_map", lambda *a, **k: [
         {"level": 0.1, "mag_db": [0.0], "stopped_by": None}])
@@ -119,8 +117,7 @@ def test_a_passport_names_the_jack_the_walk_was_on(monkeypatch):
                              {"description": "Line In", "active": True}]}]
     _walk_and_commit(w, 0)
     got = saved[-1]["passport"]["FL"]["conditions"]["route"]
-    assert got == "Line In", ("the passport names %r, the jack before the "
-                              "switch" % got)
+    assert got == "Microphone"
 
 
 def test_a_walk_records_the_gain_of_the_column_that_heard_it(monkeypatch):
@@ -177,7 +174,8 @@ def test_the_search_records_the_column_that_hears_it(monkeypatch):
     w = _walker([])
     w._walk_keep = None
     w._walk_replay = None
-    mw.MeasureWindow._hunt_level(w, 1)
+    w._run_target, w._run_col = "FR", 1
+    mw.MeasureWindow._hunt_level(w)
     assert asked == [[0.5, "hardware"]]
 
 
@@ -271,7 +269,7 @@ def test_pointing_a_capsule_reads_the_passports_again():
     """Which column hears a target is a condition of its passport, and
     pointing a capsule, or taking one back, changes it."""
     w = types.SimpleNamespace(mic_ch=2, mic_cols=[0, 1], mic_col=0,
-                              cal={}, _takes_pending=None, _run_col=None)
+                              cal={}, _takes_pending=None, _run_col=None, _busy=False)
     synced = []
     w._listening = lambda col: mw.MeasureWindow._listening(w, col)
     w._save_inputs = mw.MeasureWindow._save_inputs.__get__(w)

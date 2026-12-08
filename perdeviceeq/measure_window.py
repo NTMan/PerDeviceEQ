@@ -8,7 +8,7 @@ This is a thin VIEW: all the real work is in tested, GTK-free modules --
 measure_session (one sweep -> TakeOutcome, spread, discard, quality),
 measure_build (finalize + fit_peq.fit_profiles + save + bind) and
 measure_prefs (mic profiles + per-sink recall). A sweep blocks for
-seconds, so take() runs on a worker thread and results are marshalled
+seconds, so capture() runs on a worker thread and results are marshalled
 back with GLib.idle_add, the same pattern meter.py uses for capture.
 """
 from dataclasses import replace
@@ -256,6 +256,8 @@ class MeasureWindow(Adw.Window):
         self._entered = False
         self._pending_port = None   # an input awaiting its profile
         self._pending_out = None    # an output awaiting its profile
+        self._pending_graph = None
+        self._run_source = self._run_cal = self._run_info = None
         self._busy = False
         # THE TARGET A TAKE OR A LEVEL WALK IS SWEEPING, by name, from
         # the press to the end of the run; None between runs and for a
@@ -640,6 +642,9 @@ class MeasureWindow(Adw.Window):
         says which passport and what differs, until the walk is made
         again. Nothing is refused: what to do about it is his call.
         """
+        if self._busy:
+            self.vol_spin.set_sensitive(False)
+            return
         gone = getattr(self, "_sink_gone", False)
         prof = ((self.parent.store.get(self.edit_pid) or {})
                 if self.edit_pid and getattr(self.parent, "store", None)
@@ -773,7 +778,7 @@ class MeasureWindow(Adw.Window):
         # on FL, the FR tab showed FL's search under FR's own rungs
         # until the next press. What the walk left on disk was always
         # that channel's; only the picture was borrowed.
-        self._walk_ch = self._selected_ch
+        self._walk_ch = self._key_of(self._selected_ch)
         # A SEARCH RESUMED FROM A STEP keeps the probes before it:
         # they are replayed to the controller, not to the room, and
         # they stay on the canvas as what they are -- records.
@@ -967,9 +972,9 @@ class MeasureWindow(Adw.Window):
         area = getattr(self, "ladder_area", None)
         if area is None:
             return False
-        self._delete_map.set_sensitive(not self._busy)
-        if not self._busy:
-            self._delete_map.set_visible(bool(self._map_rungs()))
+        walking = self._walk_live and self._walk_here()
+        self._delete_map.set_sensitive(not walking)
+        self._delete_map.set_visible(not walking and bool(self._map_rungs()))
         rows = self._ladder_rows()
         area.set_content_height(LADDER_ROW_H * max(4, len(rows) + 1) + 60)
         area.queue_draw()
@@ -985,7 +990,7 @@ class MeasureWindow(Adw.Window):
         """Whether the walk -- running, or the last one -- is this
         channel's. Its live state is shown on its own canvas only;
         every other channel reads its record."""
-        return getattr(self, "_walk_ch", None) == self._selected_ch
+        return self._walk_ch is not None and self._walk_ch == self._key_of(self._selected_ch)
 
     def _ladder_probes(self):
         live = getattr(self, "_walk_probes", None) if self._walk_here() \
@@ -2158,6 +2163,8 @@ class MeasureWindow(Adw.Window):
         mic and the next session builds on it instead of hunting --
         the old path canceled the relevel and then let the refresh
         overwrite the hand's number with the memory's."""
+        if self._busy:
+            return
         v = self.vol_spin.get_value() / 100.0
         if self.session is not None:
             self.session.set_level(v)
@@ -2917,6 +2924,11 @@ class MeasureWindow(Adw.Window):
         """The shared heartbeat refresh drives the whole window: keep the
         input list current, then reconcile the target sink against the
         graph. One pipewire poll feeds this instead of a window timer."""
+        # Reconnection can rebuild the session. Adopt the latest graph
+        # only after the result is in the session that captured it.
+        if self._busy:
+            self._pending_graph = st
+            return False
         self._refresh_sources_from(st.sources)
         self._reconcile_source(st)
         self._refresh_sinks_from(st)
@@ -3352,7 +3364,7 @@ class MeasureWindow(Adw.Window):
         device and anyone may move it, and a sweep aimed at the
         wrong jack records silence. Synchronous on purpose: this
         runs on the worker thread, before the sound."""
-        route = (self._selected_source() or {}).get("route")
+        route = self._run_source.get("route")
         if not route or route.get("active"):
             return
         try:
@@ -3384,7 +3396,7 @@ class MeasureWindow(Adw.Window):
 
     def _point_col(self, col, keys):
         """Update the rig without dropping targets from other profiles."""
-        if not (0 <= col < self.mic_ch):
+        if self._busy or not (0 <= col < self.mic_ch):
             return
         by_name = dict(self._stored_takes())
         for key in keys:
@@ -3397,7 +3409,7 @@ class MeasureWindow(Adw.Window):
         self._save_inputs(label, by_name)
 
     def _unassign_target(self, key):
-        if len(self.mic_cols) < 2 or self._measuring(key):
+        if self._busy or len(self.mic_cols) < 2:
             return
         by_name = dict(self._stored_takes())
         by_name.pop(key, None)
@@ -3405,7 +3417,7 @@ class MeasureWindow(Adw.Window):
 
     def _undeclare_col(self, col):
         """Disconnect an input without discarding its calibration or gain."""
-        if col not in self.mic_cols or self._listening(col):
+        if self._listening(col) or self._busy or col not in self.mic_cols:
             return
         self.mic_cols = [c for c in self.mic_cols if c != col]
         if self.mic_col == col:
@@ -3778,22 +3790,14 @@ class MeasureWindow(Adw.Window):
         return col is not None and col == self._run_col
 
     def _can_toggle_input(self, col):
-        if self._mic_gone or self._listening(col):
-            return False
-        if self._run_col is not None and self._run_target is None:
-            return False
-        # Enabling a second capsule would cancel the implicit assignment
-        # of the only input in the middle of a recording.
-        return not (self._run_target is not None and len(self.mic_cols) == 1
-                    and col not in self.mic_cols)
+        return not self._mic_gone and not self._busy
 
     def _dress_col_buttons(self):
         if self.mic_inputs is not None:
             self.mic_inputs.refresh_actions()
 
     def _on_col_pick(self, col):
-        if (col not in self.mic_cols or col == self.mic_col
-                or (self._run_col is not None and self._run_target is None)):
+        if self._busy or col not in self.mic_cols or col == self.mic_col:
             return
         self.mic_col = col
         self._rebuild_cal_row()
@@ -4126,7 +4130,7 @@ class MeasureWindow(Adw.Window):
             self._sync_cal_labels()
 
     def _set_input_cal(self, ch, path):
-        if self._mic_gone or ch not in self.mic_cols or self.cal.get(ch) == path:
+        if self._busy or self._mic_gone or ch not in self.mic_cols or self.cal.get(ch) == path:
             return
         if path:
             self.cal[ch] = path
@@ -4173,7 +4177,7 @@ class MeasureWindow(Adw.Window):
 
     def _make_discard_cb(self, key, take_id):
         def cb(_btn):
-            if self.session is None or self._busy:
+            if self.session is None:
                 return
             rec = next((r for r in self.session.takes_of(key) if r.id == take_id), None)
             if rec is None:
@@ -4226,12 +4230,10 @@ class MeasureWindow(Adw.Window):
                                 self._key_of(self._selected_ch))
         if got in self.ch_keys:
             self._selected_ch = self.ch_keys.index(got)
-        self.tabs.set_sensitive(not self._busy)
-        self._more.set_sensitive(not self._busy)
         self._dress_add_button()
         # A rebuild can remove the focused tab or disable + after the
         # last available position is added. Keep keyboard focus in the card.
-        if in_targets and self.get_focus() is None and not self._busy:
+        if in_targets and self.get_focus() is None:
             (self.tabs.widget(got) or self._add_btn).grab_focus()
         self._dress_outputs()
 
@@ -4296,10 +4298,10 @@ class MeasureWindow(Adw.Window):
             return
         ch = self._selected_ch
         key = self._key_of(ch)
-        busy = self._measuring(key) or getattr(self, "_busy", False)
+        busy = self._measuring(key)
         rm.set_sensitive(key is not None and not busy)
         if busy:
-            tip = "This target is being measured" if self._measuring(key) else "Measurement in progress"
+            tip = "This target is being measured"
         elif not key:
             tip = "No target selected"
         elif self._target_is_empty(ch):
@@ -4339,7 +4341,7 @@ class MeasureWindow(Adw.Window):
     def _del_pair(self):
         ch = self._selected_ch
         key = self._key_of(ch)
-        if not key or self._measuring(key) or getattr(self, "_busy", False):
+        if not key or self._measuring(key):
             return
         if self._target_is_empty(ch):
             self._edit_target(key, add=False)
@@ -4583,7 +4585,7 @@ class MeasureWindow(Adw.Window):
         self._run_gains = None
         if self._take_gain is None:
             return
-        src = self._selected_source() or {}
+        src = self._run_source
         nid = src.get("id")
         if nid is None:
             return
@@ -4656,6 +4658,8 @@ class MeasureWindow(Adw.Window):
             self._error("Pick a measurement mic first.")
             return
         self._stop_asked = False
+        if self.mic_col is None:
+            return
         self._run_col = self.mic_col
         self._busy = True
         self._set_row_sensitive(False)
@@ -4666,9 +4670,7 @@ class MeasureWindow(Adw.Window):
                          daemon=True).start()
 
     def _knee_worker(self, src):
-        col = self.mic_col
-        if col is None:
-            return
+        col = self._run_col
         out = {"error": None, "verdict": None, "walk": None, "src": src,
                "col": col}
         try:
@@ -4704,10 +4706,15 @@ class MeasureWindow(Adw.Window):
         window is open (_assert_capture_gain). His field case: the
         M62's IN 1 at full gain in GNOME Settings and in the meter,
         under a fader showing 10, after "Gain left where it was"."""
-        self._busy = False
-        self._run_col = None
-        self._set_row_sensitive(True)
-        self._update_pult()
+        try:
+            self._finish_knee(out)
+        finally:
+            self._busy = False
+            self._run_col = None
+            self._set_row_sensitive(True)
+            self._update_pult()
+
+    def _finish_knee(self, out):
         v = out["verdict"]
         if out["error"] is not None:
             self._say("Could not walk the gain: %s" % out["error"])
@@ -4979,7 +4986,7 @@ class MeasureWindow(Adw.Window):
         krow.set_text(text or "not measured yet")
 
     def _on_gain_edited(self, scale):
-        if self._gain_guard:
+        if self._gain_guard or self._busy:
             return
         src = self._selected_source() or {}
         nid = src.get("id")
@@ -5283,6 +5290,10 @@ class MeasureWindow(Adw.Window):
         # the session only witnesses" -- and _write_gain's docstring
         # already lists a pre-flight before a sweep among its callers.
         # Only the caller was missing.
+        self._run_source = self._selected_source() or {}
+        self._run_col = self.mic_of[ch]
+        self._run_cal = self.cal.get(self._run_col, self.cal.get(str(self._run_col)))
+        self._run_info = self._source_info()
         self._take_gain_col = self.mic_col
         self._take_gain = self.gain_spin.get_value() / 100.0
         self._stop_asked = False
@@ -5290,7 +5301,6 @@ class MeasureWindow(Adw.Window):
         self._run_target = target
         self._run_output = self._mapped_targets[target]
         self._arm_walk(level_only)
-        self._run_col = self.mic_of.get(ch)
         self._busy = True
         self._set_row_sensitive(False)
         self._update_pult()
@@ -5298,11 +5308,10 @@ class MeasureWindow(Adw.Window):
             "Measuring the level on %s\u2026" % self.ch_keys[ch]
             if level_only else
             "Measuring %s\u2026" % self.ch_keys[ch])
-        t = threading.Thread(target=self._measure_worker, args=(ch,),
-                             daemon=True)
+        t = threading.Thread(target=self._measure_worker, daemon=True)
         t.start()
 
-    def _hunt_level(self, ch):
+    def _hunt_level(self):
         """Return the level, search report and completed map together.
 
         The search is a DIFFERENT JOB with a different owner. It plays
@@ -5328,7 +5337,7 @@ class MeasureWindow(Adw.Window):
             """
             self._post_status(
                 "%s: about to sweep at %d%%  (%s)"
-                % (self.ch_keys[ch], round(100 * v),
+                % (self._run_target, round(100 * v),
                    WHY.get(step, "step %s" % step)))
             GLib.idle_add(self._ladder_announce, float(v), step)
 
@@ -5342,7 +5351,7 @@ class MeasureWindow(Adw.Window):
             self._post_status(
                 "%s: leveling %d%%  (%s, peak %.1f dBFS, SNR %s, "
                 "THD@1k %s, step %d)"
-                % (self.ch_keys[ch], round(100 * p.volume), p.phase,
+                % (self._run_target, round(100 * p.volume), p.phase,
                    p.peak_dbfs,
                    "%.1f" % p.snr_db if p.snr_db is not None else "n/a",
                    thd, p.step))
@@ -5368,7 +5377,7 @@ class MeasureWindow(Adw.Window):
                 # already in the map; spending six sweeps to find it
                 # again is the full cycle he asked to be rid of.
                 return self._walk_map(
-                    ch, about_to, min(r["level"] for r in old), None)
+                    about_to, min(r["level"] for r in old), None)
             if got:
                 # AND IT IS STEPPED LIKE THE WALK IT CONTINUES,
                 # without being told how: coarse or fine is decided by
@@ -5379,11 +5388,11 @@ class MeasureWindow(Adw.Window):
                 # top, one read from the map -- and both were answering
                 # a question that a count does not raise.
                 keep_top = max(r["level"] for r in got)
-                return self._walk_map(ch, about_to, keep_top, got)
+                return self._walk_map(about_to, keep_top, got)
         replay = list(getattr(self, "_walk_replay", None) or [])
         self._walk_probes = list(replay)
         self._walk_phase = "search"
-        col = self.mic_of[ch]
+        col = self._run_col
         vol, probes = level_run.hunt(
             self.session.sink, self.session.source,
             self.session.cfg.channels,
@@ -5392,7 +5401,7 @@ class MeasureWindow(Adw.Window):
             sweep=self.session.sweep, freqs=self.session.freqs,
             pre_silence=self.session.cfg.pre_silence,
             post_silence=self.session.cfg.post_silence,
-            play_map=self.session._channel_map(self._key_of(ch)),
+            play_map=self.session._channel_map(self._run_target),
             on_probe=said, on_level=about_to,
             should_stop=lambda: self._stop_asked,
             replay=replay,
@@ -5417,12 +5426,12 @@ class MeasureWindow(Adw.Window):
         if self._stop_asked:
             return None, None, None
         start = vol * 10.0 ** (-level_run.MAP_BELOW_DB / 60.0)
-        _, _, rungs = self._walk_map(ch, about_to, start, None)
+        _, _, rungs = self._walk_map(about_to, start, None)
         if not rungs:
             return None, None, None
         return vol, level_run.summary(vol, probes), rungs
 
-    def _walk_map(self, ch, about_to, start, have):
+    def _walk_map(self, about_to, start, have):
         """The map itself. Returns (level, summary, rungs) so the search's
         caller and the rebuild can share one exit.
 
@@ -5433,7 +5442,7 @@ class MeasureWindow(Adw.Window):
         # THE COLUMN THAT HEARS THIS CHANNEL, read once: the walk
         # listens on it and the passport records it, and the two have
         # to name the same wire
-        col = self.mic_of[ch]
+        col = self._run_col
         try:
             rungs = level_run.headroom_map(
                 self.session.sink, self.session.source,
@@ -5443,7 +5452,7 @@ class MeasureWindow(Adw.Window):
                 sweep=self.session.sweep, freqs=self.session.freqs,
                 pre_silence=self.session.cfg.pre_silence,
                 post_silence=self.session.cfg.post_silence,
-                play_map=self.session._channel_map(self._key_of(ch)),
+                play_map=self.session._channel_map(self._run_target),
                 on_level=lambda v, i: about_to(v, i),
                 on_step=self._map_live,
                 have=have,
@@ -5477,29 +5486,18 @@ class MeasureWindow(Adw.Window):
         if not rungs or self._stop_asked or rungs[-1].get("stopped_by") == "asked":
             return None, None, None
         got = level_run.working_level(
-            {self.ch_keys[ch]: rungs},
+            {self._run_target: rungs},
             (self.session.cfg.ppo if hasattr(self.session.cfg, "ppo")
              else None),
-            {self.ch_keys[ch]: self._walk_settled}
+            {self._run_target: self._walk_settled}
             if self._walk_settled is not None else None)[0]
         return got, None, rungs
 
     def _map_entry(self, ch_key, rungs, col, old):
         """Stamp the walk with the wires it actually used."""
         src = self.session.source_ident or {}
-        # THE JACK THE WALK WAS ON, as the window's source list shows it
-        # once the walk is over. The session read the jack when it was
-        # built, and a jack chosen in the open window is switched on a
-        # thread after that, so the session went on naming the jack
-        # before. A node the list no longer shows keeps the session's.
-        jack = src.get("route")
-        seen = next((s for s in self.sources
-                     if (s.get("node") or s["name"]) == src.get("name")),
-                    None)
-        if seen is not None:
-            jack = next((r.get("description")
-                         for r in seen.get("routes") or []
-                         if r.get("active")), None)
+        # prepare_sweep resolved the active jack immediately before
+        # the first probe. A later graph may already show another jack.
         return {
             "rungs": list(rungs),
             # a rebuild never searches, so it keeps the search it had
@@ -5535,7 +5533,7 @@ class MeasureWindow(Adw.Window):
                 "sink": self.session.sink_ident.get("name"),
                 "output_channel": self._run_output,
                 "source": src.get("name"),
-                "route": jack,
+                "route": src.get("route"),
                 # THE COLUMN THAT HEARD THE WALK, as a take records the
                 # one that heard it. It was the column in view, the
                 # microphone card's tab, which is the same wire only
@@ -5573,7 +5571,7 @@ class MeasureWindow(Adw.Window):
         self._save_map_edit(change, label)
 
     def _on_delete_map(self, _button):
-        if self._busy or not self._map_rungs():
+        if (self._walk_live and self._walk_here()) or not self._map_rungs():
             return
         self._commit_name()
         profile = self.parent.store.get(self.edit_pid)
@@ -5612,21 +5610,21 @@ class MeasureWindow(Adw.Window):
             self.session.set_level(level.after if redo else level.before)
             self.session._level_found = change.search if redo else change.previous_search
 
-    def _measure_worker(self, ch):
+    def _measure_worker(self):
         """One take on a worker thread, or one level search.
 
         THE FADER DOES NOT FOLLOW A SEARCH: an intermediate level is
         not a setting anyone chose, so the search narrates itself in
         the status line and the control learns the answer at the end.
         """
-        result = {"error": None, "outcome": None, "level": None,
+        result = {"error": None, "capture": None, "level": None,
                   "found": None, "word": None}
         try:
             self._assert_entry_route()
             self._assert_capture_gain()
             if self._level_only:
                 _, self._run_output = self.session.prepare_sweep(self._run_target)
-                result["level"], result["found"], result["rungs"] = self._hunt_level(ch)
+                result["level"], result["found"], result["rungs"] = self._hunt_level()
                 # IT TRAVELS WITH THE RESULT, and does not go through
                 # _post_status. That channel is for progress, which is
                 # meant to be overwritten -- including by the "Ready"
@@ -5634,10 +5632,10 @@ class MeasureWindow(Adw.Window):
                 # erased every closing sentence this window ever said.
                 if result["level"] is None:
                     said = ("%s: search stopped -- the level "
-                            "is unchanged" % self.ch_keys[ch])
+                            "is unchanged" % self._run_target)
                 else:
                     said = ("%s: level %d%%"
-                            % (self.ch_keys[ch],
+                            % (self._run_target,
                                round(100 * result["level"])))
                 # and the map's own reason, when it left one: a walk
                 # can refuse while the level stands, and it can be the
@@ -5646,9 +5644,9 @@ class MeasureWindow(Adw.Window):
                                   else "%s  (%s)" % (said, self._walk_why))
             else:
                 self.session.set_level(self._take_level)
-                col = self.mic_of[ch]
-                result["outcome"] = self.session.take(
-                    self._key_of(ch), analyze=col,
+                col = self._run_col
+                result["capture"] = self.session.capture(
+                    self._run_target, analyze=col,
                     capture_gain=self._run_gain(col))
         except sweep_io.MeasureCancelled as e:
             # A STOP IS NOT A FAILURE. The Stop button, the close and a
@@ -5658,12 +5656,18 @@ class MeasureWindow(Adw.Window):
         except Exception as e:
             result["error"] = e
             debug.crashed("the measurement", e, expected=EXPECTED_FAILURES)
-        GLib.idle_add(self._measure_done, ch, result)
+        GLib.idle_add(self._measure_done, result)
 
     def _post_status(self, text):
         GLib.idle_add(self._say, text)
 
-    def _measure_done(self, ch, result):
+    def _measure_done(self, result):
+        # The worker produces samples. GTK alone changes the take list,
+        # so a concurrent trash click always refers to a published take.
+        if result.get("capture") and result["error"] is None:
+            rec, samples, _notes = result["capture"]
+            self.session.add_capture(rec, samples)
+            self._commit_live_take(rec)
         if result.get("rungs") and result["error"] is None:
             if self._stop_asked:
                 result["word"] = "%s: search stopped -- the level is unchanged" % self._run_target
@@ -5672,6 +5676,7 @@ class MeasureWindow(Adw.Window):
                     self._commit_map(result)
                 except OSError as e:
                     result["error"] = e
+        self._run_source = self._run_cal = self._run_info = None
         self._walk_ch = None
         self._walk_probes = []
         self._walk_old = []
@@ -5707,28 +5712,30 @@ class MeasureWindow(Adw.Window):
             self._error("Measurement failed: %s" % err)
             self._refresh_all()
             return False
-        out = result.get("outcome")
-        if (out is not None and getattr(out, "kind", "") == "take"
-                and out.take is not None):
-            self._commit_live_take(out.take)
         self._refresh_all()
         return False
 
     def _set_row_sensitive(self, on):
-        self._delete_map.set_sensitive(on)
         self.parent._update_undo_buttons()
-        if self.tabs is not None:
-            self.tabs.set_sensitive(on)
-            self._more.set_sensitive(on)
-            if on:
-                self._dress_outputs()
-            else:
-                self.routing.popup.popdown()
-            self.routing.panel.set_sensitive(on)
-            self._via_picker.set_sensitive(on)
-        # Protect the target and its capture input for the duration of a run.
+        self.mic_group.set_sensitive(on)
+        if on:
+            self._dress_outputs()
+        else:
+            self.routing.popup.popdown()
+            self._via_picker.popdown()
+            self._source_btn.popdown()
+            if self.mic_inputs is not None:
+                self.mic_inputs.inputs.popdown()
+                self.mic_inputs.assign.popdown()
+        self.routing.panel.set_sensitive(on)
+        self._via_picker.set_sensitive(on)
+        self._sync_level_fader()
+        # The target strip stays live. Only the running target is pinned.
         self._dress_add_button()
         self._dress_col_buttons()
+        if on and self._pending_graph is not None:
+            graph, self._pending_graph = self._pending_graph, None
+            self._on_pw_state(graph)
 
     # ---- the incremental contract ------------------------------------
     def _ensure_pid(self):
@@ -5802,15 +5809,12 @@ class MeasureWindow(Adw.Window):
         try:
             pid = self._ensure_pid()
             key = rec.channel
-            col = rec.capture_channel
-            cal = None
-            if col is not None:
-                cal = self.cal.get(col, self.cal.get(str(col)))
+            cal = self._run_cal
             self._commit_name()
             old = self.parent.store.get(pid)
             ids = measure_build.commit_take(
                 self.parent.store, pid, self.session, key, key, rec.id,
-                cal=cal, source=self._source_info(),
+                cal=cal, source=self._run_info,
                 canvas_session=self._canvas_session)
             self._canvas_session = ids["session"]
         except Exception as e:

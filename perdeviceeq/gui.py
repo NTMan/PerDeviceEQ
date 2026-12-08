@@ -2556,10 +2556,10 @@ class EqWindow(Adw.ApplicationWindow):
                 measure._error("This target has an unsaved take. Deleting it would "
                                "prevent Undo from restoring that take after Measure closes.")
                 return
-        change = TargetDeletion.prepare(profile, owner.ch_keys, key, records)
+        question = TargetDeletion.prepare(profile, owner.ch_keys, key, records)
         builtin = not self._editable(pid)
         dlg = Adw.AlertDialog(heading="Delete target %s?" % key,
-                              body=change.description(self._display_name(profile), builtin))
+                              body=question.description(self._display_name(profile), builtin))
         dlg.add_response("cancel", "Cancel")
         dlg.add_response("delete", "Delete")
         dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -2567,19 +2567,28 @@ class EqWindow(Adw.ApplicationWindow):
         dlg.set_close_response("cancel")
 
         def respond(_dialog, response):
-            if (response != "delete" or self.store.get(pid) is not profile
-                    or not change.still_matches(profile)):
+            current = self.store.get(pid)
+            if response != "delete" or not current or not question.still_matches(current):
                 return
             # A device change or the end of a session can outlive the
             # question. Never apply consent to another target or profile.
             if measure:
-                if (measure is not self._measure_win or measure._busy
+                if (measure is not self._measure_win or measure._measuring(key)
                         or measure.edit_pid != pid
                         or measure._key_of(measure._selected_ch) != key):
                     return
             elif self.current_pid != pid or self.cur_ch != key or self._measure_win:
                 return
-            body = change.apply(profile, True)
+            # A different target may have finished recording while the
+            # dialog was open. Recheck the question and preserve that
+            # take, including its session even if previously unshared.
+            change = question
+            if current is not profile:
+                if (not measure or current.get("name") != profile.get("name")
+                        or current.get("ch_keys") != profile.get("ch_keys")):
+                    return
+                change = TargetDeletion.prepare(current, owner.ch_keys, key, records)
+            body = change.apply(current, True)
             try:
                 if builtin:
                     body.pop("id")

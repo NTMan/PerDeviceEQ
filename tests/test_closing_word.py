@@ -74,6 +74,7 @@ def _win():
     w._stop_asked = False
     w._level_only = True
     w._run_target = "FL"
+    w._run_col = 0
     w._busy = True
     w._map_pick = None
     w._map_partial = []
@@ -96,7 +97,7 @@ def _win():
 
 
 def _done(win, result):
-    mw.MeasureWindow._measure_done(win, 0, result)
+    mw.MeasureWindow._measure_done(win, result)
     return win.said[-1]
 
 
@@ -124,7 +125,7 @@ def _refuse(monkeypatch, exc):
     def boom(*a, **k):
         raise exc
     monkeypatch.setattr(level_run, "headroom_map", boom)
-    got = mw.MeasureWindow._walk_map(win, 0, lambda *a: None, 0.12, [])
+    got = mw.MeasureWindow._walk_map(win, lambda *a: None, 0.12, [])
     return win, got[:2], got[2]
 
 
@@ -153,14 +154,14 @@ def test_a_refusal_survives_to_the_line(monkeypatch):
     win = _win()
     monkeypatch.setattr(mw, "GLib", _Idle)
     seen = {}
-    win._measure_done = lambda ch, result: seen.update(result)
+    win._measure_done = lambda result: seen.update(result)
 
-    def hunt(ch):
+    def hunt():
         win._walk_why = "the level map could not be walked: wpctl failed"
         return None, None, None
     win._hunt_level = hunt
 
-    mw.MeasureWindow._measure_worker(win, 0)
+    mw.MeasureWindow._measure_worker(win)
     assert _done(_win(), dict(seen, error=None)) == (
         "FL: search stopped -- the level is unchanged  "
         "(the level map could not be walked: wpctl failed)")
@@ -170,10 +171,10 @@ def test_a_run_that_walked_cleanly_says_its_level(monkeypatch):
     win = _win()
     monkeypatch.setattr(mw, "GLib", _Idle)
     seen = {}
-    win._measure_done = lambda ch, result: seen.update(result)
-    win._hunt_level = lambda ch: (0.24, None, None)
+    win._measure_done = lambda result: seen.update(result)
+    win._hunt_level = lambda: (0.24, None, None)
 
-    mw.MeasureWindow._measure_worker(win, 0)
+    mw.MeasureWindow._measure_worker(win)
     assert _done(_win(), dict(seen, error=None)) == "FL: level 24%"
 
 
@@ -184,12 +185,12 @@ def _take_that_raises(monkeypatch, exc):
     monkeypatch.setattr(mw, "GLib", _Idle)
     win._level_only = False
     win._take_level = None
-    win._measure_done = lambda ch, result: None
+    win._measure_done = lambda result: None
 
     def take(ch, analyze=None, capture_gain=None):
         raise exc
-    win.session.take = take
-    mw.MeasureWindow._measure_worker(win, 0)
+    win.session.capture = take
+    mw.MeasureWindow._measure_worker(win)
 
 
 def test_a_cancelled_take_says_nothing_on_the_console(monkeypatch, capsys):
@@ -244,7 +245,7 @@ def test_the_walk_keeps_its_rungs_until_it_ends(monkeypatch):
                         lambda *a, **k: (0.15, None, None))
     win._map_live = lambda r: setattr(win, "_map_partial", list(r))
     win._walk_live = True
-    mw.MeasureWindow._walk_map(win, 0, lambda *a: None, 0.12, None)
+    mw.MeasureWindow._walk_map(win, lambda *a: None, 0.12, None)
     # the worker has returned and the walk is still on: a frame drawn
     # now sees the rungs it saw a moment ago
     assert win._walk_live and win._map_partial == rungs
@@ -278,7 +279,7 @@ def test_a_resumed_search_keeps_the_steps_it_replayed(monkeypatch):
     win._walk_keep = None
     win._walk_replay = [{"step": 1, "level": 0.15, "peak_dbfs": -17.0},
                         {"step": 2, "level": 0.17, "peak_dbfs": -14.0}]
-    mw.MeasureWindow._hunt_level(win, 0)
+    mw.MeasureWindow._hunt_level(win)
     assert seen["replay"] == win._walk_replay
     assert [p["step"] for p in win._walk_probes] == [1, 2, 3]
     assert win._walk_settled == 0.19

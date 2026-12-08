@@ -43,6 +43,7 @@ def mw(monkeypatch):
 
 def _win(mw, store, ch_keys, cols, width=2):
     w = _Obj()
+    w._busy = False
     w.mic_store = store
     w.ch_keys = list(ch_keys)
     w.mic_cols = list(cols)

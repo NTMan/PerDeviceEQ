@@ -1035,7 +1035,7 @@ def map_window(rungs, partial=None, pick=2, probes=None):
     f._ladder_split = 0
     f._map_partial = rungs[:partial] if partial is not None else []
     f._walk_live = partial is not None
-    f._walk_ch = 0
+    f._walk_ch = "FL"
     f.parent = types.SimpleNamespace(
         store=types.SimpleNamespace(get=lambda _p: prof))
     return f
@@ -1349,7 +1349,7 @@ def test_a_walk_is_shown_on_its_own_channel_only():
     f._map_pick = None
     f._rebuild_ack = True
     f._arm_walk(True)
-    assert f._walk_ch == 1
+    assert f._walk_ch == "FR"
 
 
 def _mid(f, i):

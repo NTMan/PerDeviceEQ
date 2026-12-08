@@ -158,7 +158,10 @@ def test_a_run_holds_its_target_from_the_press_to_the_end(monkeypatch):
         mic_of={1: 0}, _sink_gone=False, _mic_gone=False,
         _run_target=None)
     w._map_rungs = lambda: []
-    w._measure_worker = lambda ch: None
+    w._measure_worker = lambda: None
+    w._selected_source = lambda: {}
+    w.cal = {}
+    w._source_info = lambda: {}
     w._ensure_session = lambda *a, **k: True
     w._arm_walk = lambda level_only: None
     w._set_row_sensitive = lambda on: seen.append((on, w._run_target))
@@ -168,7 +171,7 @@ def test_a_run_holds_its_target_from_the_press_to_the_end(monkeypatch):
     M._start_measure(w, 1)
     assert w._busy
     assert w._run_output == "AUX6"
-    M._measure_done(w, 1, {"error": sweep_io.MeasureCancelled(),
+    M._measure_done(w, {"error": sweep_io.MeasureCancelled(),
                            "word": None})
     assert w._run_output is None
     assert seen == [(False, "FR"), (True, None)], (

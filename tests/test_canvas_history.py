@@ -1,6 +1,5 @@
 """Measure's recording actions, using the real editor and profile files."""
 from copy import deepcopy
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -34,18 +33,18 @@ def _record(m, number):
                         0.3, 60., -10., 0, 0, None, capture_channel=0,
                         capture_gain=(0.1, "hardware"), output_channel="AUX5",
                         hohd_db=np.full_like(f, -80.))
-    m.session.adopt_take("FL", rec)
-    m._measure_done(0, dict(error=None, outcome=SimpleNamespace(kind="take", take=rec)))
+    m._run_cal, m._run_info = m.cal.get(0), m._source_info()
+    m._measure_done(dict(error=None, capture=(rec, None, [])))
 
 
 def _map(m, v, stop=False, error=None):
     m._busy = m._walk_live = True
     m._run_target, m._run_output, m._run_col = "FL", "FL", 0
     m._stop_asked = stop
-    m._walk_ch, m._walk_settled = 0, v
+    m._walk_ch, m._walk_settled = "FL", v
     mag = [0.] * len(m.session.freqs)
     m._walk_probes = [{"level": v, "step": 1, "mag_db": mag}]
-    m._measure_done(0, dict(error=error, level=v, found={"level": v},
+    m._measure_done(dict(error=error, level=v, found={"level": v},
                             rungs=[{"level": v, "mag_db": mag, "stopped_by": "knob"}]))
 
 
@@ -201,7 +200,7 @@ def test_worker_publishes_once_and_redo_never_plays(ready, monkeypatch):
         m._level_only, m._stop_asked, m._walk_why = True, False, None
         m._arm_walk(True)
         m._busy = True
-        m._measure_worker(0)
+        m._measure_worker()
         assert w._history.peek(False) is before
         while m._busy:
             history.GLib.MainContext.default().iteration(True)
@@ -341,3 +340,121 @@ def test_large_graphs_follow_targets_across_delete_and_undo(ready):
     w._undo()
     assert m._big[right][0] is other and other.get_title() == "FR · take 1 of 1"
     assert m.session.takes_of("FR")[0] is rec
+
+
+def _pause_run(m, monkeypatch, walk=False):
+    """Stop just before the worker reads its inputs, with the real UI live."""
+    from threading import Event
+    m._add_pair("FR")
+    m._select_channel(1)
+    m.mic_inputs.checks[1].set_active(True)
+    m.mic_inputs.assign_buttons["FR"].emit("clicked")
+    m.mic_inputs.tabs.widget("AUX0").set_active(True)
+    m.mic_inputs.assign_buttons["FL"].emit("clicked")
+    m.vol_spin.set_value(20)
+    m._loud_ack = True
+    monkeypatch.setattr(m, "_ensure_session", lambda: True)
+    monkeypatch.setattr(m, "_assert_capture_gain", lambda: None)
+    worker = m._measure_worker
+    paused = Event()
+    monkeypatch.setattr(m, "_measure_worker", paused.set)
+    m._start_measure(1, level_only=walk)
+    assert paused.wait(2) and m._busy and m._run_col == 1
+    assert not m.mic_group.is_sensitive() and not m.source_dd.is_sensitive()
+    assert not m.routing.panel.is_sensitive() and not m._via_picker.is_sensitive()
+    assert not m._del_btn.is_sensitive() and not m.vol_spin.is_sensitive()
+    assert m.tabs.widget("FL").is_sensitive() and m._add_btn.is_sensitive()
+    m._del_pair()
+    m._point_col(0, ["FR"])
+    m._undeclare_col(1)
+    assert m.ch_keys == ["FL", "FR"] and m.mic_of[1] == 1
+    m.tabs.widget("FL").set_active(True)
+    assert m._del_btn.is_sensitive() and m._selected_ch == 0
+    return worker
+
+
+def _finish_run(m, worker):
+    worker()
+    while m._busy:
+        history.GLib.MainContext.default().iteration(True)
+    assert m.mic_group.is_sensitive() and m.routing.panel.is_sensitive()
+
+
+@pytest.mark.parametrize("confirm_first", [False, True])
+def test_delete_left_during_right_capture(ready, monkeypatch, confirm_first):
+    m, w = ready, ready.parent
+    _record(m, 1)
+    session = m.session
+    worker = _pause_run(m, monkeypatch)
+    original = deepcopy(w.store.get("b"))
+    m._del_btn.emit("clicked")
+    rec = ms.TakeRecord(2, "FR", session.freqs, np.zeros_like(session.freqs),
+                        0.3, 60., -10., 0, 0, None, capture_channel=1, output_channel="FR")
+    heard = []
+
+    def capture(key, analyze, capture_gain):
+        heard.append((key, analyze, session.cfg.play_map[key]))
+        return rec, None, []
+
+    monkeypatch.setattr(session, "capture", capture)
+    if confirm_first:
+        history._answer_target(m, "delete", "1 take")
+        assert m.ch_keys == ["FR"] and m.session is session
+    _finish_run(m, worker)
+    if not confirm_first:
+        history._answer_target(m, "delete", "1 take")
+    assert heard == [("FR", 1, "FR")]
+    assert m.session is session and m.ch_keys == ["FR"]
+    canvas = w.store.get("b")["measurement"]
+    assert [t["channel"] for t in canvas["takes"]] == ["FR"]
+    assert canvas["takes"][0]["session"] in canvas["sessions"]
+    w._undo()
+    w._undo()
+    assert w.store.get("b") == original
+    w._redo()
+    w._redo()
+    assert w.store.get("b")["measurement"] == canvas
+
+
+def test_trash_and_add_during_level_walk(ready, monkeypatch):
+    m, w = ready, ready.parent
+    session = m.session
+    _record(m, 1)
+    _map(m, 0.21)
+    worker = _pause_run(m, monkeypatch, walk=True)
+    assert m._delete_map.is_sensitive()
+    m._delete_map.emit("clicked")
+    assert not m._map_rungs()
+    m._make_discard_cb("FL", 1)(None)
+    assert not session.takes_of("FL") and not w.store.get("b")["measurement"]["takes"]
+    assert not m.undo_btn.is_sensitive()
+    m._del_pair()
+    m._add_pair("FC")
+    assert m.session is session and m.ch_keys == ["FR", "FC"]
+    assert m._walk_here() and m.tabs.selected == "FR"
+    m.tabs.widget("FC").set_active(True)
+    assert not m._walk_here() and m.tabs.selected == "FC"
+    heard = []
+    monkeypatch.setattr(session, "prepare_sweep", lambda key: (1, "FR"))
+    monkeypatch.setattr(session, "_channel_map", lambda key: session.cfg.play_map[key])
+
+    def hunt(*a, **kw):
+        heard.append((kw["analyze"], kw["play_map"]))
+        return 0.25, []
+
+    def walk(*a, **kw):
+        heard.append((kw["analyze"], kw["play_map"]))
+        return [{"level": 0.3, "mag_db": [0.] * len(session.freqs), "stopped_by": "knob"}]
+
+    monkeypatch.setattr(level_run, "hunt", hunt)
+    monkeypatch.setattr(level_run, "headroom_map", walk)
+    _finish_run(m, worker)
+    assert heard == [(1, "FR"), (1, "FR")]
+    assert m.tabs.selected == "FC" and m.session is session
+    conditions = w.store.get("b")["passport"]["FR"]["conditions"]
+    assert conditions["capture_channel"] == 1 and conditions["output_channel"] == "FR"
+    for label in ("Record Level Map (FR)", "Add Target FC", "Delete Target FL",
+                  "Delete Take 1 (FL)", "Delete Level Map (FL)"):
+        assert label in m.undo_btn.get_tooltip_text()
+        w._undo()
+    assert len(session.takes_of("FL")) == 1

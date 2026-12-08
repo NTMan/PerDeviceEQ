@@ -58,6 +58,7 @@ def _window(monkeypatch, fader=10, stopped=False):
         (col, round(cubic, 4)))
     for name in ("_knee_key", "_apply_knee", "_column_cubics"):
         setattr(w, name, getattr(M, name).__get__(w))
+    w._finish_knee = M._finish_knee.__get__(w)
     w._gain_back = lambda src, col: M._gain_back(w, src, col)
     return w
 

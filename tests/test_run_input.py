@@ -44,7 +44,7 @@ def _strip_window(run_target=None, run_col=None, mic_col=0):
     w = types.SimpleNamespace(
         mic_cols=[0, 1], mic_col=mic_col, mic_ch=2, _mic_gone=False,
         ch_keys=["FL", "FR"], mic_of={0: 0},
-        _run_target=run_target, _run_col=run_col)
+        _run_target=run_target, _run_col=run_col, _busy=run_col is not None)
     w._mic_labels = lambda: ["IN 1", "IN 2"]
     w._meter_fraction = lambda c: 0.0
     _real(w, "_measuring", "_listening", "_can_toggle_input", "_takes_of_col")
@@ -53,10 +53,10 @@ def _strip_window(run_target=None, run_col=None, mic_col=0):
     return w
 
 
-def test_recording_locks_its_input_and_target_only():
+def test_recording_freezes_the_capture_card():
     row = _strip_window("FL", 0).mic_inputs
     assert not row.checks[0].get_sensitive()
-    assert row.checks[1].get_sensitive()
+    assert not row.checks[1].get_sensitive()
     assert not row.remove_buttons["FL"].get_sensitive()
     assert set(row.assign_buttons) == {"FR"}
     row.checks[0].set_active(False)
@@ -66,7 +66,7 @@ def test_recording_locks_its_input_and_target_only():
 def test_recording_cannot_move_to_another_input():
     row = _strip_window("FL", 0, mic_col=1).mic_inputs
     assert set(row.assign_buttons) == {"FR"}
-    assert row.checks[1].get_sensitive()
+    assert not row.checks[1].get_sensitive()
 
 
 def test_a_second_input_cannot_break_implicit_capture_mid_run():
@@ -75,6 +75,7 @@ def test_a_second_input_cannot_break_implicit_capture_mid_run():
     w.mic_inputs.sync()
     assert not w.mic_inputs.checks[1].get_sensitive()
     w._run_col = w._run_target = None
+    w._busy = False
     w.mic_inputs.refresh_actions()
     assert w.mic_inputs.checks[1].get_sensitive()
 
@@ -173,6 +174,7 @@ def test_a_ladder_holds_its_column_from_the_press_to_the_end(
         setattr(w, name, lambda *a: None)
     M._on_knee(w, None)
     assert w._busy
+    w._finish_knee = M._finish_knee.__get__(w)
     w._gain_back = lambda src, col: None
     M._knee_done(w, {"error": RuntimeError("no capture"), "verdict": None,
                      "walk": None, "src": {"id": 41}, "col": 1})
@@ -194,7 +196,10 @@ def test_a_take_holds_its_column_from_the_press_to_the_end(monkeypatch):
         mic_of={1: 1}, _sink_gone=False, _mic_gone=False,
         _run_target=None, _run_col=None)
     w._map_rungs = lambda: []
-    w._measure_worker = lambda ch: None
+    w._measure_worker = lambda: None
+    w._selected_source = lambda: {}
+    w.cal = {}
+    w._source_info = lambda: {}
     w._ensure_session = lambda *a, **k: True
     w._arm_walk = lambda level_only: None
     w._set_row_sensitive = lambda on: seen.append((on, w._run_col))
@@ -203,7 +208,7 @@ def test_a_take_holds_its_column_from_the_press_to_the_end(monkeypatch):
         setattr(w, name, lambda *a: None)
     M._start_measure(w, 1)
     assert w._run_output == "AUX6"
-    M._measure_done(w, 1, {"error": mw.sweep_io.MeasureCancelled(),
+    M._measure_done(w, {"error": mw.sweep_io.MeasureCancelled(),
                            "word": None})
     assert w._run_output is None
     assert seen == [(False, 1), (True, None)], (

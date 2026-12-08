@@ -133,11 +133,9 @@ class MicInputs(Adw.PreferencesRow):
         w = self.window
         for col, check in self.checks.items():
             check.set_sensitive(w._can_toggle_input(col))
-        # A gain search reports its result to the editor it started in.
-        searching = w._run_col is not None and w._run_target is None
-        self.captures.set_sensitive(not searching)
-        self.tabs.set_sensitive(not searching)
-        self.more.set_sensitive(not searching)
+        self.captures.set_sensitive(not w._busy)
+        self.tabs.set_sensitive(not w._busy)
+        self.more.set_sensitive(not w._busy)
         self.assign.popdown()
         multiple = len(w.mic_cols) > 1
         self.captures.set_visible(multiple)
@@ -188,7 +186,7 @@ class MicInputs(Adw.PreferencesRow):
         buttons = self.remove_buttons if dest is None else self.assign_buttons
         if (self is not w.mic_inputs or buttons.get(key) is not button
                 or not self.captures.get_sensitive()
-                or w._mic_gone or w._measuring(key) or key not in w.ch_keys
+                or w._mic_gone or w._busy or key not in w.ch_keys
                 or w.mic_of.get(w.ch_keys.index(key)) != src):
             return
         self.assign.popdown()

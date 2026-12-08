@@ -928,6 +928,17 @@ class MeasureSession:
         `capture_gain` is what the caller put that column at before
         calling in, [cubic, kind]; without it the session reads the
         gain off the graph."""
+        rec, samples, notes = self.capture(channel, analyze, capture_gain)
+        self.add_capture(rec, samples)
+        return TakeOutcome("take", take=rec,
+                           spread_db=self.spread_db(channel), notes=notes)
+
+    def add_capture(self, rec, samples):
+        """Publish a finished capture on the thread that owns the takes."""
+        self._takes.setdefault(rec.channel, []).append((rec, samples))
+
+    def capture(self, channel, analyze=None, capture_gain=None):
+        """Play and analyse a sweep without changing the visible take list."""
         cfg = self.cfg
         a = channel if analyze is None else analyze
         if not 0 <= a < cfg.channels:
@@ -1075,9 +1086,7 @@ class MeasureSession:
         bound = mb.thd_bound_note(rec)
         if bound:
             notes.append(bound)
-        self._takes.setdefault(channel, []).append((rec, chan))
-        return TakeOutcome("take", take=rec,
-                           spread_db=self.spread_db(channel), notes=notes)
+        return rec, chan, notes
 
     def _quick_snr(self, chan):
         """Fast per-take (snr, noise_dbfs) so a noisy room is caught

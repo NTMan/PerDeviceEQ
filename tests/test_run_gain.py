@@ -27,7 +27,7 @@ def _window(routes):
     w = types.SimpleNamespace()
     src = {"id": 41, "name": "mic", "gains": [0.1, 0.5],
            "routes": routes}
-    w._selected_source = lambda: src
+    w._run_source = src
     w._take_gain_col = 0
     w._take_gain = 0.3
     w.mic_col = 0
@@ -106,16 +106,16 @@ def test_a_take_is_told_the_gain_of_the_column_that_hears_it(monkeypatch):
     monkeypatch.setattr(mw, "GLib", _Idle)
     w = types.SimpleNamespace(
         ch_keys=["FL", "FR"],
-        mic_of={0: 0, 1: 1}, _level_only=False, _take_level=0.2,
+        _run_target="FR", _run_col=1, _level_only=False, _take_level=0.2,
         _run_gains=[0.1, 0.5], _gain_kind="hardware",
         _assert_entry_route=lambda: None,
         _assert_capture_gain=lambda: None,
-        _measure_done=lambda ch, result: None,
+        _measure_done=lambda result: None,
         session=types.SimpleNamespace(set_level=lambda v: None,
-                                      take=take))
+                                      capture=take))
     w._run_gain = lambda col: M._run_gain(w, col)
     w._key_of = lambda ch: M._key_of(w, ch)
-    M._measure_worker(w, 1)
+    M._measure_worker(w)
     assert told == [[0.5, "hardware"]], (
         "the take was told %r, the pre-flight put column 1 at 50%%"
         % told)
