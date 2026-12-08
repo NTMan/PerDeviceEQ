@@ -924,7 +924,7 @@ MAP_METHODS = ("_map_rungs", "_arm_walk", "_map_steps", "_ladder_probes",
                "_ladder_rows", "_draw_ladder", "_ladder_record",
                "_ladder_first", "_ladder_k", "_pick_rung", "_pick_step",
                "_on_ladder_pick", "_map_output_changed", "_ladder_verdict",
-               "_show_ladder_heading", "_wrapped",
+               "_show_ladder_heading", "_key_of", "_wrapped",
                "_walk_here", "_sync_level_fader")
 
 

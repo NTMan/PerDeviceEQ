@@ -63,6 +63,8 @@ def _win(keys, edit_pid=None, profiles=None, takes=()):
     w.parent = _Obj()
     w.parent.store = _Store(profiles)
     w.parent._record_profile_edit = lambda *args: None
+    w.asked = []
+    w.parent._confirm_target = lambda key, owner: w.asked.append((key, owner))
     w._commit_name = lambda: None
     w._edit_target = mw.MeasureWindow._edit_target.__get__(w)
     w._show_targets = mw.MeasureWindow._show_targets.__get__(w)
@@ -123,28 +125,31 @@ def test_an_edited_profile_loses_that_side_and_keeps_the_rest():
     assert w.parent.store.pinned == []
 
 
-def test_a_target_with_takes_is_not_removed():
+def test_takes_need_confirmation():
     """The one thing in this window nobody can make again by
     clicking."""
     w = _win(["FL", "FR"], takes=("take-1",))
     _del(w)
+    assert w.asked == [("FR", w)]
     assert w.ch_keys == ["FL", "FR"]
     assert w.parent.store.saved == []
 
 
-def test_a_target_carrying_bands_is_not_removed():
+def test_hidden_bands_need_confirmation():
     prof = {"id": "p1", "ch_keys": ["FL", "FR"],
             "channels": {"FR": {"bands": [{"f": 100}]}}}
     w = _win(["FL", "FR"], edit_pid="p1", profiles={"p1": prof})
     _del(w)
+    assert w.asked == [("FR", w)]
     assert w.ch_keys == ["FL", "FR"]
     assert w.parent.store.saved == []
 
 
-def test_a_level_map_without_takes_keeps_its_target():
+def test_a_level_map_without_takes_needs_confirmation():
     profile = {"ch_keys": ["FL", "FR"], "channels": {"FR": {"bands": []}},
                "passport": {"FR": {"rungs": [{"level": .2}]}}}
     w = _win(["FL", "FR"], edit_pid="p1", profiles={"p1": profile})
     _del(w)
+    assert w.asked == [("FR", w)]
     assert w.ch_keys == ["FL", "FR"]
     assert not w.parent.store.saved

@@ -51,7 +51,7 @@ from .config import (APP_ID, BYPASS_KEY, BYPASS_ON, CLEAN_ID,
                      load_ui_state, save_ui_state,
                      UI_FILE_CANDIDATES, read_state)
 from . import level_strip
-from .canvas_history import LevelMapEdit, TakeEdit
+from .canvas_history import LevelMapEdit, TakeEdit, TargetDeletion
 from .routing import RoutingCard
 from .peq_view import CollapsibleCard, PeqView
 from .preferences import PreferenceLayers
@@ -2521,31 +2521,93 @@ class EqWindow(Adw.ApplicationWindow):
         self.slots[key] = _new_slot()
         self._commit_targets(key, "Add Target %s" % key)
 
-    def _can_remove_target(self):
-        key = self.cur_ch
-        if not key:
-            return False
-        slot = self.slots[key]
-        if slot["bands"] or slot.get("balance"):
-            return False
-        return not level_run.has_measurements(self.store.get(self.current_pid), key)
-
     def _dress_remove_target(self):
-        empty = self._can_remove_target()
-        self._target_del.set_sensitive(empty)
-        self._target_del.set_tooltip_text(
-            "Remove this target" if empty else "Only empty targets can be removed")
+        self._target_del.set_sensitive(bool(self.cur_ch))
+        self._target_del.set_tooltip_text("Delete target %s" % self.cur_ch
+                                          if self.cur_ch else "No target selected")
 
     def _remove_target(self):
-        if not self._can_remove_target():
+        if not self.cur_ch:
             return
         self._land_save()
+        profile = self.store.get(self.current_pid)
+        slot = (profile.get("channels") or {}).get(self.cur_ch) or {}
+        if (slot.get("bands") or slot.get("balance")
+                or level_run.has_measurements(profile, self.cur_ch)):
+            self._confirm_target(self.cur_ch)
+            return
         index = self.ch_keys.index(self.cur_ch)
         self.ch_keys.pop(index)
         del self.slots[self.cur_ch]
         remaining = self.ch_keys
         key = remaining[min(index, len(remaining) - 1)] if remaining else ""
         self._commit_targets(key, "Delete Target %s" % self.cur_ch)
+
+    def _confirm_target(self, key, measure=None):
+        """Both editors disclose the same losses, including hidden ones."""
+        owner = measure or self
+        pid = measure.edit_pid if measure else self.current_pid
+        profile = self.store.get(pid)
+        records = ()
+        if measure and measure.session is not None:
+            records = tuple((measure._canvas_ids.get((key, r.id)), r)
+                            for r in measure.session.takes_of(key))
+            if any(cid is None for cid, _ in records):
+                measure._error("This target has an unsaved take. Deleting it would "
+                               "prevent Undo from restoring that take after Measure closes.")
+                return
+        change = TargetDeletion.prepare(profile, owner.ch_keys, key, records)
+        builtin = not self._editable(pid)
+        dlg = Adw.AlertDialog(heading="Delete target %s?" % key,
+                              body=change.description(self._display_name(profile), builtin))
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("delete", "Delete")
+        dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_default_response("cancel")
+        dlg.set_close_response("cancel")
+
+        def respond(_dialog, response):
+            if (response != "delete" or self.store.get(pid) is not profile
+                    or not change.still_matches(profile)):
+                return
+            # A device change or the end of a session can outlive the
+            # question. Never apply consent to another target or profile.
+            if measure:
+                if (measure is not self._measure_win or measure._busy
+                        or measure.edit_pid != pid
+                        or measure._key_of(measure._selected_ch) != key):
+                    return
+            elif self.current_pid != pid or self.cur_ch != key or self._measure_win:
+                return
+            body = change.apply(profile, True)
+            try:
+                if builtin:
+                    body.pop("id")
+                    body["name"] = self._unique_name(self._display_name(profile) + " (custom)")
+                saved = self.store.save_user(body)
+            except OSError as e:
+                self._profile_save_error(owner, e)
+                return
+            if builtin:
+                self.favorites.add(saved)
+                _save_favorites(self.favorites)
+                self._load_profile(saved, change=self._creation(saved))
+                return
+            self._push_history("Delete Target " + key, change)
+            if measure:
+                measure._show_profile_edit(change)
+            self._refresh_edited_profile(change)
+
+        dlg.connect("response", respond)
+        dlg.present(owner)
+
+    @staticmethod
+    def _profile_save_error(owner, error):
+        dlg = Adw.AlertDialog(heading="Could not save profile", body=str(error))
+        dlg.add_response("close", "Close")
+        dlg.set_default_response("close")
+        dlg.set_close_response("close")
+        dlg.present(owner)
 
     def _commit_targets(self, key, step):
         """Adding or removing even an empty target can change playback."""
@@ -2916,8 +2978,16 @@ class EqWindow(Adw.ApplicationWindow):
         if not self._editable(pid):
             return
         body = change.apply(self.store.get(pid), redo)
-        self.store.save_user(body)
         measure = self._measure_win
+        try:
+            self.store.save_user(body)
+        except OSError as e:
+            # The write failed before the editors moved. Keep the step
+            # on its original stack so the same action can be retried.
+            self._history.move(not redo)
+            self._history.baseline = self._snapshot()
+            self._profile_save_error(measure or self, e)
+            return
         if isinstance(change, (TakeCalibration, TakeEdit, LevelMapEdit)):
             if isinstance(change, LevelMapEdit) and change.level:
                 memory = measure.memory if measure is not None else measure_prefs.MeasureMemory()
@@ -2974,6 +3044,10 @@ class EqWindow(Adw.ApplicationWindow):
     def _history_step(self, redo):
         step = self._history.peek(redo)
         change = step.change if step else None
+        if isinstance(change, TargetDeletion):
+            if redo and not change.still_matches(self.store.get(change.pid)):
+                return None
+            return step
         if not isinstance(change, ProfileEdit) or not change.target:
             return step
         # A take or a level walk may have landed since Add. Until that

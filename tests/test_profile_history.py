@@ -1035,8 +1035,9 @@ def test_target_lifetime_and_navigation_are_independent_of_outputs(win):
     assert w.tabs.keys == ["FL", "FR"]
     assert w._target_del.get_sensitive()
     w.tabs.widget("FL").set_active(True)
-    assert not w._target_del.get_sensitive()
+    assert w._target_del.get_sensitive()
     w._remove_target()
+    _answer_target(w, "cancel", "1 filter")
     assert w.tabs.keys == ["FL", "FR"]
     w.tabs.widget("FR").set_active(True)
     w._target_del.emit("clicked")
@@ -1050,21 +1051,104 @@ def test_target_lifetime_and_navigation_are_independent_of_outputs(win):
     assert w.tabs.keys == ["FL"] and w.store.pins_for("one") == {"FR": None}
 
 
-def test_no_accidental_removal_of_balance_take_or_level_map(win):
+def _answer_target(owner, response, *words):
+    dialog = owner.get_visible_dialog()
+    assert dialog.get_default_response() == dialog.get_close_response() == "cancel"
+    assert dialog.get_response_appearance("delete") == Adw.ResponseAppearance.DESTRUCTIVE
+    for word in words:
+        assert word in dialog.get_body().replace("\u00a0", " ")
+    dialog.emit("response", response)
+    dialog.close()
+
+
+@pytest.mark.parametrize("kind,word", [("balance", "-1.00 dB"), ("measurement", "1 take"),
+                                        ("passport", "level map")])
+def test_no_accidental_removal_of_balance_take_or_level_map(win, kind, word):
     w = win
     w._add_target("FR")
-    w._on_balance_changed(-1.0)
-    assert not w._target_del.get_sensitive()
-    w._on_balance_changed(0.0)
-    w._land_save()
+    if kind == "balance":
+        w._on_balance_changed(-1.0)   # pending when x is pressed
+    else:
+        p = w.store.get("a")
+        data = ({"takes": [{"channel": "FR", "id": "abc"}]} if kind == "measurement"
+                else {"FR": {"rungs": [{"level": .2}]}})
+        w.store.save_user(dict(p, **{kind: data}))
     assert w._target_del.get_sensitive()
-    p = w.store.get("a")
-    for name, data in (("measurement", {"takes": [{"channel": "FR"}]}),
-                       ("passport", {"FR": {"rungs": [{"level": .2}]}})):
-        p[name] = data
-        w._remove_target()
-        assert w.ch_keys == ["FL", "FR"]
-        del p[name]
+    w._remove_target()
+    _answer_target(w, "cancel", word, "FL correction", "all assigned outputs")
+    assert w.ch_keys == ["FL", "FR"]
+    _tips(w, "Change Balance (FR)" if kind == "balance" else "Add Target FR")
+
+
+def test_target_deletion_preserves_routing_and_updates_the_playing_graph(win):
+    w = win
+    w.sinks[0]["channels"] = ["FL", "FR", "SL", "AUX1"]
+    w.store.pin_channel("one", "SL", None)
+    w.store.pin_channel("one", "AUX1", "FR")
+    w.store.save_user({"id": "a", "name": "A", "ch_keys": ["FL", "FR"],
+                       "channels": {"FL": {"bands": _bands(2)},
+                                    "FR": {"bands": _bands(3), "balance": -0.75}}})
+    w._load_profile("a")
+    original, pins = w.store.get("a"), dict(w.store.pins_for("one"))
+    w._on_tab_pick("FR")
+    w._target_del.emit("clicked")
+    assert w.get_visible_dialog().get_heading() == "Delete target FR?"
+    _answer_target(w, "delete", "1 filter", "-0.75 dB", "FL correction")
+    _tips(w, "Delete Target FR")
+    assert w.tabs.keys == ["FL"] and w._held()["one"][1] == ["FL", "FL", None, "FL"]
+    assert w.graphs["one"].count("gain = 2") == 3
+    w._undo()
+    assert w.tabs.keys == ["FL", "FR"] and profiles.ProfileStore().get("a") == original
+    assert w._held()["one"][1] == ["FL", "FR", None, "FR"]
+    w._redo()
+    assert w.tabs.keys == ["FL"] and w.store.pins_for("one") == pins
+    assert w.get_visible_dialog() is None
+
+
+def test_last_target_deletion_keeps_the_profile_and_undo_restores_the_fit(win):
+    w = win
+    old = w.store.get("a")
+    w.store.save_user(dict(old, fit={"edited": False, "output_sha256": profiles.playback_sha256(old)}))
+    before = w.store.get("a")
+    w._remove_target()
+    assert "all assigned outputs" not in w.get_visible_dialog().get_body()
+    _answer_target(w, "delete", "no targets left")
+    assert w.current_pid == "a" and not w.tabs.keys and not w._target_del.get_sensitive()
+    assert w.store.get("a")["fit"]["edited"]
+    w._undo()
+    assert w.tabs.keys == ["FL"] and w.store.get("a") == before
+    w._redo()
+    assert not w.ch_keys and not w.store.get("a")["channels"]
+
+
+def test_cancel_on_a_builtin_does_not_create_a_copy(win):
+    w = win
+    factory = w.store.profiles["factory"] = dict(w.store.get("a"), id="factory",
+                                                   builtin=True, path=None)
+    w._load_profile("factory")
+    saved = set(w.store.profiles)
+    w._remove_target()
+    _answer_target(w, "cancel", "custom copy")
+    assert set(w.store.profiles) == saved
+    _tips(w)
+    w._remove_target()
+    _answer_target(w, "delete", "custom copy")
+    pid = w.current_pid
+    assert w._editable(pid) and not w.tabs.keys and w.store.get("factory") == factory
+    w._undo()
+    assert not w.store.has(pid) and w.current_pid == "factory" and w.tabs.keys == ["FL"]
+    w._redo()
+    assert w.current_pid == pid and not w.tabs.keys
+
+
+def test_confirmation_cannot_follow_a_profile_switch(win):
+    w = win
+    before = w.store.get("a")
+    w._remove_target()
+    w._load_profile(gui.CLEAN_ID)
+    _answer_target(w, "delete", "1 filter")
+    assert w.store.get("a") == before and not w.ch_keys
+    _tips(w)
 
 
 def test_route_changes_leave_default_and_profile_history_alone(win):
@@ -1746,3 +1830,38 @@ def test_volume_keeps_the_graphs_loss_above_the_last_rung(win, monkeypatch):
     assert start[0] == "loss" and start[1] == pytest.approx(.515, abs=.001)
     assert start[2] == .656
     assert overlap == ("both", .656, 1.)
+
+
+def test_target_redo_never_discards_unconfirmed_measurements(win):
+    w = win
+    w._remove_target()
+    _answer_target(w, "delete", "1 filter")
+    w._undo()
+    passport = {"FL": {"rungs": [{"level": 0.2}]}}
+    w.store.save_user(dict(w.store.get("a"), passport=passport))
+    w._redo()
+    assert w.tabs.keys == ["FL"] and w.store.get("a")["passport"] == passport
+
+
+def test_failed_target_write_keeps_the_step_available(win, monkeypatch):
+    w = win
+    errors = []
+
+    def fail(_):
+        raise OSError("disk full")
+    monkeypatch.setattr(w, "_profile_save_error", lambda owner, e: errors.append(str(e)))
+    with monkeypatch.context() as patch:
+        patch.setattr(w.store, "save_user", fail)
+        w._remove_target()
+        _answer_target(w, "delete", "1 filter")
+    assert w.tabs.keys == ["FL"]
+    _tips(w)
+    w._remove_target()
+    _answer_target(w, "delete", "1 filter")
+    with monkeypatch.context() as patch:
+        patch.setattr(w.store, "save_user", fail)
+        w._undo()
+    assert not w.tabs.keys and errors == ["disk full", "disk full"]
+    _tips(w, "Delete Target FL")
+    w._undo()
+    assert w.tabs.keys == ["FL"] and w.bands[0].gain == 1

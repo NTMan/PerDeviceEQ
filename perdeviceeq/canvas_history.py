@@ -4,7 +4,7 @@ record and its dependencies. No audio buffers or copies of other takes.
 from dataclasses import dataclass
 
 from . import level_run
-from .profiles import ProfileEdit
+from .profiles import ProfileEdit, editor_body
 
 
 @dataclass(frozen=True)
@@ -130,3 +130,97 @@ class LevelMapEdit:
                 else:
                     block[self.key] = rungs
         return dict(profile, measurement=m, passport=book)
+
+
+@dataclass(frozen=True)
+class TargetDeletion(ProfileEdit):
+    """One destructive edit, including the measurements behind the tab.
+
+    Keep positions in the interleaved take list and only the sittings
+    losing their last take. Calibration points belong to the library.
+    """
+    takes: tuple = ()
+    sessions: tuple = ()
+    level_map: LevelMapEdit = None
+    records: tuple = ()
+
+    @classmethod
+    def prepare(cls, profile, keys, key, records=()):
+        channels = dict(profile.get("channels") or {})
+        channels.pop(key, None)
+        remaining = [k for k in keys if k != key]
+        # Removing a correction is a hand edit. In particular, closing
+        # Measure must not silently refit the remaining channels.
+        body = editor_body(dict(profile, ch_keys=remaining, channels=channels),
+                           profile, complete=True)
+        edit = ProfileEdit.between(profile, body, ("ch_keys", "fit"), key)
+        level_map = LevelMapEdit.delete(profile, key)
+        canvas = level_map.apply(profile, True)["measurement"]
+        takes = canvas.get("takes") or []
+        removed = tuple((i, t) for i, t in enumerate(takes) if t.get("channel") == key)
+        emptied = ({t.get("session") for _, t in removed} -
+                   {t.get("session") for t in takes if t.get("channel") != key})
+        sessions = tuple((sid, s) for sid, s in (canvas.get("sessions") or {}).items()
+                         if sid in emptied and not s.get("headroom"))
+        return cls(edit.pid, edit.before, edit.after, key, removed, sessions,
+                   level_map, records)
+
+    def apply(self, profile, redo):
+        body = super().apply(profile, redo)
+        # Strip old map copies before dropping sessions, and put the
+        # sessions back before restoring their maps.
+        if redo:
+            body = self.level_map.apply(body, True)
+        canvas = dict(body.get("measurement") or {})
+        if self.takes:
+            takes = list(canvas.get("takes") or [])
+            if redo:
+                takes = [t for t in takes if t.get("channel") != self.target]
+            else:
+                for index, take in self.takes:
+                    takes.insert(index, take)
+            canvas["takes"] = takes
+        if self.sessions:
+            sessions = canvas["sessions"] = dict(canvas.get("sessions") or {})
+            for sid, session in self.sessions:
+                if redo:
+                    sessions.pop(sid, None)
+                else:
+                    sessions[sid] = session
+        body["measurement"] = canvas
+        return body if redo else self.level_map.apply(body, False)
+
+    def still_matches(self, profile):
+        """Redo only covers the data named in the original confirmation."""
+        current = profile.get("measurement") or {}
+        takes = [t for t in current.get("takes") or [] if t.get("channel") == self.target]
+        return ((profile.get("channels") or {}).get(self.target) == self.before["channels"]
+                and takes == [t for _, t in self.takes]
+                and LevelMapEdit.delete(profile, self.target) == self.level_map)
+
+    def description(self, name, builtin=False):
+        slot = self.before["channels"] or {}
+        losses = []
+        bands = len(slot.get("bands") or [])
+        if bands:
+            losses.append("1 filter" if bands == 1 else "%d filters" % bands)
+        if slot.get("balance"):
+            losses.append("a balance adjustment (%+.2f\u00a0dB)" % slot["balance"])
+        count = len(self.takes)
+        if count:
+            losses.append("1 take" if count == 1 else "%d takes" % count)
+        if self.level_map.before or self.level_map.legacy:
+            losses.append("the level map")
+        items = ", ".join(losses[:-1]) + " and " + losses[-1] if len(losses) > 1 else losses[0]
+        if builtin:
+            lines = ["A custom copy of “%s” will be created without %s. "
+                     "The original will stay unchanged." % (name, items)]
+        else:
+            lines = ["This will delete %s from “%s”." % (items, name)]
+        remaining = self.after["ch_keys"]
+        if len(remaining) == 1:
+            lines.append("The %s correction will apply to all assigned outputs." % remaining[0])
+        elif not remaining:
+            lines.append("The profile will have no targets left.")
+        lines.append("You can undo this deletion.")
+        return "\n\n".join(lines)

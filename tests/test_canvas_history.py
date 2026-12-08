@@ -230,3 +230,114 @@ def test_failed_delete_keeps_the_live_take(ready, monkeypatch):
     assert w.store.get("b") == original
     assert m.session.takes_of("FL")[0].id == 1 and ("FL", 1) in m._canvas_ids
     history._tips(w, "Record Take 1 (FL)")
+
+
+def test_delete_measured_target_is_one_step_in_both_windows(ready, tmp_path):
+    m, w = ready, ready.parent
+    m._add_pair("FR")
+    m._select_channel(0)
+    file = tmp_path / "mic.txt"
+    file.write_text("20 1\n1000 0\n20000 -1\n")
+    m.cal[0] = str(file)
+    _map(m, 0.24)
+    _record(m, 1)
+    _record(m, 2)
+    profile = deepcopy(w.store.get("b"))
+    profile["channels"]["FL"] = {"bands": history._bands(3) * 8, "balance": -0.86}
+    w.store.save_user(profile)
+    before = deepcopy(w.store.get("b"))
+    ids = dict(m._canvas_ids)
+    session, graphs = m.session, dict(w.graphs)
+    file.unlink()
+    m._del_btn.emit("clicked")
+    history._answer_target(m, "cancel", "8 filters", "-0.86 dB", "2 takes",
+                           "level map", "FR correction", "all assigned outputs")
+    history._tips(w, "Record Take 2 (FL)")
+    assert w.store.get("b") == before
+    m._del_pair()
+    history._answer_target(m, "delete", "8 filters", "2 takes")
+    history._tips(w, "Delete Target FL")
+    after = deepcopy(w.store.get("b"))
+    assert m.tabs.keys == ["FR"] and not m.session.takes_of("FL")
+    assert not after["measurement"]["takes"] and not after["measurement"]["sessions"]
+    assert not level_run.maps_of(after) and not m._canvas_ids and not m.session._headroom
+    assert list(after["channels"]) == ["FR"]
+    m.undo_btn.emit("clicked")
+    history._tips(w, "Record Take 2 (FL)", "Delete Target FL")
+    assert m.tabs.keys == ["FL", "FR"] and m.session is session
+    assert w.store.get("b") == before and m._canvas_ids == ids
+    assert m.session.takes_of("FL")[1].mag_db[0] == 2.001
+    assert m.session._headroom["FL"] == level_run.maps_of(before)["FL"]
+    m.redo_btn.emit("clicked")
+    assert w.store.get("b") == after and not m._canvas_ids
+    history._close_measure(m)
+    w._undo()
+    assert w.current_pid == "a" and w.store.get("b") == before and w.graphs == graphs
+    w._redo()
+    assert w.store.get("b") == after and w.graphs == graphs
+
+
+def test_last_target_in_measure_can_be_recreated_without_old_data(ready):
+    m, w = ready, ready.parent
+    _map(m, 0.21)
+    _record(m, 1)
+    original = deepcopy(w.store.get("b"))
+    m._del_pair()
+    history._answer_target(m, "delete", "no targets left", "1 take", "level map")
+    assert not m.ch_keys and not m._del_btn.get_sensitive()
+    assert m.ladder_title.get_text() == ""
+    m._add_pair("FL")
+    assert not m._map_rungs() and not m.session.takes_of("FL")
+    w._undo()
+    w._undo()
+    assert w.store.get("b") == original and m._delete_map.get_visible()
+    w._undo()
+    assert not m.session.takes_of("FL") and m._map_rungs()
+    w._redo()
+    w._redo()
+    assert not m.ch_keys and "FL" not in m.session._headroom
+
+
+def test_preserve_other_takes_and_map_when_deleting_a_target():
+    from perdeviceeq.canvas_history import TargetDeletion
+    left, right = [{"level": 0.1}], [{"level": 0.2}]
+    sessions = {"both": {"headroom": {"FL": left, "FR": right}},
+                "left": {"headroom": {"FL": left}}, "headroom": {"FL": left, "FR": right}}
+    takes = [{"id": n, "channel": key, "session": "left" if n == 3 else "both"}
+             for n, key in enumerate(("FL", "FR", "FR", "FL", "FR"))]
+    p = {"id": "p", "ch_keys": ["FL", "FR", "FC"],
+         "channels": {key: {"bands": []} for key in ["FL", "FR", "FC"]},
+         "measurement": {"takes": takes, "sessions": sessions},
+         "passport": {"FL": {"rungs": [{"level": 0.4}]}, "FR": {"rungs": right}}}
+    before = deepcopy(p)
+    change = TargetDeletion.prepare(p, p["ch_keys"], "FL")
+    assert "all assigned outputs" not in change.description("P")
+    deleted = change.apply(p, True)
+    assert level_run.maps_of(deleted) == {"FR": right}
+    assert [t["id"] for t in deleted["measurement"]["takes"]] == [1, 2, 4]
+    assert set(deleted["measurement"]["sessions"]) == {"both", "headroom"}
+    assert change.apply(deleted, False) == before == p
+
+
+def test_large_graphs_follow_targets_across_delete_and_undo(ready):
+    m, w = ready, ready.parent
+    m._add_pair("FR")
+    _record(m, 1)
+    f = m.session.freqs
+    rec = ms.TakeRecord(2, "FR", f, np.zeros_like(f), 0.3, 60., -10., 0, 0,
+                        None, capture_channel=0, output_channel="AUX8")
+    m.session.adopt_take("FR", rec)
+    m._commit_live_take(rec)
+    m._select_channel(0)
+    left, right = ("face", "FL"), ("take", "FR", 2)
+    m._open_big(left)
+    m._open_big(right)
+    other = m._big[right][0]
+    m._del_pair()
+    history._answer_target(m, "delete", "1 take")
+    assert left not in m._big and m._big[right][0] is other
+    assert m._export_parts(right)[1:] == ("FR", "take1")
+    assert m.session.takes_of("FR")[0] is rec
+    w._undo()
+    assert m._big[right][0] is other and other.get_title() == "FR · take 1 of 1"
+    assert m.session.takes_of("FR")[0] is rec

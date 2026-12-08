@@ -41,7 +41,7 @@ from . import debug
 from .history_controls import add_history_buttons
 from .mic_inputs import MicInputs
 from .routing import RoutingCard
-from .canvas_history import LevelMapEdit, TakeEdit
+from .canvas_history import LevelMapEdit, TakeEdit, TargetDeletion
 from .profiles import TakeCalibration
 from .picker import NodeMenu                       # noqa: E402
 from . import measure_core as mc                    # noqa: E402
@@ -1204,9 +1204,7 @@ class MeasureWindow(Adw.Window):
         """The channel, the verdict and its icon, each set only when it
         changes: the draw calls this, and a set text relayouts the
         card -- a relayout must not chase its own tail."""
-        if not (self.ch_keys and 0 <= self._selected_ch < len(self.ch_keys)):
-            return
-        name = self.ch_keys[self._selected_ch]
+        name = self._key_of(self._selected_ch) or ""
         output = (self._ladder_record().get("conditions") or {}).get("output_channel")
         if self._walk_live and self._walk_here():
             output = self._run_output
@@ -1455,7 +1453,7 @@ class MeasureWindow(Adw.Window):
         # the face follows the channel tabs, so its button asks
         # which channel is on screen at the moment it is pressed
         graph_box = self._zoomed(
-            graph, lambda: ("face", self._selected_ch),
+            graph, lambda: ("face", self._key_of(self._selected_ch)),
             "Open this graph in its own window")
         # the gate lives on the WRAPPER now: hiding the canvas
         # inside it left the overlay visible and the face blank
@@ -1778,7 +1776,7 @@ class MeasureWindow(Adw.Window):
         self._wire_cursor(curve, {"plot": plot})
         self._page["canvases"].append(curve)
         body.append(self._zoomed(
-            curve, ("take", ch, rec.id),
+            curve, ("take", self._key_of(ch), rec.id),
             "Open this take in its own window"))
 
         # wrap in an explicit row: add_row auto-wraps a bare widget in a
@@ -2626,12 +2624,11 @@ class MeasureWindow(Adw.Window):
         architect's naming scheme, with the canvas kept because a
         channel's mean and its second take would otherwise want the
         same file name."""
-        ch = (self.ch_keys[subject[1]]
-              if subject[1] < len(self.ch_keys) else "")
+        ch = subject[1]
         if subject[0] == "face":
             what = "mean"
         else:
-            takes = (self.session.takes_of(self._key_of(subject[1]))
+            takes = (self.session.takes_of(ch)
                      if self.session else [])
             ids = [r.id for r in takes]
             n = ids.index(subject[2]) + 1 if subject[2] in ids else 0
@@ -2672,9 +2669,11 @@ class MeasureWindow(Adw.Window):
         None means the subject is gone and the window must go."""
         if self.session is None:
             return None
-        kind, ch = subject[0], subject[1]
-        if ch >= len(self.ch_keys):
+        # A target before this one may have disappeared or come back.
+        kind, key = subject[:2]
+        if key not in self.ch_keys:
             return None
+        ch = self.ch_keys.index(key)
         takes, face, mean, shifts, win = self._channel_view(ch)
         if kind == "face":
             if face is None:
@@ -2692,11 +2691,10 @@ class MeasureWindow(Adw.Window):
                        win[0], win[1], state=self._hl, legend=True)
 
     def _big_title(self, subject):
-        ch = self.ch_keys[subject[1]] if subject[1] < len(
-            self.ch_keys) else "?"
+        ch = subject[1]
         if subject[0] == "face":
             return "%s \u00b7 mean" % ch
-        takes = (self.session.takes_of(self._key_of(subject[1]))
+        takes = (self.session.takes_of(ch)
                  if self.session else [])
         ids = [r.id for r in takes]
         n = ids.index(subject[2]) + 1 if subject[2] in ids else 0
@@ -4293,30 +4291,21 @@ class MeasureWindow(Adw.Window):
         self._refresh_routing()
 
     def _dress_del_button(self):
-        """The x answers for the target IN VIEW, so a pick dresses it
-        too (_select_channel).
-
-        Dressed only with the +, it went on answering for whichever
-        target was in view when the + was last dressed: after a take
-        on FL, picking FR left it dead with "This target has
-        measurements" on a target that had none. The other way round
-        it stood live over a target with takes, and a click did
-        nothing -- _del_pair asks again."""
         rm = getattr(self, "_del_btn", None)
         if rm is None:
             return
         ch = self._selected_ch
         key = self._key_of(ch)
-        empty = key is not None and self._target_is_empty(ch)
-        rm.set_sensitive(empty)
-        if empty:
+        busy = self._measuring(key) or getattr(self, "_busy", False)
+        rm.set_sensitive(key is not None and not busy)
+        if busy:
+            tip = "This target is being measured" if self._measuring(key) else "Measurement in progress"
+        elif not key:
+            tip = "No target selected"
+        elif self._target_is_empty(ch):
             tip = "Remove this target"
-        elif self._measuring(key):
-            tip = "This target is being measured"
-        elif key and self.session is not None and self.session.takes_of(key):
-            tip = "This target has measurements -- delete its takes first"
         else:
-            tip = "Only empty targets can be removed"
+            tip = "Delete target %s…" % key
         rm.set_tooltip_text(tip)
 
     def _measuring(self, key):
@@ -4349,8 +4338,14 @@ class MeasureWindow(Adw.Window):
 
     def _del_pair(self):
         ch = self._selected_ch
-        if 0 <= ch < len(self.ch_keys) and self._target_is_empty(ch):
-            self._edit_target(self.ch_keys[ch], add=False)
+        key = self._key_of(ch)
+        if not key or self._measuring(key) or getattr(self, "_busy", False):
+            return
+        if self._target_is_empty(ch):
+            self._edit_target(key, add=False)
+        else:
+            self._commit_name()
+            self.parent._confirm_target(key, self)
 
     def _add_pair(self, target):
         if target in eq.TARGETS and target not in self.ch_keys:
@@ -4391,14 +4386,31 @@ class MeasureWindow(Adw.Window):
         self._rebuild_map_slots()
         self._refresh_all()
 
+    def _show_target_data(self, change, profile):
+        """Keep the other channels in the live session, including raw audio."""
+        if self.session is None:
+            return
+        key = change.target
+        if key in (profile.get("ch_keys") or profile["channels"]):
+            self._adopt_canvas(only=key, records=dict(change.records))
+        else:
+            for rec in self.session.takes_of(key):
+                self.session.discard(key, rec.id)
+                self._canvas_ids.pop((key, rec.id), None)
+        self.session.set_headroom(key, level_run.maps_of(profile).get(key))
+        self._sync_cal_labels()
+
     def _show_profile_edit(self, change):
         """Refresh only controls owned by this history step."""
         prof = self.parent.store.get(self.edit_pid)
         if "name" in change.before:
             self.name_row.set_text(prof["name"])
             self._refresh_big()
+        if isinstance(change, TargetDeletion):
+            self._show_target_data(change, prof)
         if "ch_keys" in change.before:
             self._show_targets(prof.get("ch_keys") or list(prof["channels"]))
+            self._sync_relevel()
         if "fit_prefs" in change.before:
             prefs = prof.get("fit_prefs") or {}
             params = (prof.get("fit") or {}).get("params") or {}
@@ -5807,7 +5819,7 @@ class MeasureWindow(Adw.Window):
         self._canvas_ids[(key, rec.id)] = ids["take"]
         self._record_take_edit(old, ids["take"], rec, True)
 
-    def _adopt_canvas(self):
+    def _adopt_canvas(self, only=None, records=None):
         """Seed the fresh session with the profile's stored takes so
         the counts, the spread statistics and the take list span the
         whole history instead of one sitting. Adoption is
@@ -5833,7 +5845,7 @@ class MeasureWindow(Adw.Window):
         freqs = mc.log_grid(float(g.get("f_lo", mc.GRID_F_LO)),
                             float(g.get("f_hi", mc.GRID_F_HI)),
                             int(g.get("ppo", mc.GRID_PPO)))
-        keys = set(self.ch_keys[:self.n_ch])
+        keys = {only} if only else set(self.ch_keys[:self.n_ch])
 
         def conf(a):
             # stored abstentions are None (JSON has no NaN);
@@ -5846,6 +5858,14 @@ class MeasureWindow(Adw.Window):
         for t in takes:
             key = t.get("channel")
             if key not in keys:
+                continue
+            # Undo in the same sitting keeps the unrounded analysis and
+            # the local ID. After a rig change use the saved canvas IDs.
+            cid = t.get("id")
+            if records and cid in records and t.get("session") == self._canvas_session:
+                rec = records[cid]
+                self.session.adopt_take(key, rec)
+                self._canvas_ids[key, rec.id] = cid
                 continue
             rec = ms.TakeRecord(
                 t.get("id"), key, freqs,
@@ -5868,7 +5888,8 @@ class MeasureWindow(Adw.Window):
                 hohd_floor_db=conf(t.get("hohd_floor_db")))
             self.session.adopt_take(key, rec)
             self._canvas_ids[(key, rec.id)] = rec.id
-        self._refresh_all()
+        if only is None:
+            self._refresh_all()
 
     def _should_autofit(self, pid):
         """Full house and an unsettled fit: three clean takes on
