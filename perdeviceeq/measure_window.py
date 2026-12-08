@@ -11,6 +11,7 @@ measure_prefs (mic profiles + per-sink recall). A sweep blocks for
 seconds, so capture() runs on a worker thread and results are marshalled
 back with GLib.idle_add, the same pattern meter.py uses for capture.
 """
+from collections import deque
 from dataclasses import replace
 import math
 import os
@@ -178,6 +179,41 @@ def _pin_targets(builder):
     adj.connect("changed", lambda *_: GLib.idle_add(section.queue_allocate))
 
 
+def _same_gain(actual, wanted):
+    """The fader shows whole percentages. Zero must stay distinct."""
+    return (actual == 0) == (wanted == 0) and abs(actual - wanted) < 0.005
+
+
+class _InputJobs:
+    """One writer for the capture card. Start a daemon only when needed."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs = deque()
+
+    def submit(self, fn, *args):
+        with self._lock:
+            self._jobs.append((fn, args))
+            if len(self._jobs) > 1:
+                return
+        pw_backend.in_thread(self._drain)
+
+    def _drain(self):
+        while True:
+            # Leave the running job at the head so a second submit
+            # cannot start a second worker while pw-cli is in flight.
+            with self._lock:
+                fn, args = self._jobs[0]
+            try:
+                fn(*args)
+            except Exception as e:
+                debug.crashed("capture input", e)
+            with self._lock:
+                self._jobs.popleft()
+                if not self._jobs:
+                    return
+
+
 class MeasureWindow(Adw.Window):
     """Measurement wizard for one output sink."""
 
@@ -256,9 +292,12 @@ class MeasureWindow(Adw.Window):
         self._entered = False
         self._pending_port = None   # an input awaiting its profile
         self._pending_out = None    # an output awaiting its profile
+        self._input_jobs = _InputJobs()
         self._pending_graph = None
         self._run_source = self._run_cal = self._run_info = None
         self._busy = False
+        self._level_only = False
+        self._take_level = 0.0
         # THE TARGET A TAKE OR A LEVEL WALK IS SWEEPING, by name, from
         # the press to the end of the run; None between runs and for a
         # ladder, which plays nothing. Its output is the run's route:
@@ -319,9 +358,11 @@ class MeasureWindow(Adw.Window):
         self._build_ui()
         debug.timing("_build_ui", _t)
         self.connect("map", lambda *_: self._sync_inmeter())
+        self.connect("map", lambda *_: self._sync_input_gain())
         self.connect("unmap", lambda *_: self._inmeter.stop())
         self._select_channel(0)
         self.connect("close-request", self._on_close)
+        self.connect("notify::is-active", self._gain_on_focus)
         _t = time.monotonic()
         self._prefill_from_memory()
         debug.timing("_prefill_from_memory", _t)
@@ -336,6 +377,7 @@ class MeasureWindow(Adw.Window):
         debug.timing("_refresh_all", _t)
         debug.timing("MeasureWindow total", _born)
         self._pw_unsub = self._pw.subscribe(self._on_pw_state)
+        self._gain_unsub = self._pw.subscribe_input_levels(self._on_input_levels)
         self._pw.start()
         # Birth reconcile: the backend notifies on CHANGE only, so a
         # home already gone at open would stay un-announced until
@@ -597,13 +639,10 @@ class MeasureWindow(Adw.Window):
         self._tame_scroll(self.gain_spin)
         self._gain_guard = False
         self._gain_seeded = None
-        # what this window has PUT on each capture column, keyed the
-        # way a verdict is. The card is read for a column the first
-        # time it is met and never again: a snapshot is a beat behind,
-        # and a beat is exactly the gap a tab switch falls into.
+        # Working percentages for enabled inputs, keyed like the knee.
+        # A graph update may correct the card, never these values.
         self._gain_set = {}
         self._take_gain = None
-        self._take_gain_col = None
         # what the pre-flight put on each capture column for the run
         # under way, or None (_assert_capture_gain)
         self._run_gains = None
@@ -3146,7 +3185,7 @@ class MeasureWindow(Adw.Window):
             except Exception as e:
                 debug.log("input route: %s" % e)
 
-        pw_backend.in_thread(work)
+        self._input_jobs.submit(work)
 
     def _adopt_selected_source(self, chosen=False):
         """chosen says a HAND moved the picker, which is the one
@@ -3197,6 +3236,7 @@ class MeasureWindow(Adw.Window):
         # The law: the court sits again after every move of the
         # rig -- prefill, profile restore, user pick, cal alike.
         self._update_pult()
+        self._sync_input_gain()
 
     def _load_inputs(self, src):
         self._recompute_mic()
@@ -3435,6 +3475,7 @@ class MeasureWindow(Adw.Window):
         # Level maps depend on the physical input used for each target.
         self._sync_level_fader()
         self._update_pult()
+        self._sync_input_gain()
 
     def _mic_channels(self):
         src = self._selected_source()
@@ -4548,8 +4589,16 @@ class MeasureWindow(Adw.Window):
                      self._fader_kind])
             self._refresh_knee_caption()
             return
-        self._seed_fader(row, self._knee_key()
-                         or (src.get("node") or src.get("name")), cubic)
+        key = self._knee_key()
+        if key is not None:
+            # Prime the other enabled channels too. Their meters run
+            # even if their tabs have never been opened.
+            for i in self.mic_cols:
+                self._working_percent((key[0], key[1], i),
+                                      per[i] if i < len(per) else cubic)
+            self._seed_fader(row, key)
+        else:
+            self._gain_seeded = None
         note = {"hardware": "The card's own gain: it moves the "
                             "signal BEFORE the converter, so it "
                             "buys real headroom and real noise.",
@@ -4563,39 +4612,47 @@ class MeasureWindow(Adw.Window):
         row.set_tooltip_text(note)
         self._refresh_knee_caption()
 
+    def _input_gain_for_run(self):
+        if self.mic_col == self._run_col:
+            return self.gain_spin.get_value() / 100.0
+        if not self._gain_ok:
+            return 1.0
+        name, route, _ = self._knee_key()
+        return self._gain_set[name, route, self._run_col] / 100.0
+
     def _assert_capture_gain(self):
-        """Put the card where the slider says, right before the
-        sweep. One write, no comparison, no remembering and nothing
-        put back: the slider IS the card's gain while this window is
-        open, and the operator is the only one who moves it.
+        """Check the recording input on the worker before making sound.
 
-        Everything cleverer than this failed in the field within a
-        minute. Baking the value into the session let a number from
-        window-open time pull the slider back mid-sweep; keeping the
-        slider in sync with the graph on every heartbeat let a lagging
-        dump do the same; and locking it after the first sweep made
-        the one thing the operator actually wanted impossible --
-        record, see the clip, lower the gain, record again.
-
-        WHAT IT PUT ON IS KEPT for the run (_run_gains): it is the gain
-        the run is measured at, and the one its records carry. Nothing
-        is kept when nothing was written or the write failed: then
-        nobody knows where the card stands, and a record says so by
-        saying nothing."""
+        The heartbeat can predate an external mixer change. Resolve the
+        jack again, preserve unrelated inputs and wait for readback
+        after a write. A successful pw-cli exit alone proves nothing.
+        """
         self._run_gains = None
-        if self._take_gain is None:
-            return
-        src = self._run_source
-        nid = src.get("id")
-        if nid is None:
-            return
-        if self._take_gain_col is None:
-            return
-        try:
-            self._run_gains = self._write_gain(src, self._take_gain_col,
-                                               self._take_gain)
-        except Exception as e:
-            debug.log("capture gain: %s" % e)
+        name = self._run_source["name"]
+        col = self._run_col
+        target = self._take_gain
+        for attempt in range(5):
+            if self._stop_asked:
+                raise sweep_io.MeasureCancelled()
+            src = next((s for s in pw_backend.list_capture_entries()
+                        if s["name"] == name and s.get("id") is not None
+                        and (not s.get("route") or s["route"].get("active"))), None)
+            if src is None:
+                raise sweep_io.MeasureError("The measurement input changed. Check the microphone.")
+            levels = src.get("gains") or []
+            if col < len(levels) and _same_gain(levels[col], target):
+                self._run_gains = list(levels)
+                return
+            if attempt == 0:
+                try:
+                    self._write_gain(src, col, target)
+                except Exception as e:
+                    raise sweep_io.MeasureError("Could not set the microphone gain: %s" % e) from e
+            if attempt < 4:
+                time.sleep(0.04)
+        raise sweep_io.MeasureError(
+            "Could not confirm the microphone gain at %d%%. Check the input and try again."
+            % round(target * 100))
 
     def _run_gain(self, col):
         """The gain the pre-flight put capture column `col` at for the
@@ -4666,8 +4723,7 @@ class MeasureWindow(Adw.Window):
         self._update_pult()
         self._say("Finding the working gain -- keep the room quiet, "
                   "nothing is played.")
-        threading.Thread(target=self._knee_worker, args=(src,),
-                         daemon=True).start()
+        self._input_jobs.submit(self._knee_worker, src)
 
     def _knee_worker(self, src):
         col = self._run_col
@@ -4679,6 +4735,9 @@ class MeasureWindow(Adw.Window):
                     "gain %+.1f dB -> %.1f dBFS   (rung %d of %d)"
                     % (rung.gain_db, rung.rms_dbfs, done, total))
 
+            if self._stop_asked:
+                GLib.idle_add(self._knee_done, out)
+                return
             out["verdict"], out["walk"] = knee_run.ladder(
                 src, col, on_rung=said,
                 should_stop=lambda: self._stop_asked,
@@ -4745,13 +4804,63 @@ class MeasureWindow(Adw.Window):
                 return
             cubic = held[col]
 
+        self._queue_gain(src, col, cubic)
+
+    def _queue_gain(self, src, col, cubic):
+        # A Route writes all columns. Freeze its vector on GTK before a
+        # later drag on another input changes the values in _gain_set.
+        want = self._column_cubics(src)
+
         def work():
             try:
-                self._write_gain(src, col, cubic)
-            except Exception as e:                      # noqa: BLE001
+                self._write_gain(src, col, cubic, want)
+            except Exception as e:
                 debug.log("capture gain: %s" % e)
 
-        pw_backend.in_thread(work)
+        self._input_jobs.submit(work)
+
+    def _on_input_levels(self, sources):
+        if self._busy or self._mic_gone or not self.get_mapped():
+            return
+        selected = self._selected_source()
+        if not selected:
+            return
+        # The picker is rebuilt only for topology changes. Use this
+        # beat's address and sibling levels for subsequent writes too.
+        fresh = next((s for s in pw_backend.list_capture_entries_from(sources)
+                      if s["name"] == selected["name"]), None)
+        if fresh is None:
+            return
+        self.sources[self.sources.index(selected)] = fresh
+        self._sync_input_gain()
+
+    def _gain_on_focus(self, *_):
+        if self.is_active():
+            self._sync_input_gain(force=True)
+
+    def _sync_input_gain(self, force=False):
+        """Keep the live meters at their working gains, even out of focus."""
+        if (self._busy or self._mic_gone or self.mic_col is None
+                or not self.get_mapped()):
+            return
+        src = self._selected_source()
+        if not src or src.get("id") is None:
+            return
+        route = src.get("route")
+        if route and not route.get("active"):
+            return
+        col = self.mic_col
+        actual = src.get("gains") or []
+        wanted = self._column_cubics(src)
+        cubic = self.gain_spin.get_value() / 100.0
+        if not force:
+            if (route or {}).get("channel_volumes"):
+                if all(_same_gain(actual[i], wanted[i]) for i in self.mic_cols
+                       if i < len(actual)):
+                    return
+            elif col >= len(actual) or _same_gain(actual[col], cubic):
+                return
+        self._queue_gain(src, col, cubic)
 
     def _knees_for_store(self, src, existing):
         """Verdicts to write: what this session measured on this
@@ -4797,29 +4906,27 @@ class MeasureWindow(Adw.Window):
                 continue
             self._knee.setdefault(key, dict(rec))
 
-    def _seed_fader(self, row, seed, cubic):
-        """Put a value on the fader when the column under it changes.
+    def _working_percent(self, key, observed):
+        """Prefer the last fader, then the saved sensitivity measurement."""
+        if key not in self._gain_set:
+            value = self.memory.input_fader(key[0], key[2])
+            if value is None:
+                gain = self._knee.get(key, {}).get("gain")
+                if gain is None or not 0 < gain <= 1:
+                    # Only a new input needs a starting point. At zero
+                    # there would be no signal to set up the first take.
+                    gain = observed if observed and 0 < observed <= 1 else 0.10
+                value = max(1, round(100 * gain))
+            self._gain_set[key] = value
+        return self._gain_set[key]
 
-        THE HAND OWNS IT. The card is read for a column the first time
-        that column is met, and after that the window shows what was
-        last put on it -- by a hand on the fader or by the search,
-        which moves it the same way.
-
-        Reading the card at every switch is what made this hard: the
-        graph's snapshot is a beat behind, a tab switch happens inside
-        that beat, and the seed then hands back the value the column
-        held BEFORE the drag. And since the seed runs once per column,
-        the wrong number stays -- no later pass asks again. Leaving an
-        L tab for an R one and coming back showed a number the card
-        did not hold.
-        """
+    def _seed_fader(self, row, seed):
         if self._gain_seeded == seed:
             return
         self._gain_seeded = seed
-        held = self._gain_set.get(seed)
+        held = self._gain_set[seed]
         self._gain_guard = True
-        row.set_value(held if held is not None
-                      else round((cubic or 0.0) * 100.0))
+        row.set_value(held)
         self._gain_guard = False
 
     def _column_cubics(self, src):
@@ -4839,11 +4946,16 @@ class MeasureWindow(Adw.Window):
                       if r.get("active")), None)
         out = []
         for i, g in enumerate(gains):
-            held = self._gain_set.get((name, route, i))
-            out.append(held / 100.0 if held is not None else g)
+            if i not in self.mic_cols:
+                out.append(g)
+            elif not self._gain_ok:
+                out.append(1.0)
+            else:
+                held = self._gain_set.get((name, route, i))
+                out.append(held / 100.0 if held is not None else g)
         return out
 
-    def _write_gain(self, src, col, cubic):
+    def _write_gain(self, src, col, cubic, want=None):
         """Put ONE capture column's gain on the card.
 
         Three callers want this -- the fader, the search and the
@@ -4859,8 +4971,11 @@ class MeasureWindow(Adw.Window):
         route = next((r for r in (src.get("routes") or [])
                       if r.get("active")), None)
         nid = src.get("id")
-        want = self._column_cubics(src)
-        if (route or {}).get("channel_volumes") and 0 <= col < len(want):
+        if want is None:
+            want = self._column_cubics(src)
+        if (route or {}).get("channel_volumes"):
+            if not 0 <= col < len(want):
+                return None
             want[col] = cubic
             pw_backend.set_route_volumes(route, want)
             return want
@@ -4927,7 +5042,7 @@ class MeasureWindow(Adw.Window):
             self._say("Gain left where it was -- already in the band the "
                       "ladder would have chosen.")
         else:
-            cubic = knee_run.db_to_cubic(v.work_db)
+            cubic = max(1, round(knee_run.db_to_cubic(v.work_db) * 100)) / 100.0
             if row is not None:
                 self._gain_guard = True
                 row.set_value(round(cubic * 100.0))
@@ -4940,13 +5055,7 @@ class MeasureWindow(Adw.Window):
             if col is None:
                 return False
 
-            def work():
-                try:
-                    self._write_gain(src, col, cubic)
-                except Exception as e:                  # noqa: BLE001
-                    debug.log("capture gain: %s" % e)
-
-            pw_backend.in_thread(work)
+            self._queue_gain(src, col, cubic)
             moved = True
             self._say("Gain set to %d%%." % round(cubic * 100.0))
         self._refresh_knee_caption()
@@ -5001,13 +5110,7 @@ class MeasureWindow(Adw.Window):
         if seed is not None:
             self._gain_set[seed] = round(scale.get_value())
 
-        def work():
-            try:
-                self._write_gain(src, col, cubic)
-            except Exception as e:
-                debug.log("capture gain: %s" % e)
-
-        pw_backend.in_thread(work)
+        self._queue_gain(src, col, cubic)
 
     def _lock_baked_rows(self):
         """Nothing is locked here any more; the name is kept because
@@ -5273,29 +5376,12 @@ class MeasureWindow(Adw.Window):
         # the fader's number, snapshotted here because a worker thread
         # cannot read a widget. Not a mode, not a signal: a level
         self._take_level = self.vol_spin.get_value() / 100.0
-        # the input gain rides the SAME door, read here on the main
-        # thread: baking it into the session let a stale number from
-        # window-open time pull the slider back mid-sweep.
-        #
-        # NOT gated on _gain_ok, and that gate was the whole bug. The
-        # slider is the card's gain whichever kind the fader is; where
-        # it is disabled it stands pinned at full, and writing THAT is
-        # the point, because it takes any trim out of the path. Gated,
-        # the pin only ever reached the widget: measure_window drew
-        # 100% while a UMIK-2 sat at 15%, put there from outside by
-        # tools/knee_probe.py, and the next take would have come in
-        # fifty decibels quiet with the screen saying the input was
-        # open. measure_session already documents the other half of
-        # this contract -- "the window sets it before calling in, and
-        # the session only witnesses" -- and _write_gain's docstring
-        # already lists a pre-flight before a sweep among its callers.
-        # Only the caller was missing.
+        # The recording input need not be the visible microphone tab.
         self._run_source = self._selected_source() or {}
         self._run_col = self.mic_of[ch]
         self._run_cal = self.cal.get(self._run_col, self.cal.get(str(self._run_col)))
         self._run_info = self._source_info()
-        self._take_gain_col = self.mic_col
-        self._take_gain = self.gain_spin.get_value() / 100.0
+        self._take_gain = self._input_gain_for_run()
         self._stop_asked = False
         self._walk_why = None
         self._run_target = target
@@ -5308,8 +5394,7 @@ class MeasureWindow(Adw.Window):
             "Measuring the level on %s\u2026" % self.ch_keys[ch]
             if level_only else
             "Measuring %s\u2026" % self.ch_keys[ch])
-        t = threading.Thread(target=self._measure_worker, daemon=True)
-        t.start()
+        self._input_jobs.submit(self._measure_worker)
 
     def _hunt_level(self):
         """Return the level, search report and completed map together.
@@ -5620,8 +5705,13 @@ class MeasureWindow(Adw.Window):
         result = {"error": None, "capture": None, "level": None,
                   "found": None, "word": None}
         try:
+            # Stop can arrive while a preceding fader write is finishing.
+            if self._stop_asked:
+                raise sweep_io.MeasureCancelled()
             self._assert_entry_route()
             self._assert_capture_gain()
+            if self._stop_asked:
+                raise sweep_io.MeasureCancelled()
             if self._level_only:
                 _, self._run_output = self.session.prepare_sweep(self._run_target)
                 result["level"], result["found"], result["rungs"] = self._hunt_level()
@@ -6207,6 +6297,13 @@ class MeasureWindow(Adw.Window):
     def _teardown(self):
         # Drop the shared actions before Main reopens the full history.
         self.insert_action_group("measure", None)
+        if self._gain_unsub is not None:
+            self._gain_unsub()
+            self._gain_unsub = None
+            try:
+                self.memory.remember_input_faders(self._gain_set)
+            except OSError as e:
+                debug.log("saving input gains: %s" % e)
         if getattr(self, "_pw_unsub", None) is not None:
             self._pw_unsub()
             self._pw_unsub = None

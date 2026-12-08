@@ -410,6 +410,27 @@ class MeasureMemory:
                 return entry["mic_profile"]
         return None
 
+    def input_fader(self, source, col):
+        """Last working percentage for this jack, independent of the sink."""
+        gains = self.state.get("input_faders")
+        cols = gains.get(source) if isinstance(gains, dict) else None
+        value = cols.get(str(col)) if isinstance(cols, dict) else None
+        return value if type(value) is int and 0 <= value <= 100 else None
+
+    def remember_input_faders(self, faders):
+        """Flush the window's faders once, keeping other rigs and inputs."""
+        if not faders:
+            return
+        gains = self.state.get("input_faders")
+        if not isinstance(gains, dict):
+            gains = self.state["input_faders"] = {}
+        for (source, _route, col), value in faders.items():
+            # Capture entry names already include the port.
+            if not isinstance(gains.get(source), dict):
+                gains[source] = {}
+            gains[source][str(col)] = value
+        _atomic_write(MEASURE_STATE_FILE, self.state)
+
     def volume_for(self, sink, source):
         """The last good auto-level volume for this sink+source pair, or
         None. Volume is keyed by the pair because a more/less sensitive

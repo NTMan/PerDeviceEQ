@@ -162,8 +162,10 @@ def test_a_run_holds_its_target_from_the_press_to_the_end(monkeypatch):
     w._selected_source = lambda: {}
     w.cal = {}
     w._source_info = lambda: {}
+    w._input_gain_for_run = lambda: 0.1
     w._ensure_session = lambda *a, **k: True
     w._arm_walk = lambda level_only: None
+    w._input_jobs = mw._InputJobs()
     w._set_row_sensitive = lambda on: seen.append((on, w._run_target))
     for name in ("_update_pult", "_say", "_error", "_ladder_repaint",
                  "_refresh_all"):

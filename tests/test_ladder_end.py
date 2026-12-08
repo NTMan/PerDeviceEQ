@@ -45,7 +45,7 @@ def _window(monkeypatch, fader=10, stopped=False):
     monkeypatch.setattr(pw_backend, "in_thread", lambda fn: fn())
     w = types.SimpleNamespace(
         _busy=True, _stop_asked=stopped, mic_col=0, _knee={},
-        _gain_set={}, _gain_guard=False, gain_spin=_Fader(fader))
+        _gain_set={}, mic_cols=[0, 1], _gain_ok=True, _gain_guard=False, gain_spin=_Fader(fader))
     w.said = []
     w.wrote = []
     w._say = w.said.append
@@ -54,7 +54,9 @@ def _window(monkeypatch, fader=10, stopped=False):
     w._refresh_knee_caption = lambda: None
     w._save_mic_edit = lambda label: None
     w._selected_source = lambda: SRC
-    w._write_gain = lambda src, col, cubic: w.wrote.append(
+    w._input_jobs = mw._InputJobs()
+    w._queue_gain = M._queue_gain.__get__(w)
+    w._write_gain = lambda src, col, cubic, want: w.wrote.append(
         (col, round(cubic, 4)))
     for name in ("_knee_key", "_apply_knee", "_column_cubics"):
         setattr(w, name, getattr(M, name).__get__(w))
@@ -106,7 +108,7 @@ def test_a_found_point_is_the_only_write(monkeypatch):
     w = _window(monkeypatch)
     M._knee_done(w, _out(verdict=_verdict(-20.0)))
     cubic = round(knee_run.db_to_cubic(-20.0), 4)
-    assert w.wrote == [(0, cubic)]
+    assert w.wrote == [(0, round(cubic, 2))]
     assert w.gain_spin.get_value() == round(cubic * 100.0)
 
 

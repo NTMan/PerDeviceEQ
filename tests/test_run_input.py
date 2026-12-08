@@ -168,6 +168,7 @@ def test_a_ladder_holds_its_column_from_the_press_to_the_end(
     w = types.SimpleNamespace(_busy=False, mic_col=1, _run_col=None,
                               _stop_asked=False)
     w._selected_source = lambda: {"id": 41}
+    w._input_jobs = mw._InputJobs()
     w._set_row_sensitive = lambda on: seen.append((on, w._run_col))
     w._knee_worker = lambda src: None
     for name in ("_update_pult", "_say", "_error"):
@@ -200,8 +201,10 @@ def test_a_take_holds_its_column_from_the_press_to_the_end(monkeypatch):
     w._selected_source = lambda: {}
     w.cal = {}
     w._source_info = lambda: {}
+    w._input_gain_for_run = lambda: 0.1
     w._ensure_session = lambda *a, **k: True
     w._arm_walk = lambda level_only: None
+    w._input_jobs = mw._InputJobs()
     w._set_row_sensitive = lambda on: seen.append((on, w._run_col))
     for name in ("_update_pult", "_say", "_error", "_ladder_repaint",
                  "_refresh_all"):

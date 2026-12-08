@@ -157,6 +157,7 @@ class AudioBackend(ABC):
         self.sources = []
         self.default_sink = None
         self._subs = []
+        self._input_subs = []
 
     # -- equalization state -------------------------------------------
 
@@ -754,7 +755,20 @@ class AudioBackend(ABC):
                     cb(self)
                 except Exception:
                     pass
+        # A gain-only change is invisible to the pickers. Give the
+        # meter each new reading, including a failed write's unchanged
+        # value, without paying for another poll.
+        for cb in list(self._input_subs):
+            try:
+                cb(self.sources)
+            except Exception as e:
+                debug.crashed("input levels subscriber", e)
         return changed
+
+    def subscribe_input_levels(self, cb):
+        """Deliver the fresh source list on each heartbeat."""
+        self._input_subs.append(cb)
+        return lambda: self._input_subs.remove(cb)
 
     def subscribe_volume(self, cb):
         """Register cb(state), called when a sink's volume changed.

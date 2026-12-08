@@ -461,7 +461,7 @@ def list_sources(dump=None):
                             # column is a wire with its own gain: the
                             # folded reading is true of neither channel
                             # the moment they differ
-                            "gains": channel_gains_of_node(o)})
+                            "gains": _column_gains(o, routes)})
     sources.sort(key=lambda s: -(s["prio"] or 0))
     return sources
 
@@ -579,7 +579,6 @@ def _card_ports(node_name, want, dump=None):
         out[-1]["hw_volume"] = None
         out[-1]["volume_base"] = None
         out[-1]["channel_volumes"] = None
-        out[-1]["channel_volumes"] = None
         if cur is not None:
             flag = _spa_info(cur.get("info")).get("route.hw-volume")
             if flag is not None:
@@ -590,12 +589,6 @@ def _card_ports(node_name, want, dump=None):
             # the LINEAR per-channel volumes: a Route takes the whole
             # list, so a caller setting one column has to hand back
             # the others, and this is where it reads them
-            cv = (cur.get("props") or {}).get("channelVolumes")
-            if cv:
-                out[-1]["channel_volumes"] = [float(v) for v in cv]
-            # the LINEAR per-channel volumes, kept because writing one
-            # channel means writing them all back: a Route takes the
-            # whole list, so the others have to be carried across
             cv = (cur.get("props") or {}).get("channelVolumes")
             if cv:
                 out[-1]["channel_volumes"] = [float(v) for v in cv]

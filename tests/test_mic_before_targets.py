@@ -52,6 +52,7 @@ def _win(mw, store, ch_keys, cols, width=2):
     w.cal = {}
     w.mic_of = {}
     w._takes_pending = None
+    w._sync_input_gain = lambda: None
     w.sink_node = "sink"
     w.memory = _Obj()
     w.memory.mic_for = lambda sink: None

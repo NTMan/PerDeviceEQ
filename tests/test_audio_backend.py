@@ -909,3 +909,17 @@ def test_a_ctrl_c_in_the_end_waits_for_the_rest():
     assert f.server[MEASURE_KEY] == STRIP
     assert ("mutes", "dev", False) in f.log
     assert _free()
+
+
+def test_input_levels_arrive_without_a_topology_change():
+    b = FakeBackend()
+    b.refresh()
+    beats = []
+    off = b.subscribe_input_levels(lambda srcs: beats.append(srcs[0]["gains"]))
+    for v in (.23, 0., 0.):
+        snap = b._pull()
+        snap["sources"][0]["gains"] = [v]
+        assert not b._ingest(snap)
+    off()
+    b.refresh()
+    assert beats == [[.23], [0.], [0.]]

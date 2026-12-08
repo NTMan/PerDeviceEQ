@@ -50,7 +50,7 @@ def _window(monkeypatch, kind, busy):
     w._selected_source = lambda: {"name": "m62-in1", "gains": [0.1],
                                   "gain": (0.1, "hardware"),
                                   "routes": []}
-    w._seed_fader = lambda row, key, cubic: None
+    w._seed_fader = lambda row, key: None
     w._knee_key = lambda: None
     w._refresh_knee_caption = lambda: None
     return w

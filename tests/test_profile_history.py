@@ -511,6 +511,11 @@ def _enable_measure(w):
     w._pw.sources = []
     w._pw.last_dump = []
     w._pw.subscribe = lambda cb: lambda: None
+    w._pw.input_subs = []
+    def watch(cb):
+        w._pw.input_subs.append(cb)
+        return lambda: w._pw.input_subs.remove(cb)
+    w._pw.subscribe_input_levels = watch
     w._pw.start = lambda: None
 
 

@@ -28,7 +28,10 @@ def _window(routes):
     src = {"id": 41, "name": "mic", "gains": [0.1, 0.5],
            "routes": routes}
     w._run_source = src
-    w._take_gain_col = 0
+    w._run_col = 0
+    w._stop_asked = False
+    w._gain_ok = True
+    w.mic_cols = [0, 1]
     w._take_gain = 0.3
     w.mic_col = 0
     w._gain_set = {}
@@ -44,6 +47,12 @@ ROUTE = [{"name": "analog-input", "active": True,
           "channel_volumes": [0.001, 0.125]}]
 
 
+def _readback(monkeypatch, w, levels):
+    src = w._run_source
+    readings = iter([[src], [dict(src, gains=levels)]])
+    monkeypatch.setattr(pw_backend, "list_capture_entries", lambda: next(readings))
+
+
 def test_the_pre_flight_keeps_what_it_put_on_every_column(monkeypatch):
     """A Route takes every column at once: the one in view gets the
     fader, the other what the window holds for it. Both are what the
@@ -53,6 +62,7 @@ def test_the_pre_flight_keeps_what_it_put_on_every_column(monkeypatch):
                         lambda route, want: wrote.append(list(want)))
     w = _window(ROUTE)
     w.mic_col = 1  # the editor moved after the press
+    _readback(monkeypatch, w, [0.3, 0.5])
     M._assert_capture_gain(w)
     assert wrote == [[0.3, 0.5]]
     assert w._run_gains == [0.3, 0.5], (
@@ -67,6 +77,7 @@ def test_a_node_volume_puts_one_number_on_every_column(monkeypatch):
     monkeypatch.setattr(pw_backend, "set_gain",
                         lambda nid, cubic: wrote.append((nid, cubic)))
     w = _window([])
+    _readback(monkeypatch, w, [0.3, 0.3])
     M._assert_capture_gain(w)
     assert wrote == [(41, 0.3)]
     assert w._run_gains == [0.3, 0.3], (
@@ -81,7 +92,9 @@ def test_a_failed_write_claims_nothing(monkeypatch):
     monkeypatch.setattr(pw_backend, "set_route_volumes", fail)
     w = _window(ROUTE)
     w._run_gains = [0.9, 0.9]           # the run before
-    M._assert_capture_gain(w)
+    _readback(monkeypatch, w, [0.1, 0.5])
+    with pytest.raises(mw.sweep_io.MeasureError, match="pw-cli failed"):
+        M._assert_capture_gain(w)
     assert w._run_gains is None, (
         "a failed write left %r for the run" % (w._run_gains,))
     assert w._run_gain(1) is None
@@ -106,7 +119,7 @@ def test_a_take_is_told_the_gain_of_the_column_that_hears_it(monkeypatch):
     monkeypatch.setattr(mw, "GLib", _Idle)
     w = types.SimpleNamespace(
         ch_keys=["FL", "FR"],
-        _run_target="FR", _run_col=1, _level_only=False, _take_level=0.2,
+        _run_target="FR", _run_col=1, _stop_asked=False, _level_only=False, _take_level=0.2,
         _run_gains=[0.1, 0.5], _gain_kind="hardware",
         _assert_entry_route=lambda: None,
         _assert_capture_gain=lambda: None,
@@ -119,3 +132,23 @@ def test_a_take_is_told_the_gain_of_the_column_that_hears_it(monkeypatch):
     assert told == [[0.5, "hardware"]], (
         "the take was told %r, the pre-flight put column 1 at 50%%"
         % told)
+
+
+def test_stuck_zero_aborts_the_sweep_even_if_the_write_succeeds(monkeypatch):
+    w = _window(ROUTE)
+    w._run_source["gains"] = [0., .5]
+    writes, results, played = [], [], []
+    monkeypatch.setattr(pw_backend, "list_capture_entries", lambda: [w._run_source])
+    monkeypatch.setattr(pw_backend, "set_route_volumes", lambda r, v: writes.append(v))
+    monkeypatch.setattr(mw, "GLib", _Idle)
+    w._assert_entry_route = lambda: None
+    w._assert_capture_gain = M._assert_capture_gain.__get__(w)
+    w._measure_done = results.append
+    w._level_only = False
+    w._take_level = .1
+    w._run_target = "FL"
+    w.session = types.SimpleNamespace(set_level=played.append)
+    M._measure_worker(w)
+    assert writes == [[.3, .5]] and not played
+    assert isinstance(results[0]["error"], mw.sweep_io.MeasureError)
+    assert w._run_gains is None

@@ -939,6 +939,7 @@ def _snap(available):
 def _fresh():
     b = pwb.PipeWireBackend.__new__(pwb.PipeWireBackend)
     b._subs = []
+    b._input_subs = []
     return b
 
 
@@ -1263,3 +1264,14 @@ def test_the_measured_name_rides_the_snapshot():
     snap = PipeWireBackend()._pull(d)
     assert snap["measure"] == "alsa_output.x#analog-output"
     assert snap["hook"] == (True, config.PROTOCOL)
+
+
+def test_source_list_seeds_columns_from_the_active_input_route():
+    dump = _card_dump()
+    dump[0]["info"]["params"] = {"Props": [{"channelVolumes": [0.008, 0.027]}]}
+    routes = dump[-1]["info"]["params"]["Route"]
+    routes[0]["props"] = {"channelVolumes": [0.125, 0.512]}
+    routes[1]["props"] = {"channelVolumes": [1., 1.]}  # unrelated output
+    assert pwb.list_sources(dump)[0]["gains"] == pytest.approx([0.5, 0.8])
+    del routes[0]["props"]
+    assert pwb.list_sources(dump)[0]["gains"] == pytest.approx([0.2, 0.3])

@@ -407,3 +407,203 @@ def test_mic_choice_and_restore_do_not_materialize_a_sibling_pick(rig, monkeypat
     w._redo()
     assert measure_prefs.MicProfileStore().columns_of(second) == [0]
     assert measure_prefs.MicProfileStore().takes_of(first) == {"FL": 0}
+
+
+def test_activation_reasserts_the_visible_input_once_and_never_during_a_run(rig, monkeypatch):
+    m = rig
+    writes = []
+    monkeypatch.setattr(history.gui.pw_backend, "in_thread", lambda fn: fn())
+    monkeypatch.setattr(history.gui.pw_backend, "set_gain", lambda *args: writes.append(args))
+    active = False
+    monkeypatch.setattr(m, "is_active", lambda: active)
+    m._point_col(0, [])
+    m._point_col(1, [])
+    m.notify("is-active")
+    assert not writes
+    # Another mixer moves AUX0 while we are away. This window already
+    # met it at 10%, and switching tabs does not surrender that value.
+    m.sources[0]["gains"] = [0.7, 0.8, 0.9]
+    m._on_col_pick(0)
+    assert m.gain_spin.get_value() == 10
+    before = m.parent._history.peek(False)
+    active = True
+    m.notify("is-active")
+    assert writes == [(42, 0.1)]
+    m._busy = True
+    m.notify("is-active")
+    m._busy = False
+    m._mic_gone = True
+    m.notify("is-active")
+    m._mic_gone = False
+    assert writes == [(42, 0.1)] and m.parent._history.peek(False) is before
+
+
+def test_two_faders_and_play_are_ordered_even_if_the_first_write_stalls(rig, monkeypatch):
+    from threading import Event
+    m = rig
+    m._add_pair("FL")
+    m._point_col(0, ["FL"])
+    m._point_col(1, [])
+    m.vol_spin.set_value(20)
+    m._loud_ack = True
+    m._selected_source()["routes"][0]["channel_volumes"] = [0.001, 0.027, 0.064]
+    first, release, played = Event(), Event(), Event()
+    writes = []
+
+    def write(route, want):
+        writes.append(list(want))
+        if len(writes) == 1:
+            first.set()
+            release.wait(5)
+
+    monkeypatch.setattr(history.gui.pw_backend, "set_route_volumes", write)
+    monkeypatch.setattr(m, "_ensure_session", lambda: True)
+    monkeypatch.setattr(m, "_measure_worker", played.set)
+    try:
+        m.gain_spin.set_value(50)
+        assert first.wait(2)
+        m._on_col_pick(0)
+        m.gain_spin.set_value(17)
+        m.gain_spin.set_value(23)
+        m._start_measure(0)
+        assert m._busy and len(writes) == 1 and not played.is_set()
+    finally:
+        release.set()
+    assert played.wait(2)
+    assert writes == [[0.10, 0.50, 0.40], [0.17, 0.50, 0.40], [0.23, 0.50, 0.40]]
+    m._measure_done({"error": None})
+
+
+def test_stop_before_queued_sweep_makes_no_sound(rig, monkeypatch):
+    from perdeviceeq import sweep_io
+    m = rig
+    m._add_pair("FL")
+    m._point_col(0, ["FL"])
+    m.vol_spin.set_value(20)
+    m._loud_ack = True
+    queued, played = [], []
+    monkeypatch.setattr(m, "_ensure_session", lambda: True)
+    monkeypatch.setattr(m._input_jobs, "submit", queued.append)
+    monkeypatch.setattr(m, "_assert_entry_route", lambda: played.append("route"))
+    monkeypatch.setattr(m, "_assert_capture_gain", lambda: played.append("gain"))
+    done = []
+    monkeypatch.setattr(m, "_measure_done", done.append)
+    m._start_measure(0)
+    m._on_stop(None)
+    queued.pop()()
+    while not done:
+        history.GLib.MainContext.default().iteration(True)
+    assert isinstance(done[0]["error"], sweep_io.MeasureCancelled) and not played
+    m._busy = False
+
+
+def _route_beat(m, values, active=True):
+    source = m._pw.sources[0]
+    route = dict(source["routes"][0], active=active,
+                 channel_volumes=[v ** 3 for v in values])
+    m._pw.sources = [dict(source, routes=[route], gains=values)]
+    for cb in m._pw.input_subs:
+        cb(m._pw.sources)
+
+
+def _track_writes(monkeypatch):
+    writes = []
+    pw = history.gui.pw_backend
+    monkeypatch.setattr(pw, "in_thread", lambda fn: fn())
+    monkeypatch.setattr(pw, "set_route_volumes", lambda r, v: writes.append(list(v)))
+    return writes
+
+
+def test_external_zero_while_unfocused_restores_only_enabled_faders(rig, monkeypatch):
+    m = rig
+    writes = _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    m._point_col(0, [])
+    m._point_col(1, [])
+    m.gain_spin.set_value(23)
+    m._on_col_pick(0)
+    m.gain_spin.set_value(17)
+    m._point_col(2, [])
+    m.gain_spin.set_value(65)
+    m._undeclare_col(2)
+    before = m.parent._history.peek(False)
+    monkeypatch.setattr(m, "is_active", lambda: False)
+    writes.clear()
+    _route_beat(m, [0., 0., .54])
+    assert m.gain_spin.get_value() == 17
+    assert writes == [[.17, .23, .54]]
+    _route_beat(m, [.16999, .23, .48])
+    _route_beat(m, [0., 0., .48], active=False)
+    m._busy = True
+    _route_beat(m, [1., 1., .48])
+    m._busy = False
+    assert len(writes) == 1 and m.parent._history.peek(False) is before
+    _route_beat(m, [.17, 0., .42])
+    assert writes[-1] == [.17, .23, .42]
+    history._close_measure(m)
+    assert not m._pw.input_subs
+
+
+def test_reopen_at_system_zero_uses_manual_and_automatic_faders(rig, monkeypatch):
+    from test_ladder_end import _verdict
+    m, w = rig, rig.parent
+    writes = _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    m._point_col(0, [])
+    m._knee_done(dict(src=m._selected_source(), col=0, verdict=_verdict(-20), error=None))
+    auto = m.gain_spin.get_value()
+    m._point_col(1, [])
+    m.gain_spin.set_value(26)
+    history._close_measure(m)
+    _route_beat(m, [0., 0., .56])
+    writes.clear()
+    monkeypatch.setattr(type(m), "_sync_inmeter", lambda self: None)
+    w._edit_profile(w.store.get("b"))
+    other = w._measure_win
+    try:
+        assert auto > 0 and other.gain_spin.get_value() == auto
+        assert writes and all(v == [auto / 100, .26, .56] for v in writes)
+        other._on_col_pick(1)
+        assert other.gain_spin.get_value() == 26
+    finally:
+        history._close_measure(other)
+
+
+def test_saved_knee_precedes_the_first_reading_and_manual_zero_wins(rig, monkeypatch):
+    m = rig
+    writes = _track_writes(monkeypatch)
+    _route_beat(m, [0., 0., .2])
+    m._knee[(m._selected_source()["name"], "in", 0)] = {"gain": .22, "kind": "knee"}
+    m._point_col(0, [])
+    assert m.gain_spin.get_value() == 22 and writes[-1] == [.22, 0., .2]
+    m._point_col(1, [])
+    assert m.gain_spin.get_value() > 0
+    m.gain_spin.set_value(0)
+    _route_beat(m, [.22, .6, .3])
+    assert writes[-1] == [.22, 0., .3] and m.gain_spin.get_value() == 0
+
+
+def test_preflight_checks_the_input_that_will_record(rig, monkeypatch):
+    m = rig
+    writes = _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    m._add_pair("FR")
+    m._point_col(0, [])
+    m._point_col(1, ["FR"])
+    m.gain_spin.set_value(27)
+    m._on_col_pick(0)
+    m.vol_spin.set_value(20)
+    m._loud_ack = True
+    monkeypatch.setattr(m, "_ensure_session", lambda: True)
+    monkeypatch.setattr(m, "_measure_worker", lambda: None)
+    m._start_measure(0)
+    assert m._run_col == 1 and m.mic_col == 0 and m._take_gain == .27
+    writes.clear()
+    src = m._selected_source()
+    replies = iter([[dict(src, gains=[.1, 0., .65])],
+                    [dict(src, gains=[.1, .27, .65])]])
+    monkeypatch.setattr(history.gui.pw_backend, "list_capture_entries", lambda: next(replies))
+    m._assert_capture_gain()
+    assert writes == [[.1, .27, .65]]
+    assert m._run_gain(1)[0] == .27
+    m._measure_done({"error": None})
