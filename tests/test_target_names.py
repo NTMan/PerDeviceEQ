@@ -134,6 +134,8 @@ def test_the_session_gets_the_physical_output_names(monkeypatch):
     w = _window(monkeypatch, ["FL", "FR"])
     w._busy = False
     w.sink_desc = "Speakers"
+    w._limit_device = "sink"
+    w._sink_gone = False
     w.routing = types.SimpleNamespace(set_device=lambda *args: None)
     w._dress_sweep = lambda: None
     M._dress_outputs(w)

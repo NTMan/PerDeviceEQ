@@ -43,6 +43,7 @@ from .gain_scale import GainScale
 from .history_controls import add_history_buttons
 from .mic_inputs import MicInputs
 from .routing import RoutingCard
+from .limit_dialog import LimitDialog
 from .canvas_history import LevelMapEdit, TakeEdit, TargetDeletion
 from .profiles import TakeCalibration
 from .picker import NodeMenu                       # noqa: E402
@@ -88,6 +89,7 @@ LADDER_ICONS = {
     "asked": ("media-playback-stop-symbolic", "error"),
     "capture": ("audio-input-microphone-symbolic", "warning"),
     "rungs": ("dialog-warning-symbolic", "warning"),
+    "limit": ("media-playback-stop-symbolic", "warning"),
     "knob": ("audio-speakers-symbolic", "success"),
 }
 # what ended a walk that found no knee, after "linear at least to N%"
@@ -95,6 +97,7 @@ LADDER_ENDS = {
     "capture": " -- the capture ran out first",
     "knob": " -- the volume reached 100% first",
     "rungs": " -- the walk used all its rungs first",
+    "limit": " -- stopped at the Sweep Limit",
     "asked": " -- the walk was stopped",
 }
 # The level button with no row chosen: the search, then the map. It
@@ -306,8 +309,11 @@ class MeasureWindow(Adw.Window):
         # (_measuring).
         self._run_target = None
         self._run_output = None
+        self._run_limit = None
         self._sweep_choices = {}     # explicit choices in this window only
         self._sweep_device = None
+        self._limit_device = None
+        self._limit_dialog = None
         self._mapped_targets = {}
         self._map_pick = None
         # AND THE CAPTURE COLUMN THE RUN LISTENS ON, over the same span:
@@ -457,9 +463,19 @@ class MeasureWindow(Adw.Window):
         level_row = Gtk.Box(spacing=6)
         level_row.append(self.vol_spin)
         self.level_lock = Gtk.Image(visible=False, css_classes=["dim-label"])
-        level_row.append(self.level_lock)
+        actions = Gtk.Box(spacing=6, valign=Gtk.Align.START)
+        actions.append(self.level_lock)
+        level_row.append(actions)
         level.append(level_row)
         level.append(self.level_note)
+        # A profile identifies the headphones. A percentage only has
+        # meaning on the local device and port where it was chosen.
+        self.limit_button = self._pult_btn(
+            "pde-sweep-limit-symbolic", "Sweep Limit", self._open_limit)
+        self.limit_button.update_property(
+            [Gtk.AccessibleProperty.LABEL], ["Sweep Limit"])
+        actions.append(self.limit_button)
+        self._show_limit(None)
         self.routing = RoutingCard(
             level, self._assign_outputs,
             expanded=bool(self.parent._ui_state.get("measure_routing_card")),
@@ -681,6 +697,68 @@ class MeasureWindow(Adw.Window):
             hint += ". Sweep level is manual."
         self.level_lock.set_tooltip_text(hint)
         return mismatch
+
+    def _open_limit(self, *_):
+        if self._busy or self._limit_dialog is not None or not self._limit_device:
+            return
+        target = self._key_of(self._selected_ch)
+        output = self._mapped_targets.get(target)
+        name, pid, device = self.sink_node, self.edit_pid, self._limit_device
+
+        def current():
+            return (not self._sink_gone and self.sink_node == name
+                    and self.edit_pid == pid and self._limit_device == device
+                    and pw_backend.live_device_key(name) == device
+                    and self._key_of(self._selected_ch) == target
+                    and self._play_map().get(target) == output)
+
+        if not output or not current():
+            self._error("Choose a target and check Sweep via before setting a limit.")
+            return
+
+        def accept(value, readback=()):
+            if current():
+                self._save_limit(value, readback)
+            else:
+                self._error("The output changed. The limit was not saved.")
+
+        self._limit_dialog = LimitDialog(self, device, output, accept)
+        self._limit_dialog.present(self)
+
+    def _save_limit(self, value, readback=()):
+        device = self._limit_device
+        if not device or self._busy or self._sink_gone:
+            return
+        pid = self._ensure_pid()
+        before = self.memory.sweep_setting(pid, device)
+        after = value, readback
+        if before == after:
+            return
+        self._commit_name()
+        change = measure_prefs.SweepLimitEdit(pid, device, before, after)
+        try:
+            change.apply(self.mic_store, self.memory, True)
+        except OSError as e:
+            self._show_limit(device)
+            self._error("Could not save the Sweep Limit. %s" % e)
+            return
+        self.parent._push_history("Change Sweep Limit", change)
+        self._show_limit(device)
+
+    def _show_limit(self, device):
+        if self._limit_dialog is not None and device != self._limit_device:
+            self._limit_dialog.cancel(dismiss=True)
+        self._limit_device = device
+        value, self._limit_readback = self.memory.sweep_setting(self.edit_pid, device)
+        self._limit_percent = value
+        self.limit_button.set_sensitive(bool(device) and not self._busy)
+        self.limit_button.set_tooltip_text(
+            f"Change Sweep Limit ({value}%)" if value else "Set Sweep Limit")
+        self.vol_spin.clear_marks()
+        if value:
+            self.vol_spin.add_mark(value, Gtk.PositionType.BOTTOM, f"{value}%")
+        self._loud_ack = False
+        self._rebuild_ack = False
 
     def _sync_level_fader(self):
         """The level fader: the passport's level, locked, while the
@@ -1330,6 +1408,8 @@ class MeasureWindow(Adw.Window):
         written before the walk wrote its end gets no reason: what is
         not known is not claimed."""
         if len(rungs) < 2:
+            if rungs and rungs[-1].get("stopped_by") == "limit":
+                return "Sweep Limit reached before a second rung", "limit"
             return "", None
         ppo = ((((self.parent.store.get(self.edit_pid) or {})
                  .get("measurement", {}).get("grid") or {}).get("ppo"))
@@ -3070,6 +3150,7 @@ class MeasureWindow(Adw.Window):
                 pass
             self._entered = False
         self.session = None
+        self._show_limit(None)
         self.sink_node = node
         self.sink_desc = desc
         # legal even when the retarget arrives through a pick:
@@ -3151,9 +3232,13 @@ class MeasureWindow(Adw.Window):
 
 
     def _set_sink_gone(self, gone):
+        if gone and self._limit_dialog is not None:
+            self._limit_dialog.cancel(dismiss=True)
         if gone == self._sink_gone:
             return
         self._sink_gone = gone
+        if gone:
+            self._show_limit(None)
         # field verdict: the banner names the state and the
         # insensitivity shows where it bites -- no homebrew
         # badges, no loose prose outside a card
@@ -3319,6 +3404,10 @@ class MeasureWindow(Adw.Window):
             if change.sink == self.sink_node:
                 self._pending_port = None
                 self._prefill_from_memory()
+            return
+        if isinstance(change, measure_prefs.SweepLimitEdit):
+            if (change.pid, change.device) == (self.edit_pid, self._limit_device):
+                self._show_limit(change.device)
             return
         if isinstance(change, measure_prefs.SweepLevel):
             if (change.sink, change.source) == (self.sink_node, self._source_name()):
@@ -4373,6 +4462,8 @@ class MeasureWindow(Adw.Window):
         # Keep its route fixed until the entire run has finished.
         if not self._busy:
             previous = self._sweep_device
+            if not self._sink_gone and self._limit_device != device:
+                self._show_limit(device)
             pm = self._play_map(positions)
             mapped = {k: out for k, out in pm.items() if out is not None}
             key = self._key_of(self._selected_ch)
@@ -4572,12 +4663,8 @@ class MeasureWindow(Adw.Window):
         self._start_measure(self._selected_ch)
 
     def _on_stop(self, _btn):
-        # ONE STOP FOR WHATEVER IS RUNNING. Both searches watch this
-        # flag between sweeps -- the gain ladder between rungs, the
-        # level search between probes -- so stopping either costs
-        # nothing but the time already spent. A take is not polled: it
-        # is cancelled through the session, which kills the sweep in
-        # flight.
+        # The queued worker, the walk and the player share this flag.
+        # The gain search also checks it between capture steps.
         self._stop_asked = True
         if self.session is not None and self._busy:
             self.session.cancel()            # aborts the sweep in flight
@@ -5404,7 +5491,7 @@ class MeasureWindow(Adw.Window):
         return True
 
     def _start_measure(self, ch, level_only=False):
-        if self._busy:
+        if self._busy or getattr(self, "_limit_dialog", None) is not None:
             return
         if not 0 <= ch < len(self.ch_keys):
             return
@@ -5416,6 +5503,15 @@ class MeasureWindow(Adw.Window):
                 or self._play_map().get(target) != self._mapped_targets[target]):
             self._refresh_all()
             self._error("The output changed. Check Sweep via before measuring.")
+            return
+        maximum = self._limit_percent / 100.0
+        if not maximum or self._limit_device != self._sweep_device:
+            self.limit_button.grab_focus()
+            self._error("Set a Sweep Limit in Output before playing a sweep.")
+            return
+        if not level_only and self.vol_spin.get_value() / 100.0 > maximum:
+            self._error("The measurement level exceeds the Sweep Limit. "
+                        "Lower the level or measure it again within the limit.")
             return
         # A WALK REPLACES THE MAP, PICK OR NO PICK. With a rung chosen
         # it replaces the rungs above it; with none chosen it replaces
@@ -5475,6 +5571,9 @@ class MeasureWindow(Adw.Window):
         self._walk_why = None
         self._run_target = target
         self._run_output = self._mapped_targets[target]
+        self._run_limit = sweep_io.SweepLimit(
+            maximum, self._sweep_device, self._run_output, lambda: self._stop_asked,
+            self._limit_readback)
         self._arm_walk(level_only)
         self._busy = True
         self._set_row_sensitive(False)
@@ -5578,7 +5677,7 @@ class MeasureWindow(Adw.Window):
             play_map=self.session._channel_map(self._run_target),
             on_probe=said, on_level=about_to,
             should_stop=lambda: self._stop_asked,
-            replay=replay,
+            replay=replay, limit=self._run_limit,
             gain_of=lambda: self._run_gain(col))
 
         # Keep replayed steps before the probes made by this search.
@@ -5629,7 +5728,7 @@ class MeasureWindow(Adw.Window):
                 play_map=self.session._channel_map(self._run_target),
                 on_level=lambda v, i: about_to(v, i),
                 on_step=self._map_live,
-                have=have,
+                have=have, limit=self._run_limit,
                 should_stop=lambda: self._stop_asked,
                 gain_of=lambda: self._run_gain(col))
         except level_run.SeatingChanged as e:
@@ -5828,7 +5927,7 @@ class MeasureWindow(Adw.Window):
                 col = self._run_col
                 result["capture"] = self.session.capture(
                     self._run_target, analyze=col,
-                    capture_gain=self._run_gain(col))
+                    capture_gain=self._run_gain(col), limit=self._run_limit)
         except sweep_io.MeasureCancelled as e:
             # A STOP IS NOT A FAILURE. The Stop button, the close and a
             # signal all cancel a take; _measure_done keeps quiet about
@@ -5864,6 +5963,7 @@ class MeasureWindow(Adw.Window):
         self._busy = False
         self._run_target = None
         self._run_output = None
+        self._run_limit = None
         self._run_col = None
         self._walk_live = False
         self._map_partial = []
@@ -5908,6 +6008,7 @@ class MeasureWindow(Adw.Window):
             if self.mic_inputs is not None:
                 self.mic_inputs.inputs.popdown()
                 self.mic_inputs.assign.popdown()
+        self.limit_button.set_sensitive(on and bool(self._limit_device))
         self.routing.panel.set_sensitive(on)
         self._via_picker.set_sensitive(on)
         self._sync_level_fader()
@@ -6317,9 +6418,15 @@ class MeasureWindow(Adw.Window):
         button is pressed -- which is exactly why the warning belongs
         here rather than at the moment of marking.
         """
-        body = ("A measurement sweep will now play on this device at the "
-                "measurement level. Take your headphones off your head if "
-                "they are not on the rig.")
+        maximum = self._limit_percent
+        body = f"“{self._profile_name()}” on {self.sink_desc}. "
+        if level_only:
+            body += f"The search can raise the output to {maximum}%."
+        else:
+            body += (f"This sweep will play at {self.vol_spin.get_value():.0f}%. "
+                     f"Automatic sweeps can reach {maximum}%.")
+        body += (" Take your headphones off before playback. The limit "
+                 "controls the output fader. It cannot guarantee a safe sound level.")
         go = "Play sweep"
         got = self._map_rungs() if level_only else []
         k = self._pick_rung() if level_only else None
@@ -6379,6 +6486,8 @@ class MeasureWindow(Adw.Window):
         dlg.present(self)
 
     def _on_parent_close(self, *_):
+        if self._limit_dialog is not None:
+            self._limit_dialog.cancel(dismiss=True)
         if self._busy and self.session is not None:
             self._stop_asked = True
             try:
@@ -6390,6 +6499,8 @@ class MeasureWindow(Adw.Window):
         return False                     # the parent proceeds
 
     def _on_close(self, *_):
+        if self._limit_dialog is not None:
+            self._limit_dialog.cancel(dismiss=True)
         if self._busy:
             return True                  # a sweep is in the air
         for win, _a, _h in list(self._big.values()):

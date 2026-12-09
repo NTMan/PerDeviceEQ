@@ -196,6 +196,7 @@ def test_worker_publishes_once_and_redo_never_plays(ready, monkeypatch):
     monkeypatch.setattr(level_run, "headroom_map", walk)
     for _ in range(2):
         before = w._history.peek(False)
+        m._run_limit = None
         m._run_target, m._run_col = "FL", 0
         m._level_only, m._stop_asked, m._walk_why = True, False, None
         m._arm_walk(True)
@@ -352,6 +353,7 @@ def _pause_run(m, monkeypatch, walk=False):
     m.mic_inputs.tabs.widget("AUX0").set_active(True)
     m.mic_inputs.assign_buttons["FL"].emit("clicked")
     m.vol_spin.set_value(20)
+    m._save_limit(30)
     m._loud_ack = True
     monkeypatch.setattr(m, "_ensure_session", lambda: True)
     monkeypatch.setattr(m, "_assert_capture_gain", lambda: None)
@@ -392,7 +394,8 @@ def test_delete_left_during_right_capture(ready, monkeypatch, confirm_first):
                         0.3, 60., -10., 0, 0, None, capture_channel=1, output_channel="FR")
     heard = []
 
-    def capture(key, analyze, capture_gain):
+    def capture(key, analyze, capture_gain, limit):
+        assert limit.maximum == .30 and limit.output == "FR"
         heard.append((key, analyze, session.cfg.play_map[key]))
         return rec, None, []
 

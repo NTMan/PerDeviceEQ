@@ -261,7 +261,15 @@ stays below the header as you scroll through takes.
    take and level map records the output used. When you change outputs,
    you can add takes to the same target, but a new level map needs a
    full run.
-6. **Measure the level.** The button next to Play in the header searches
+6. **Set a Sweep Limit** using the speaker with a stop bar in **Output**.
+   Remove your headphones. Drag the handle from zero to audition pink
+   noise on **Sweep via** with EQ bypassed. Release to stop and save
+   the confirmed percentage. Esc or a 30-second timeout cancels the
+   change. The ceiling applies to all targets on this profile and local
+   output port. It only limits the Measure fader. A sweep concentrates
+   energy at one frequency at a time and can still damage equipment.
+   Other players are unaffected.
+7. **Measure the level.** The button next to Play in the header searches
    for the playback level with probe sweeps, then walks a ladder upward
    from 12 dB below that level, for the channel in view (see *What the
    rig can still follow*). It is one level for the whole rig: the fader
@@ -271,7 +279,7 @@ stays below the header as you scroll through takes.
    at the level last used for this output and microphone. A passport
    walked on another rig leaves the fader yours as well, and the line
    under it says which passport and what differs.
-7. **Land about three clean takes per channel.** A green dot marks a
+8. **Land about three clean takes per channel.** A green dot marks a
    clean take: the sweep was heard, nothing clipped, and the curve stands
    at least 10 dB over its own noise in most of the band. A take that is
    not clean goes into no mean, spread or fit, and stays on the list until

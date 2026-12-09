@@ -1221,3 +1221,49 @@ def test_a_band_the_takes_all_wander_in_names_no_one():
     odd = ms.odd_takes(apart)
     assert list(odd) == [3]
     assert level_run.band_words(odd[3]).startswith("100")
+
+
+def test_guarded_capture_checks_the_live_volume_even_at_the_opening_level(
+        shim_state, tmp_path):
+    cfg = make_cfg(tmp_path, play_map={"FL": "FL"}, start_volume=.30)
+    limit = sweep_io.SweepLimit(.30, "test_sink", "FL", lambda: False)
+    with ms.MeasureSession(cfg) as ses:
+        (shim_state / "volume.json").write_text(json.dumps({"cubic": .88}))
+        rec, _, _ = ses.capture("FL", analyze=0, limit=limit)
+        assert rec.channel == "FL"
+        assert json.loads((shim_state / "volume.json").read_text())["cubic"] == .88
+        ses.set_level(.31)
+        with pytest.raises(sweep_io.RefusalError, match="Sweep Limit"):
+            ses.capture("FL", analyze=0, limit=limit)
+
+
+def test_take_at_46_percent_uses_the_preview_readback(shim_state, tmp_path, monkeypatch):
+    cfg = make_cfg(tmp_path, play_map={"FL": "FL"}, start_volume=.46)
+    # A reproducible one-unit difference in the last printed decimal.
+    # The preview honours this as 46%. The same reading used to fail Play.
+    volumes = [.097337, .097336]
+    original = sweep_io.sink_applied_volumes
+
+    def stepped(dump, sink_id):
+        cv, sv = original(dump, sink_id)
+        return (volumes[:], sv) if cv == [.097336] * 2 else (cv, sv)
+
+    monkeypatch.setattr(sweep_io, "sink_applied_volumes", stepped)
+    with ms.MeasureSession(cfg) as ses:
+        limit = sweep_io.SweepLimit(.46, "test_sink", "FL", lambda: False)
+        with pytest.raises(sweep_io.RefusalError, match="0.097337.*0.097336"):
+            ses.capture("FL", analyze=0, limit=limit)
+        assert not (shim_state / "played.json").exists()
+        # The saved values are per channel. A louder sibling must not
+        # borrow FL's reading, even if both controls still display 46%.
+        limit = sweep_io.SweepLimit(.46, "test_sink", "FL", lambda: False,
+                                   (("FL", .097337), ("FR", .097336)))
+        volumes[1] = .097337
+        with pytest.raises(sweep_io.RefusalError, match="FR requested"):
+            ses.capture("FL", analyze=0, limit=limit)
+        assert not (shim_state / "played.json").exists()
+        volumes[1] = .097336
+        rec, _, _ = ses.capture("FL", analyze=0, limit=limit)
+        assert rec.channel == "FL"
+        assert json.loads((shim_state / "played.json").read_text())["counter"] == 1
+        assert json.loads((shim_state / "volume.json").read_text())["cubic"] == .30

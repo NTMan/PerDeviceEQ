@@ -1,0 +1,171 @@
+"""Measure sweeps with no audio server or physical load."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from perdeviceeq import level_run as lr, sweep_io as io
+
+
+def guard(maximum=.25, stopped=lambda: False):
+    return io.SweepLimit(maximum, "sink", "FL", stopped)
+
+
+@pytest.mark.parametrize("value", [0., -.2, 1.01, np.inf, np.nan])
+def test_bad_limit_or_request_refused(value):
+    with pytest.raises(io.RefusalError):
+        guard(value)
+    with pytest.raises(io.RefusalError):
+        guard().check(value)
+
+
+def test_wrong_level_or_route_never_reaches_play(monkeypatch):
+    cap = SimpleNamespace(stop=lambda: None)
+    monkeypatch.setattr(io, "CaptureStream", lambda *a: cap)
+    monkeypatch.setattr(io, "CAPTURE_LEAD_S", 0)
+    sink = {"id": 9, "type": "PipeWire:Interface:Node",
+            "info": {"props": {"node.name": "sink", "media.class": "Audio/Sink",
+                               "audio.position": ["FL", "FR"]},
+                     "params": {"Props": [{}]}}}
+    props = sink["info"]["params"]["Props"][0]
+    monkeypatch.setattr(io, "_snapshot", lambda **kw:
+                        io.pw_backend.PipeWireSnapshot([sink], "sink"))
+    calls = []
+
+    def play(*a, **k):
+        calls.append(k["channel_map"])
+        raise io.MeasureCancelled()
+
+    monkeypatch.setattr(io.pw_backend, "backend", lambda: SimpleNamespace(play=play))
+
+    def try_play(limit, level=.15, port="FL"):
+        io.run_take(sink, {"id": 10}, "none", 1, 1, 48000, False,
+                    cancel=limit, channel_map=port, limit=limit, level=level)
+
+    for values in ([], [.15**3], [.15**3, .88**3], [np.nan, .15**3], [.88**3]*2):
+        props["channelVolumes"] = values
+        with pytest.raises(io.RefusalError):
+            try_play(guard())
+    props["channelVolumes"] = [.251**3] * 2
+    with pytest.raises(io.RefusalError):
+        try_play(guard(), .25)
+    props["channelVolumes"] = [.15**3] * 2
+    with pytest.raises(io.RefusalError):
+        try_play(guard(), port="FR")
+    with pytest.raises(io.MeasureCancelled):
+        try_play(guard(stopped=lambda: True))
+    assert not calls
+    with pytest.raises(io.MeasureCancelled):
+        try_play(guard())
+    assert calls == ["FL"]
+    monkeypatch.setattr(io.pw_backend, "device_key", lambda *a: "sink#other")
+    with pytest.raises(io.RefusalError):
+        try_play(guard())
+    assert calls == ["FL"]
+
+
+@pytest.fixture
+def rig(monkeypatch):
+    state = SimpleNamespace(levels=[], stops=0, capture=None, stopped=False)
+
+    def end():
+        state.stops += 1
+
+    def begin(name, volume, mute_others):
+        state.levels.append(volume)
+
+    def read(*a, **kw):
+        assert kw["cancel"] is kw["limit"] and kw["level"] == state.levels[-1]
+        if state.capture is not None:
+            return state.capture()[:, None], None
+        return np.pad(lr.mc.default_sweep().signal * .01, (48000, 48000))[:, None], None
+
+    back = SimpleNamespace(moratorium_begin=begin, moratorium_end=end)
+    monkeypatch.setattr(lr.pw_backend, "backend", lambda: back)
+    monkeypatch.setattr(lr, "write_sweep_files", lambda *a: "unused")
+    monkeypatch.setattr(lr, "run_take", read)
+    return state
+
+
+@pytest.mark.parametrize("maximum, levels", [(.08, [.08]), (.25, [.15, .25])])
+def test_quiet_signal_never_promotes_a_failed_search(rig, maximum, levels):
+    with pytest.raises(io.RefusalError, match="No usable level"):
+        lr.hunt("sink", {}, 1, limit=guard(maximum))
+    assert rig.levels == levels and rig.stops == len(levels)
+
+
+def test_room_noise_cannot_drive_the_search_up(rig):
+    rng = np.random.default_rng(20261208)
+    rig.capture = lambda: rng.normal(0, .00035, 48000 * 6)
+    with pytest.raises(io.RefusalError, match="background noise"):
+        lr.hunt("sink", {}, 1, limit=guard(.8))
+    assert rig.levels == [.15] and rig.stops == 1
+
+
+def test_replay_does_not_authorise_a_saved_louder_probe_or_seating(rig):
+    old = [{"level": .25001, "peak_dbfs": -9., "snr_db": 60.}]
+    with pytest.raises(io.RefusalError):
+        lr.hunt("sink", {}, 1, replay=old, limit=guard())
+    with pytest.raises(io.RefusalError):
+        lr.headroom_map("sink", {}, 1, .2, have=old, limit=guard())
+    assert not rig.levels and "stopped_by" not in old[0]
+
+
+def test_walk_keeps_the_last_measured_step_and_names_the_limit(rig):
+    rows = lr.headroom_map("sink", {}, 1, .1, limit=guard(.14))
+    assert rig.levels[:2] == [.1, .1]
+    assert len(rows) >= 2 and max(rig.levels) <= .14
+    assert lr.map_state(rows) == (True, "limit")
+    assert rows[-1]["level"] == round(max(rig.levels), 4)
+
+
+def test_stop_during_base_cancels_the_repeat(rig):
+    def first():
+        rig.stopped = True
+        return np.pad(lr.mc.default_sweep().signal * .01, (48000, 48000))
+
+    rig.capture = first
+    def stopped():
+        return rig.stopped
+
+    with pytest.raises(io.MeasureCancelled):
+        lr.headroom_map("sink", {}, 1, .1, limit=guard(.15, stopped),
+                        should_stop=stopped)
+    assert rig.levels == [.1] and rig.stops == 1
+
+
+def test_preview_and_play_compare_with_the_same_channel_levels(monkeypatch):
+    props = {"channelVolumes": [.097337, .097336]}
+    sink = {"id": 9, "type": "PipeWire:Interface:Node",
+            "info": {"props": {"node.name": "sink", "media.class": "Audio/Sink",
+                               "audio.position": ["FL", "FR"]},
+                     "params": {"Props": [props]}}}
+    monkeypatch.setattr(io, "_snapshot", lambda **kw:
+                        io.pw_backend.PipeWireSnapshot([sink], "sink"))
+    reading = guard(1.).verify(sink, "FL", .46, preview=True)
+    assert reading == (("FL", .097337), ("FR", .097336))
+    limit = io.SweepLimit(.46, "sink", "FL", lambda: False, reading)
+    assert limit.verify(sink, "FL", .46) == reading
+    with pytest.raises(io.RefusalError, match="outside"):
+        limit.verify(sink, "FL", .460001)
+    props["channelVolumes"][0] = .097338
+    with pytest.raises(io.RefusalError, match="FL requested"):
+        limit.verify(sink, "FL", .46)
+    props["channelVolumes"] = [.097336]
+    with pytest.raises(io.RefusalError, match="1 of 2 outputs"):
+        limit.verify(sink, "FL", .46)
+
+
+def test_measurement_owner_reads_only_the_claim_on_the_core(monkeypatch):
+    monkeypatch.setattr(io.pw_backend, "_read_metadata", lambda key: "fallback")
+    assert io.pw_backend._owner([], True) == "fallback"
+    obj = {"type": "PipeWire:Interface:Metadata",
+           "props": {"metadata.name": "per-device-eq"},
+           "metadata": [{"subject": 3, "key": "@measure", "value": "wrong"},
+                        {"subject": 0, "key": "@measure", "value": "sink"}]}
+    assert io.pw_backend._owner([obj], True) == "sink"
+    assert io.pw_backend._owner([obj, obj], True) is None
+    obj["metadata"][1]["value"] = ""
+    assert io.pw_backend._owner([obj], True) == ""
+    obj["props"]["metadata.name"] = "default"
+    assert io.pw_backend._owner([obj], True) == "fallback"

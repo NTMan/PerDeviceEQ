@@ -63,6 +63,8 @@ cp ../../data/io.github.ntman.PerDeviceEQ.desktop \
     "$APPDIR/usr/share/applications/"
 mkdir -p "$APPDIR/usr/share/icons"
 cp -r ../../data/icons/hicolor "$APPDIR/usr/share/icons/"
+install -Dm644 ../../data/icons/pde-sweep-limit-symbolic.svg \
+    "$APPDIR/usr/share/icons/hicolor/scalable/actions/pde-sweep-limit-symbolic.svg"
 
 # caches the libraries expect, regenerated against the AppDir
 if [ -x "$APPDIR/usr/bin/gdk-pixbuf-query-loaders" ]; then

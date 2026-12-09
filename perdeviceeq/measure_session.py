@@ -937,7 +937,7 @@ class MeasureSession:
         """Publish a finished capture on the thread that owns the takes."""
         self._takes.setdefault(rec.channel, []).append((rec, samples))
 
-    def capture(self, channel, analyze=None, capture_gain=None):
+    def capture(self, channel, analyze=None, capture_gain=None, limit=None):
         """Play and analyse a sweep without changing the visible take list."""
         cfg = self.cfg
         a = channel if analyze is None else analyze
@@ -968,6 +968,11 @@ class MeasureSession:
                     if cfg.raw_capture_dump else None)
         cmap = self._channel_map(channel)
         vol_arg = self._meas_volume_arg()
+        if limit is not None:
+            limit = limit.with_cancel(self._cancel)
+            limit.check(self._v_cur)
+            # The opening volume can be stale by the time Play is pressed.
+            vol_arg = self._v_cur
         auth = pw_backend.backend()
         self.eq_state = auth.moratorium_begin(
             self.sink_ident["name"], vol_arg,
@@ -981,27 +986,24 @@ class MeasureSession:
             if changed:
                 # readback settle on EVERY transport; the
                 # warm-up stays as the Bluetooth link wake
-                await_sink_volume(self.sink["id"],
-                                  self._v_cur)
+                settled = await_sink_volume(self.sink["id"], self._v_cur)
+                if limit is not None and not settled:
+                    raise RefusalError("Cannot confirm the measurement volume.")
                 if (self.sink_ident.get("device_api")
                         or "").startswith("bluez"):
                     self._warm_sink()
             vstop = threading.Event()
             if os.environ.get("PDEQ_TRACE_VOL"):
-                threading.Thread(
-                    target=watch_volume_ends,
-                    args=(self.sink["id"], vstop),
-                    kwargs={"source_id":
-                            self.source["id"]},
-                    daemon=True).start()
+                watch_volume_ends(self.sink["id"], vstop, self.source["id"])
             try:
                 data, info = run_take(self.sink, self.source, self.wav,
                                       self.wav_duration, cfg.channels,
                                       self.sweep.fs,
                                       verify=self.path_clean is None,
                                       raw_dump_path=raw_path,
-                                      cancel=self._cancel,
-                                      channel_map=cmap)
+                                      cancel=limit if limit is not None else self._cancel,
+                                      channel_map=cmap, limit=limit,
+                                      level=vol_arg)
                 gains = self._applied_gains(played)
             finally:
                 vstop.set()

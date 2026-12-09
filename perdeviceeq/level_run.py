@@ -30,8 +30,9 @@ import numpy as np
 from . import measure_build as mb
 from . import measure_core as mc
 from . import pw_backend
-from .sweep_io import run_take, write_sweep_files
+from .sweep_io import MeasureCancelled, RefusalError, run_take, write_sweep_files
 
+MIN_SWEEP_RISE_DB = 3.0         # veto a walk at the background level
 AUTO_RAMP = 2.0                 # coarse step while nothing is bracketed
 AUTO_RAMP_NEAR = 1.12           # ~3 dB, once the margin says the
                                 # crossing is close: doubling the CUBIC
@@ -485,7 +486,7 @@ def band_words(bands):
 
 # What ended a walk, and whether the map it left is finished. The
 # walk itself records only one word on its loudest rung.
-FINISHED = ("capture", "knob", "rungs")
+FINISHED = ("capture", "knob", "rungs", "limit")
 
 
 def map_state(rungs):
@@ -500,9 +501,8 @@ def map_state(rungs):
     The word is on the loudest rung and the walk puts it there:
     "capture" when the microphone ran out of room, "knob" when the
     volume reached its top, "rungs" when the budget of sweeps ran out,
-    "asked" when a hand said stop. The first three are the walk ending
-    on its own terms. The fourth is not an end, it is an interruption,
-    and a map that carries it is unfinished however many rungs it has.
+    "limit" when the next step exceeds the Sweep Limit. Only "asked"
+    signals an interruption. Such a map is unfinished whatever its size.
 
     A map with no word at all predates the walk recording one, and is
     reported the same way as an interruption: what is not known is not
@@ -1279,7 +1279,8 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                  on_level=None, should_stop=None, on_rung=None,
                  on_step=None,
                  stop_peak_dbfs=AUTO_PEAK_CEIL, step_db=MAP_STEP_DB,
-                 max_rungs=MAP_MAX_RUNGS, have=None, gain_of=None):
+                 max_rungs=MAP_MAX_RUNGS, have=None, gain_of=None,
+                 limit=None):
     """Climb from the level the search settled at, keeping what each
     rung bought -- the map of where this rig stops answering.
 
@@ -1317,6 +1318,8 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                          else sink)
     if not name:
         raise ValueError("the moratorium needs the sink's node name")
+    if limit is not None:
+        limit.check(max(r["level"] for r in have) if have else start_volume)
     outdir = tempfile.mkdtemp(prefix="pdeq-map-")
     wav = write_sweep_files(outdir, sweep, pre, post)
     duration = pre + sweep.duration_s + post
@@ -1332,72 +1335,51 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
              if r.get("peak_dbfs") is not None]
     scatter = None          # the base rung against a repeat of itself
     v = _clamp(start_volume)
-    if rungs:
-        # REBUILDING FROM A CHOSEN RUNG. Everything at or above it was
-        # dropped by the caller; the walk climbs on from the highest
-        # one kept. It costs ONE extra sweep, and that sweep is not
-        # optional: the kept top rung is played again and has to
-        # agree with itself, or the new rungs and the old ones are
-        # about two different rigs.
-        top = max(rungs, key=lambda r: r["level"])
-        # the map's one scale, kept on its base (sweep_record)
-        base_sc = next((r["scatter_db"] for r in
-                        sorted(rungs, key=lambda r: r["level"])
-                        if r.get("scatter_db")), None)
-        v = _clamp(float(top["level"]))
-        # BEFORE THE SOUND, like every other sweep here. This one is
-        # played to check the seating, and it went out silent: a hand
-        # watching a rebuild saw a sweep begin with no level and no
-        # step on the line. The rule that puts the announcement first
-        # exists because a level is worth knowing while it can still
-        # be refused, and a sweep nobody announced is the one case it
-        # was written against.
-        if on_level is not None:
-            on_level(v, "seating")
-        try:
-            again = _play_rung(back, name, sink, source, wav, duration,
-                               channels, sweep, freqs, analyze,
-                               float(top["level"]), play_map)[3]
-        except Exception:
-            again = None
-        if again is not None:
-            _check_seating(top, again, ppo=_ppo_of(freqs),
-                           scatter=base_sc)
-        max_rungs = max(0, int(max_rungs) - len(rungs))
-        # AND THE FIRST NEW RUNG GOES ABOVE THE KEPT ONE, not on top
-        # of it. The loop plays wherever v stands, so seeding v with
-        # the kept top made the walk measure that level a second time
-        # and append it: his rebuilt map came back with two rungs at
-        # 12%. The step is chosen the same way every other step is,
-        # once, before the loop begins.
-        v = _clamp(v * 10.0 ** (_first_step(exact, v, len(rungs),
-                                            step_db, stop_peak_dbfs)
-                                / 60.0))
-    # WHAT STOPPED THE WALK. It never stops because the rig gave out
-    # -- a map does not bracket, it climbs past a ceiling on purpose,
-    # since the rungs above one are where the loss grows. So the
-    # reason is always about the WALK: "capture" when the microphone
-    # ran out of room, "knob" when the volume is at its top, "rungs"
-    # when the budget of sweeps ran out, "asked" when a caller said
-    # stop.
-    #
-    # It is recorded because it decides what may be said about levels
-    # ABOVE the loudest rung. If the top rung already shows a loss,
-    # louder is worse and that may be stated: the mechanisms here are
-    # monotone in level -- a port breaks up faster with flow, a driver
-    # runs further out of stroke, a limiter clamps harder. But if the
-    # top rung is clean and the CAPTURE stopped us, nothing at all is
-    # known up there and the rig may well be fine: his Tanchjim
-    # answered every rung of fourteen decibels and stopped only
-    # because the microphone did.
-    #
-    # Three of his five rigs stop at the microphone rather than at
-    # themselves, so the difference is not a corner case.
     stopped = "rungs"
     try:
+        if rungs:
+            # REBUILDING FROM A CHOSEN RUNG. Everything at or above it was
+            # dropped by the caller; the walk climbs on from the highest
+            # one kept. It costs ONE extra sweep, and that sweep is not
+            # optional: the kept top rung is played again and has to
+            # agree with itself, or the new rungs and the old ones are
+            # about two different rigs.
+            top = max(rungs, key=lambda r: r["level"])
+            # the map's one scale, kept on its base (sweep_record)
+            base_sc = next((r["scatter_db"] for r in
+                            sorted(rungs, key=lambda r: r["level"])
+                            if r.get("scatter_db")), None)
+            v = _clamp(float(top["level"]))
+            if should_stop is not None and should_stop():
+                return []
+            if on_level is not None:
+                on_level(v, "seating")
+            try:
+                again = _play_rung(back, name, sink, source, wav, duration,
+                                   channels, sweep, freqs, analyze,
+                                   v, play_map, limit)[3]
+            except (MeasureCancelled, RefusalError):
+                raise
+            except Exception:
+                if limit is not None:
+                    raise
+                again = None
+            if again is not None:
+                _check_seating(top, again, ppo=_ppo_of(freqs),
+                               scatter=base_sc)
+            max_rungs = max(0, int(max_rungs) - len(rungs))
+            v = _clamp(v * 10.0 ** (_first_step(exact, v, len(rungs),
+                                                step_db, stop_peak_dbfs)
+                                    / 60.0))
         for i in range(int(max_rungs)):
             if should_stop is not None and should_stop():
                 stopped = "asked"
+                break
+            if limit is not None and v > limit.maximum:
+                if i == 0:
+                    raise RefusalError("The next rung exceeds the Sweep Limit. "
+                                       "The previous map is unchanged.")
+                stopped = "limit"
                 break
             # WHAT THIS SWEEP IS FOR, not only where it is played.
             # Two sweeps announced identically say nothing about why
@@ -1413,7 +1395,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                 on_level(v, i + 1)
             chan, peak_db, clipped, got = _play_rung(
                 back, name, sink, source, wav, duration, channels,
-                sweep, freqs, analyze, v, play_map)
+                sweep, freqs, analyze, v, play_map, limit)
 
             # THE FIRST RUNG IS PLAYED TWICE, and the pair is the
             # map's own measure of how much two sweeps of one rig
@@ -1425,11 +1407,14 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             # are an answer about its response. One sweep more, and
             # the two come apart.
             if i == 0 and not have:
+                if should_stop is not None and should_stop():
+                    stopped = "asked"
+                    break
                 if on_level is not None:
                     on_level(v, "scatter")
                 again = _play_rung(back, name, sink, source, wav,
                                    duration, channels, sweep, freqs,
-                                   analyze, v, play_map)[3]
+                                   analyze, v, play_map, limit)[3]
                 a = np.asarray(got.mag_db, float)
                 b = np.asarray(again.mag_db, float)
                 # A BASE THAT DISAGREES WITH ITSELF BY A WHOLE LEVEL
@@ -1977,24 +1962,36 @@ class Probe:
 
 
 def _play_rung(back, name, sink, source, wav, duration, channels,
-               sweep, freqs, analyze, v, play_map):
+               sweep, freqs, analyze, v, play_map, limit=None):
     """One sweep at volume `v`: claim, play, release, analyse.
 
     Shared by the search and the headroom map so a rung means the
     same thing in both.
     """
+    if limit is not None:
+        limit.check(v)
     back.moratorium_begin(name, v, mute_others=True)
     try:
         data, _info = run_take(sink, source, wav, duration, channels,
                                sweep.fs, verify=False,
-                               channel_map=play_map)
+                               channel_map=play_map, cancel=limit,
+                               limit=limit, level=v)
     finally:
         back.moratorium_end()
     chan = np.asarray(data)[:, min(analyze, data.shape[1] - 1)]
     peak = float(np.max(np.abs(chan))) if chan.size else 0.0
     peak_db = 20.0 * math.log10(peak) if peak > 0 else -120.0
-    return chan, peak_db, peak >= 0.999, mc.analyze_take(chan, sweep,
-                                                         freqs)
+    got = mc.analyze_take(chan, sweep, freqs)
+    if limit is not None and limit.is_set():
+        raise MeasureCancelled()
+    # A non-silent input can be room noise alone. Before an automatic
+    # walk can ask for more, require a 3 dB rise over the pre-roll
+    # in the sweep window. This test alone cannot identify the emitter.
+    if limit is not None and (got.snr_db is None
+                              or not got.snr_db >= MIN_SWEEP_RISE_DB):
+        raise RefusalError("No clear rise above background noise. "
+                           "Check Sweep via and the microphone.")
+    return chan, peak_db, peak >= 0.999, got
 
 
 def hunt(sink, source, channels, sink_name=None, analyze=0,
@@ -2003,7 +2000,7 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
          post_silence=mc.DEFAULT_POST_SILENCE, play_map=None,
          on_probe=None, on_level=None, should_stop=None,
          start=AUTO_START_VOLUME, max_adjust=AUTO_MAX_ADJUST,
-         replay=None, gain_of=None):
+         replay=None, gain_of=None, limit=None):
     """Sweep at rising levels until the rig can see under the device.
 
     Returns (volume, probes). The volume is the walk's whole product;
@@ -2043,18 +2040,35 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
         raise ValueError("the moratorium needs the sink's node name")
     ctl = AutoLevel()
     v = start_volume(start)
+    if limit is not None:
+        v = min(v, limit.maximum)
     first = 1
     for r in replay or []:
         v = float(r["level"])
+        if limit is not None:
+            limit.check(v)
+            if r.get("snr_db") is None or not r["snr_db"] >= MIN_SWEEP_RISE_DB:
+                raise RefusalError("A saved probe has no clear signal. "
+                                   "Restart the level search from the beginning.")
         ctl.observe(v, float(r["peak_dbfs"]), r.get("snr_db"),
                     bool(r.get("clipped")), r.get("thd_bound"),
                     r.get("margin_db"))
         first += 1
+
+    def next_probe(v):
+        nv = ctl.next_volume(v)
+        if limit is not None:
+            nv = min(nv, limit.maximum)
+            if abs(nv - v) < 1e-3 and ctl.ok is None:
+                raise RefusalError("No usable level within the Sweep Limit. "
+                                   "Check the output and microphone.")
+        return nv
+
     if replay:
         # the record may already hold the answer; then nothing plays
         if ctl.settled():
             return _clamp(ctl.ok[0]), []
-        nv = ctl.next_volume(v)
+        nv = next_probe(v)
         if abs(nv - v) < 1e-3:            # nowhere left to go
             return _clamp(ctl.ok[0] if ctl.ok is not None else v), []
         v = nv
@@ -2087,7 +2101,7 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
             # two are not the same thing in this codebase
             chan, peak_db, clipped, got = _play_rung(
                 back, name, sink, source, wav, duration, channels,
-                sweep, freqs, analyze, v, play_map)
+                sweep, freqs, analyze, v, play_map, limit)
             pct = bound = margin = None
             if not clipped:
                 at = mb.thd_at(freqs, got.thd_db, got.thd_noise_db)
@@ -2135,7 +2149,7 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
 
             if ctl.settled():
                 return _clamp(ctl.ok[0]), probes
-            nv = ctl.next_volume(v)
+            nv = next_probe(v)
             if abs(nv - v) < 1e-3:            # nowhere left to go
                 break
             v = nv
@@ -2156,4 +2170,6 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
     # than nothing, and let the caller say so
     if ctl.ok is not None:
         return _clamp(ctl.ok[0]), probes
+    if limit is not None:
+        raise RefusalError("No usable level found. Check the output and microphone.")
     return _clamp(v), probes

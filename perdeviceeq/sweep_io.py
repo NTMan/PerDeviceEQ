@@ -47,11 +47,12 @@ import math
 import os
 import re
 import shutil
-import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from typing import Callable
 
 import numpy as np
 
@@ -108,19 +109,6 @@ class MeasureCancelled(Exception):
     is discarded, so nothing is stored."""
 
 
-# --- subprocess plumbing -----------------------------------------------------
-
-def _run(cmd, timeout=5.0):
-    """Bounded helper run: a hung pw-* child must never hang the runner."""
-    try:
-        return subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=timeout)
-    except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(cmd, 124, "", "timeout")
-    except Exception as e:
-        return subprocess.CompletedProcess(cmd, 1, "", str(e))
-
-
 def require_tools(tools):
     missing = [t for t in tools if shutil.which(t) is None]
     if missing:
@@ -130,15 +118,15 @@ def require_tools(tools):
 
 # --- pw-dump graph inspection ------------------------------------------------
 
-def pw_dump():
-    r = _run(["pw-dump"], timeout=10.0)
-    if r.returncode != 0:
-        raise MeasureError("pw-dump failed: %s" % (r.stderr.strip() or
-                                                   r.returncode))
+def _snapshot(*, owner=False):
     try:
-        return json.loads(r.stdout)
-    except ValueError as e:
-        raise MeasureError("pw-dump returned unparsable JSON: %s" % e)
+        return pw_backend.snapshot(owner=owner)
+    except pw_backend.SnapshotError as e:
+        raise MeasureError(str(e)) from e
+
+
+def pw_dump():
+    return _snapshot().dump
 
 
 def _props(obj):
@@ -268,11 +256,9 @@ def watch_volume_ends(sink_id, stop_evt, source_id=None):
     session policy may touch asynchronously after connect."""
     t0 = time.monotonic()
     last = {}
-    while not stop_evt.wait(0.1):
-        try:
-            dump = pw_dump()
-        except Exception:
-            continue
+
+    def observe(graph):
+        dump = graph.dump
         for o in _nodes(dump):
             props = _props(o)
             cls = props.get("media.class") or ""
@@ -309,6 +295,8 @@ def watch_volume_ends(sink_id, stop_evt, source_id=None):
                        ["%.4f" % v for v in sv]))
                 last[oid] = (cv, sv)
 
+    pw_backend.trace_volume(stop_evt, observe)
+
 
 def await_sink_volume(sink_id, cubic, timeout_s=2.5):
     """Poll the sink until a just-written volume actually LANDS
@@ -321,8 +309,7 @@ def await_sink_volume(sink_id, cubic, timeout_s=2.5):
     the write's round trip can be late on ANY sink, so the
     settle is now a READBACK, not a faith. Returns True when
     the volume is seen in place; on timeout returns False and
-    says so -- a late volume must never fail the take, only
-    stop being silent."""
+    lets the caller decide whether to proceed."""
     target = float(cubic) ** 3
     tol = max(0.02 * target, 1e-4)
     deadline = time.monotonic() + timeout_s
@@ -335,7 +322,7 @@ def await_sink_volume(sink_id, cubic, timeout_s=2.5):
             return True
         if time.monotonic() >= deadline:
             print("volume settle timeout on sink %s; "
-                  "sweeping anyway" % sink_id)
+                  "volume not confirmed" % sink_id)
             return False
         time.sleep(0.05)
 
@@ -462,13 +449,15 @@ def _play_error(play):
                            play.stderr_read().strip()))
 
 
-def verify_path(sink, play):
+def verify_path(sink, play, cancel=None):
     """The sweep stream must exist and link into the target node and
     NOTHING else. Returns the path_clean dict; raises on a dirty path
     (and on pw-play dying before the stream ever links)."""
     deadline = time.monotonic() + VERIFY_TIMEOUT_S
     stream, targets = None, set()
     while time.monotonic() < deadline:
+        if cancel is not None and cancel.is_set():
+            raise MeasureCancelled()
         if play.poll() is not None and play.returncode != 0:
             raise _play_error(play)
         dump = pw_dump()
@@ -562,8 +551,90 @@ def _aim_layout(name, dump=None):
             or sink_channels(name, dump))
 
 
+@dataclass(frozen=True)
+class SweepLimit:
+    """One Measure run, bound to the output selected at the press."""
+    maximum: float
+    device: str
+    output: str
+    stopped: Callable[[], bool]
+    readback: tuple = ()  # (channel, linear volume) at the chosen fader position
+
+    def __post_init__(self):
+        if not 0 < self.maximum <= 1 or not self.device or not self.output:
+            raise RefusalError("Set a Sweep Limit and choose an output first.")
+
+    def is_set(self):
+        return self.stopped()
+
+    def with_cancel(self, event):
+        return replace(self, stopped=lambda: self.stopped() or event.is_set())
+
+    def check(self, level):
+        if self.stopped():
+            raise MeasureCancelled()
+        if level is None or not 0 < level <= self.maximum:
+            raise RefusalError("The requested level is outside the Sweep Limit "
+                               "of %.0f%%." % (100 * self.maximum))
+
+    def port(self, sink, dump):
+        name = node_ident(sink)["name"]
+        current = resolve_node(dump, name, "Audio/Sink")
+        if (current["id"] != sink["id"] or _props(current).get("node.name") != name
+                or _props(current).get("media.class") != "Audio/Sink"
+                or pw_backend.device_key(name, "Output", dump) != self.device):
+            raise RefusalError("The output device changed. Check Sweep via.")
+        keys = sink_channels(name, dump)
+        ports = [p.split(".")[0] for p in _aim_layout(name, dump)]
+        if (keys.count(self.output) != 1 or len(keys) != len(ports)
+                or not ports[keys.index(self.output)]
+                or ports.count(ports[keys.index(self.output)]) != 1):
+            raise RefusalError("The output layout changed. Check Sweep via.")
+        return ports[keys.index(self.output)] if len(ports) > 1 else None
+
+    def verify(self, sink, channel_map, level, *, preview=False):
+        """Check the same snapshot for identity, port mapping and volume."""
+        if not (preview and level == 0):
+            self.check(level)
+        graph = _snapshot(owner=True)
+        dump = graph.dump
+        if graph.measure != self.device:
+            raise RefusalError("Cannot confirm measurement mode for this output.")
+        if self.port(sink, dump) != channel_map:
+            raise RefusalError("The output layout changed. Check Sweep via.")
+        keys = sink_channels(node_ident(sink)["name"], dump)
+        if sink_volume_state(dump, sink["id"])[2]:
+            raise RefusalError("The output is muted.")
+        # A stepped control can report slightly more than level**3.
+        # Compare its reading with the one the user actually previewed.
+        # The requested fader position still has a separate, strict cap.
+        volumes, _ = sink_applied_volumes(dump, sink["id"])
+        if len(volumes) != len(keys):
+            raise RefusalError(f"PipeWire returned volume data for {len(volumes)} "
+                               f"of {len(keys)} outputs. Playback stopped.")
+        if self.readback and tuple(keys) != tuple(k for k, _ in self.readback):
+            raise RefusalError("The output channels changed. Set Sweep Limit again.")
+        target = level ** 3
+        for i, (key, v) in enumerate(zip(keys, volumes)):
+            ceiling = self.readback[i][1] if self.readback else self.maximum ** 3
+            if (not 0 <= v <= ceiling * (1 + 1e-6)
+                    or abs(v - target) > 0.02 * target):
+                actual = (f"{100 * v ** (1 / 3):.6f}%" if math.isfinite(v) and v >= 0
+                          else "an invalid volume")
+                reason = (f"{key} requested {100 * level:.4f}%, "
+                          f"PipeWire reported {actual} (linear {v:.9g}). ")
+                if not preview:
+                    reason += (f"Sweep Limit {100 * self.maximum:.0f}% "
+                               f"(linear {ceiling:.9g}). ")
+                    if not self.readback and v > ceiling:
+                        reason += "This limit has no saved readback. Set it again. "
+                raise RefusalError(reason + "Playback stopped.")
+        return tuple(zip(keys, volumes))
+
+
 def run_take(sink, source, wav_path, wav_duration_s, channels, rate,
-             verify, raw_dump_path=None, cancel=None, channel_map=None):
+             verify, raw_dump_path=None, cancel=None, channel_map=None,
+             limit=None, level=None):
     """One sweep: start capture, play the wav, collect exactly enough
     frames. Returns (frames x channels array, path_clean or None). With
     raw_dump_path, the untouched capture is written there first,
@@ -575,6 +646,10 @@ def run_take(sink, source, wav_path, wav_duration_s, channels, rate,
         time.sleep(CAPTURE_LEAD_S)
         if verify:
             cap_info = verify_capture(source, cap)
+        if limit is not None:
+            limit.verify(sink, channel_map, level)
+        if cancel is not None and cancel.is_set():
+            raise MeasureCancelled()
         play = pw_backend.backend().play(
             sink["id"], wav_path, stream_volume=1.0,
             channel_map=channel_map)

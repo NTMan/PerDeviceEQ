@@ -378,3 +378,36 @@ def test_a_declaration_is_worth_a_file_by_itself(paths):
     that did not count would be forgotten before it counted."""
     assert mp.worth_saving({}, None, False, columns={"0": {}})
     assert not mp.worth_saving({}, None, False, columns={})
+
+
+def test_sweep_limit_needs_the_same_profile_and_exact_device_key(paths):
+    m = mp.MeasureMemory()
+    line, phones = "card#[Out] Line", "card#[Out] Phones"
+    m.set_sweep_limit("origin", line, 22)
+    m.set_sweep_limit("other", line, 35)
+    m.remember("card", source="mic", volume=.77)
+    fresh = mp.MeasureMemory()
+    assert fresh.sweep_limit("origin", line) == 22
+    assert fresh.sweep_limit("other", line) == 35
+    assert fresh.sweep_limit("origin", phones) == 0
+    assert fresh.sweep_limit("clone", line) == 0
+    fresh.set_sweep_limit("origin", line, 0)
+    assert mp.MeasureMemory().sweep_limit("origin", line) == 0
+    assert mp.MeasureMemory().sweep_limit("other", line) == 35
+    assert mp.MeasureMemory().volume_for("card", "mic") == .77
+    for bad in (True, "100", 101, -5, .5, None):
+        fresh.state["sweep_limits"] = {"origin": {line: bad}}
+        assert fresh.sweep_limit("origin", line) == 0
+
+
+def test_sweep_limit_keeps_the_reading_including_undo_at_the_same_percent(paths):
+    m = mp.MeasureMemory()
+    old = (46, ())
+    new = (46, (("FL", .097337), ("FR", .097336)))
+    edit = mp.SweepLimitEdit("p", "card#port", old, new)
+    for redo, expect in ((True, new), (False, old), (True, new)):
+        edit.apply(None, m, redo)
+        assert mp.MeasureMemory().sweep_setting("p", "card#port") == expect
+    for bad in ({"FL": 1.0}, {"FL": True}, {"FL": float("nan")}, {"FL": 0}, {}):
+        m.state["sweep_limits"]["p"]["card#port"]["channels"] = bad
+        assert m.sweep_setting("p", "card#port") == (0, ())

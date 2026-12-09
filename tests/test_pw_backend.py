@@ -1275,3 +1275,120 @@ def test_source_list_seeds_columns_from_the_active_input_route():
     assert pwb.list_sources(dump)[0]["gains"] == pytest.approx([0.5, 0.8])
     del routes[0]["props"]
     assert pwb.list_sources(dump)[0]["gains"] == pytest.approx([0.2, 0.3])
+
+
+def test_one_reader_and_a_new_sample_after_a_write(monkeypatch):
+    import json
+    import threading
+    from perdeviceeq import sweep_io
+
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+    observed = []
+
+    def read(cmd, timeout):
+        assert cmd == ["pw-dump"]
+        calls.append(threading.get_ident())
+        number = len(calls)
+        if number == 1:
+            started.set()
+            assert release.wait(5)
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps([
+            {"id": number, "type": "PipeWire:Interface:Metadata",
+             "props": {"metadata.name": "per-device-eq"},
+             "metadata": [{"subject": 0, "key": "@measure", "value": "sink"}]},
+            {"type": "PipeWire:Interface:Metadata",
+             "props": {"metadata.name": "default"},
+             "metadata": [{"key": "default.audio.sink", "value": {"name": "sink"}}]}
+        ]))
+
+    monkeypatch.setattr(pwb, "_run", read)
+    b = PipeWireBackend()
+    b._moratorium = {"sink": "sink"}  # the claim belongs to this process
+    b._glib = types.SimpleNamespace(idle_add=lambda *a: observed.append(a))
+    first = pwb._reader.request()
+    try:
+        assert started.wait(5)
+        # Simulate wpctl returning during an earlier dump.
+        b._tick()
+        second = pwb._reader.request(owner=True)
+        assert second is not first
+    finally:
+        release.set()
+    assert first.result(5).dump[0]["id"] == 1
+    graph = second.result(5)
+    assert graph.measure == "sink" and graph.dump[0]["id"] == 2
+    assert graph.desktop["default_sink"] == "sink"
+    assert sweep_io.pw_dump()[0]["id"] == 3
+    assert b._busy and len(observed) == 1
+    callback, future = observed[0]
+    callback(future)
+    assert not b._busy and b.last_dump is graph.dump
+    assert len(set(calls)) == 1 and calls[0] != threading.get_ident()
+
+
+@pytest.mark.parametrize("data", ["[]", "{}", "bad", "[null]"])
+def test_failed_read_cannot_reuse_a_good_snapshot(monkeypatch, data):
+    from perdeviceeq import sweep_io
+    replies = iter(['[{"id": 17}]', data, '[{"id": 18}]'])
+    monkeypatch.setattr(pwb, "_run", lambda *a, **k:
+                        types.SimpleNamespace(returncode=0, stdout=next(replies)))
+    assert sweep_io.pw_dump()[0]["id"] == 17
+    with pytest.raises(sweep_io.MeasureError):
+        sweep_io.pw_dump()
+    assert sweep_io.pw_dump()[0]["id"] == 18
+
+
+def test_measurement_uses_live_output_not_the_heartbeat_id(rig, monkeypatch):
+    b, calls = rig
+    b.sinks = [{"name": "test_sink", "id": 99}]
+    monkeypatch.setattr(b, "_await_moratorium", lambda *a: None)
+    batches = []
+    monkeypatch.setattr(pwb, "pw_dump", lambda: batches.append(1) or FAKE_DUMP)
+    b.moratorium_begin("test_sink", 0.)
+    try:
+        b.preview_volume("test_sink", .1)
+        assert len(batches) == 1
+    finally:
+        b.moratorium_end()
+    assert len(batches) == 2
+    assert [cmd[2] for cmd in calls if cmd[:2] == ["wpctl", "set-volume"]] == ["10"] * 3
+
+
+def test_reconnected_output_does_not_inherit_restore(rig, monkeypatch):
+    b, calls = rig
+    monkeypatch.setattr(b, "_await_moratorium", lambda *a: None)
+    b.moratorium_begin("test_sink", 0.)
+    monkeypatch.setattr(pwb, "pw_dump", lambda: [dict(FAKE_DUMP[0], id=101)])
+    with pytest.raises(pwb.RefusalError, match="Output changed"):
+        b.moratorium_end()
+    assert not b.moratorium_active
+    assert not any(c[:3] == ["wpctl", "set-volume", "101"] for c in calls)
+
+
+def test_trace_and_fallback_stay_on_the_graph_reader(monkeypatch):
+    import threading
+    seen = []
+    stop = threading.Event()
+    ready = threading.Event()
+
+    def read(cmd, timeout=2):
+        seen.append((cmd[0], threading.get_ident()))
+        text = ('[{"id": 10}]' if cmd[0] == "pw-dump" else
+                "key:'@measure' value:'test_sink' type:'Spa:String:JSON'")
+        return types.SimpleNamespace(returncode=0, stdout=text)
+
+    def observe(sample):
+        seen.append((sample.dump[0]["id"], threading.get_ident()))
+        ready.set()
+
+    monkeypatch.setattr(pwb, "_run", read)
+    pwb.trace_volume(stop, observe)
+    try:
+        assert pwb.snapshot(owner=True).measure == "test_sink"
+        assert ready.wait(2)
+    finally:
+        stop.set()
+    assert [name for name, _ in seen[:3]] == ["pw-dump", "pw-metadata", 10]
+    assert len({tid for _, tid in seen}) == 1

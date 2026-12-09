@@ -32,18 +32,19 @@ def _run(cmd, timeout=2.0):
         return subprocess.CompletedProcess(cmd, 1, "", str(e))
 
 
-
-
-
-
-
 def pw_dump():
+    """Compatibility view for graph parsers. Measurement fails closed."""
     try:
-        return json.loads(_run(["pw-dump"], timeout=5.0).stdout)
-    except Exception:
+        return snapshot().dump
+    except SnapshotError:
         return []
 
+
 def default_sink_name():
+    return _reader.submit(_read_default).result()
+
+
+def _read_default():
     try:
         out = _run(["pw-metadata", "-n", "default", "0", "default.audio.sink"]).stdout
         m = re.search(r"value:'?(\{.*?\})'?", out)
@@ -1194,15 +1195,150 @@ import threading
 import time
 import sys
 import weakref
+from concurrent.futures import Future
+from contextlib import contextmanager
+from dataclasses import dataclass
+from queue import Empty, Queue
 
 from .config import LISTENER_KEY, MEASURE_KEY, METADATA_NAME
-from .audio_backend import AudioBackend
+from .audio_backend import AudioBackend, RefusalError
 
 
-# The heir's own verbs: they lived in py while the trio
-# still had twins there; the doomed module only slims now, so the
-# code that exists solely for this class lives with this class.
+class SnapshotError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class PipeWireSnapshot:
+    # Treat the graph and its objects as read-only. Only the heartbeat
+    # publishes a desktop view, even when a sweep requests fresh samples.
+    dump: list
+    measure: str | None
+    desktop: dict | None = None
+
+
+def _core_values(dump, key):
+    """Only subject zero can hold the claim. Keep duplicate claims visible."""
+    values = []
+    for obj in dump:
+        if obj.get("type") != "PipeWire:Interface:Metadata":
+            continue
+        props = obj.get("props") or (obj.get("info") or {}).get("props") or {}
+        if props.get("metadata.name") != METADATA_NAME:
+            continue
+        for item in obj.get("metadata") or []:
+            if item.get("subject") == 0 and item.get("key") == key:
+                values.append(item.get("value"))
+    return values
+
+
+def _owner(dump, required):
+    owners = _core_values(dump, MEASURE_KEY)
+    if not owners and required:
+        return _read_metadata(MEASURE_KEY)
+    return owners[0] if len(owners) == 1 else None
+
+
+class _GraphReader:
+    """One reader for the desktop, measurement and CLI. Never waits for GTK
+    or takes the writer's locks. Combine requests only until a read starts.
+    A request made after wpctl returns must not join an earlier read.
+    """
+    def __init__(self):
+        self.jobs = Queue()
+        self.lock = threading.Lock()
+        self.pending = self.worker = self.trace = None
+        self.owner = self.desktop = False
+
+    def _enqueue(self, fn, *args):
+        if self.worker is None:
+            self.worker = threading.Thread(target=self._serve, daemon=True,
+                                           name="pde-pw")
+            self.worker.start()
+        future = Future()
+        self.jobs.put((future, fn, args))
+        return future
+
+    def submit(self, fn, *args):
+        with self.lock:
+            return self._enqueue(fn, *args)
+
+    def set_trace(self, stop, observe):
+        self.trace = (stop, observe)
+
+    def _serve(self):
+        # Even the optional volume trace uses this reader. Reuse an
+        # intervening graph read instead of taking another sample.
+        while True:
+            try:
+                item = self.jobs.get(timeout=.1 if self.trace else None)
+            except Empty:
+                if self.trace and not self.trace[0].is_set():
+                    self.request()
+                else:
+                    self.trace = None
+                continue
+            future, fn, args = item
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                future.set_result(fn(*args))
+            except BaseException as e:
+                future.set_exception(e)
+
+    def request(self, *, owner=False, desktop=False):
+        with self.lock:
+            self.owner |= owner
+            self.desktop |= desktop
+            if self.pending is None:
+                self.pending = self._enqueue(self._collect)
+            return self.pending
+
+    def _collect(self):
+        with self.lock:
+            owner, desktop = self.owner, self.desktop
+            self.pending = None
+            self.owner = self.desktop = False
+        r = _run(["pw-dump"], timeout=5.0)
+        if r.returncode:
+            raise SnapshotError(f"pw-dump failed: {r.stderr.strip() or r.returncode}")
+        try:
+            dump = json.loads(r.stdout)
+        except ValueError as e:
+            raise SnapshotError(f"pw-dump returned unparsable JSON: {e}") from e
+        if not isinstance(dump, list) or not dump or not all(
+                isinstance(o, dict) for o in dump):
+            raise SnapshotError("pw-dump returned no usable graph")
+        measure = _owner(dump, owner)
+        view = None
+        if desktop:
+            default = default_sink_from_dump(dump) or _read_default()
+            view = _desktop_view(dump, default, measure)
+        graph = PipeWireSnapshot(dump, measure, view)
+        if self.trace and not self.trace[0].is_set():
+            try:
+                self.trace[1](graph)
+            except Exception:
+                self.trace = None
+        return graph
+
+
+_reader = _GraphReader()
+
+
+def trace_volume(stop, observe):
+    _reader.submit(_reader.set_trace, stop, observe)
+
+
+def snapshot(*, owner=False):
+    return _reader.request(owner=owner).result()
+
+
 def metadata_get(key):
+    return _reader.submit(_read_metadata, key).result()
+
+
+def _read_metadata(key):
     r = _run(["pw-metadata", "-n", METADATA_NAME, "0", key])
     m = re.search(r"key:'%s' value:'(.*?)' type:" % re.escape(key),
                   r.stdout, re.S)
@@ -1456,6 +1592,15 @@ class StreamHandle:
         return self._proc.poll() is None
 
 
+def _desktop_view(dump, default, measure):
+    entries = PipeWireBackend._channel(dump)
+    ver = (entries or {}).get("protocol")
+    return {"sinks": list_sinks(dump, default=default or ""),
+            "sources": list_sources(dump), "default_sink": default,
+            "hook": (entries is not None, None if ver is None else str(ver)),
+            "measure": measure}
+
+
 class PipeWireBackend(AudioBackend):
     """The audio server is PipeWire. Volume, mute and streams address
     a node by its name; a filter graph is published for a device, the
@@ -1468,6 +1613,7 @@ class PipeWireBackend(AudioBackend):
         # the sweep
         self._streams = weakref.WeakSet()
         self._streams_lock = threading.Lock()
+        self._samples = threading.local()
         # the heartbeat (start/stop); stop() reads it before any start
         self._timer = 0
         self._busy = False
@@ -1486,8 +1632,24 @@ class PipeWireBackend(AudioBackend):
 
     # -- state verbs ---------------------------------------------------
 
+    @contextmanager
+    def _measurement_reads(self, sink):
+        dump = pw_dump()
+        self._samples.dump = dump
+        try:
+            node_id = resolve_sink_id(sink, dump)
+            if node_id is None:
+                raise RefusalError("The measurement output disappeared.")
+            yield node_id
+        finally:
+            del self._samples.dump
+
+    def _sample(self):
+        dump = getattr(self._samples, "dump", None)
+        return pw_dump() if dump is None else dump
+
     def _graph_key(self, sink):
-        return device_key(sink)
+        return device_key(sink, dump=self._sample())
 
     def _push_graph(self, device, value):
         return metadata_set(device,
@@ -1502,6 +1664,12 @@ class PipeWireBackend(AudioBackend):
         server for the id with a pw-dump per write was a poll per
         write; the server is asked only for a sink the listing does
         not have yet."""
+        sample = getattr(self._samples, "dump", None)
+        if sample is not None:
+            return resolve_sink_id(name, sample)
+        hold = self._moratorium
+        if hold and hold["sink"] == name:
+            return hold["restore"]["output_id"]
         for s in self.sinks or []:
             if s.get("name") == name:
                 return s["id"]
@@ -1510,7 +1678,7 @@ class PipeWireBackend(AudioBackend):
     def _read_mute(self, device):
         """The sink's OWN mute, not its streams'. A desktop fader at
         its far left sets this rather than a zero volume."""
-        dump = pw_dump()
+        dump = self._sample()
         try:
             sink_id = resolve_sink_id(device, dump)
         except Exception:
@@ -1526,7 +1694,7 @@ class PipeWireBackend(AudioBackend):
 
     def _push_mute(self, device, mute):
         try:
-            sink_id = resolve_sink_id(device)
+            sink_id = self._sink_id(device)
         except Exception:
             return
         set_sink_mute(sink_id, mute)
@@ -1536,7 +1704,7 @@ class PipeWireBackend(AudioBackend):
             for node_id in (prior or []):
                 set_stream_mute(node_id, False)
             return None
-        dump = pw_dump()
+        dump = self._sample()
         sink_id = resolve_sink_id(sink, dump)
         muted = []
         for st in self._foreign_output_streams(dump, sink_id):
@@ -1578,11 +1746,19 @@ class PipeWireBackend(AudioBackend):
         return out
 
     def _read_graph(self, device):
-        value = metadata_get(device)
+        dump = getattr(self._samples, "dump", None)
+        values = _core_values(dump, device) if dump is not None else []
+        if len(values) > 1:
+            return None
+        if values and isinstance(values[0], str):
+            value = values[0]
+        else:
+            # pw-dump may decode a JSON graph. Preserve the exact string.
+            value = metadata_get(device)
         return None if value == LISTENER_KEY else value
 
     def _read_volume(self, device):
-        dump = pw_dump()
+        dump = self._sample()
         try:
             sink_id = resolve_sink_id(device, dump)
         except Exception:
@@ -1715,18 +1891,7 @@ class PipeWireBackend(AudioBackend):
         default = default_sink_from_dump(dump)
         if default is None:
             default = default_sink_name()
-        found, ver = self.hook_protocol(dump)
-        return {
-            "sinks": list_sinks(dump, default=default),
-            "sources": list_sources(dump),
-            "default_sink": default,
-            # the hook rides the snapshot: watched every beat, not
-            # asked once at startup and trusted for the session
-            "hook": (found, ver),
-            # and so does the device a measurement named to it: whether
-            # a measurement still holds the name is the base's question
-            "measure": (self._channel(dump) or {}).get(MEASURE_KEY),
-        }
+        return _desktop_view(dump, default, _owner(dump, False))
 
     def update(self, dump=None):
         """Refresh from one pw_dump (fetched if not given). Returns
@@ -1758,19 +1923,18 @@ class PipeWireBackend(AudioBackend):
             return True                  # previous refresh running
         self._busy = True
 
-        def work():
-            snap = None
-            try:
-                snap = self._pull()
-            finally:
-                self._glib.idle_add(self._apply_snap, snap)
-        in_thread(work)
-        return True                      # keep the timer running
+        _reader.request(desktop=True).add_done_callback(
+            lambda future: self._glib.idle_add(self._apply_snap, future))
+        return True
 
-    def _apply_snap(self, snap):
+    def _apply_snap(self, future):
         self._busy = False
-        if snap is not None:
-            self._ingest(snap)
+        try:
+            graph = future.result()  # already complete
+        except SnapshotError:
+            return False
+        self.last_dump = graph.dump
+        self._ingest(graph.desktop)
         return False
 
     # -- measurement streams ---------------------------------------------

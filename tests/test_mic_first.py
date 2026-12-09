@@ -578,6 +578,7 @@ def test_two_faders_and_play_are_ordered_even_if_the_first_write_stalls(rig, mon
     m._point_col(0, ["FL"])
     m._point_col(1, [])
     m.vol_spin.set_value(20)
+    m._save_limit(30)
     m._loud_ack = True
     m._selected_source()["routes"][0]["channel_volumes"] = [0.001, 0.027, 0.064]
     first, release, played = Event(), Event(), Event()
@@ -613,6 +614,7 @@ def test_stop_before_queued_sweep_makes_no_sound(rig, monkeypatch):
     m._add_pair("FL")
     m._point_col(0, ["FL"])
     m.vol_spin.set_value(20)
+    m._save_limit(30)
     m._loud_ack = True
     queued, played = [], []
     monkeypatch.setattr(m, "_ensure_session", lambda: True)
@@ -726,6 +728,7 @@ def test_preflight_checks_the_input_that_will_record(rig, monkeypatch):
     m.gain_spin.set_value(27)
     m._on_col_pick(0)
     m.vol_spin.set_value(20)
+    m._save_limit(30)
     m._loud_ack = True
     monkeypatch.setattr(m, "_ensure_session", lambda: True)
     monkeypatch.setattr(m, "_measure_worker", lambda: None)
@@ -951,3 +954,132 @@ def test_resume_checks_only_earlier_probes_and_never_warns_on_replacement(rig, m
             assert "input gain" not in dialog.get_body()
             assert dialog.get_default_response() == "go"
         dialog.close()
+
+
+def test_sweep_limit_is_explicit_and_never_raised_by_the_working_level(rig, monkeypatch):
+    m = rig
+    m._add_pair("FL")
+    m._point_col(0, ["FL"])
+    errors, jobs = [], []
+    monkeypatch.setattr(m, "_error", errors.append)
+    monkeypatch.setattr(m._input_jobs, "submit", jobs.append)
+    monkeypatch.setattr(m, "_ensure_session", lambda: True)
+    m.vol_spin.set_value(20)
+    assert m._limit_percent == 0
+    for walk in (False, True):
+        m._start_measure(0, level_only=walk)
+        assert "Sweep Limit" in errors[-1] and not jobs
+    reading = (("FL", .005833), ("FR", .005832))
+    m._save_limit(18, reading)
+    m._set_volume_display(.22)
+    m.vol_spin.set_sensitive(False)
+    m._start_measure(0)
+    assert "exceeds" in errors[-1] and not jobs
+    assert m._limit_percent == 18 and m.vol_spin.get_value() == 22
+    m._loud_ack = True
+    m._start_measure(0, level_only=True)
+    assert jobs and not m.limit_button.is_sensitive()
+    assert m._run_limit.maximum == .18 and m._run_limit.output == "FL"
+    assert m._run_limit.readback == reading
+    m._measure_done({"error": None})
+    m._set_sink_gone(True)
+    assert not m._limit_percent and not m.limit_button.is_sensitive()
+
+
+def test_limit_follows_the_edited_profile_and_undo_never_plays(rig, monkeypatch):
+    m, w = rig, rig.parent
+    monkeypatch.setattr(type(m), "_sync_inmeter", lambda self: None)
+    assert w.current_pid == "a" and m.edit_pid == "b"
+    device = m._sweep_device
+    m._save_limit(22)
+    m._save_limit(19)
+    m._loud_ack = True
+    w._undo()
+    assert not m._loud_ack and m._limit_percent == 22
+    assert m.memory.sweep_limit("a", device) == 0
+    w._redo()
+    assert m._limit_percent == 19 and not m._busy
+    history._close_measure(m)
+    w._undo()
+    assert measure_prefs.MeasureMemory().sweep_limit("b", device) == 22
+    w._edit_profile(w.store.get("a"))
+    other = w._measure_win
+    assert not other._limit_percent
+    other._save_limit(11)
+    history._close_measure(other)
+    w._edit_profile(w.store.get("b"))
+    reopened = w._measure_win
+    try:
+        assert reopened._limit_percent == 22 and not reopened._loud_ack
+        assert reopened.memory.sweep_limit("a", device) == 11
+        assert "sweep_limits" not in w.store.get("b")
+        reopened._set_sink_gone(True)
+        assert not reopened._limit_percent
+        reopened._set_sink_gone(False)
+        assert reopened._limit_percent == 22
+    finally:
+        history._close_measure(reopened)
+
+
+@pytest.mark.parametrize("how", ["release", "cancel", "timeout", "focus", "changed", "zero"])
+def test_limit_drag(rig, monkeypatch, how):
+    import time
+    from types import SimpleNamespace
+    from perdeviceeq import limit_dialog
+    m = rig
+    m._add_pair("FL")
+    m._point_col(0, ["FL"])
+    m._save_limit(9)
+    errors = []
+    monkeypatch.setattr(m, "_error", errors.append)
+
+    def simulate(job):
+        job.stop.wait(2)
+        return job.released
+
+    monkeypatch.setattr(limit_dialog.Preview, "run", simulate)
+    m.limit_button.emit("clicked")
+    d = m._limit_dialog
+    assert d.clock.get_text() == "30 s"
+    assert m.limit_button.get_child().get_icon_name() == "pde-sweep-limit-symbolic"
+    assert "Sweep Limit" in m.limit_button.get_tooltip_text()
+    assert d.scale.get_value() == 0
+    denied = []
+    gesture = SimpleNamespace(set_state=denied.append)
+    d._begin(gesture, 105, 12)
+    d._move(gesture, 30, 0)
+    assert denied and d.job is None
+    d._begin(gesture, 12, 12)
+    assert not d.job
+    d._move(gesture, 90, 0)
+    job = d.job
+    assert job is not None and job.output == "FL"
+    assert round(d.scale.get_value()) == job.pointer > 0
+    assert d.value.get_text() == "0%"
+    job.readings[15] = (("FL", .003376), ("FR", .003376))
+    job.confirmed = job.requested = 15
+    d._tick()
+    assert round(d.scale.get_value()) == job.pointer
+    assert d.value.get_text() == "15%"
+    job.confirmed = 16  # server is one frame ahead of the visible value
+    if how == "timeout":
+        job.deadline = 0
+    elif how == "cancel":
+        d.cancel()
+    elif how == "focus":
+        d._focus(SimpleNamespace(is_active=lambda: False))
+    elif how == "changed":
+        monkeypatch.setattr(m, "_play_map", lambda: {"FL": "FR"})
+    d._release(gesture, 0 if how == "zero" else 90, 0)
+    assert job.stop.is_set()
+    end = time.monotonic() + 3
+    while d.job and time.monotonic() < end:
+        history.GLib.MainContext.default().iteration(False)
+        time.sleep(.005)
+    assert d.job is None
+    assert m._limit_percent == (15 if how == "release" else 9)
+    assert m._limit_readback == (job.readings[15] if how == "release" else ())
+    assert bool(errors) == (how == "changed")
+    if how in ("cancel", "timeout", "focus", "zero"):
+        assert d.scale.get_value() == 0
+        d.close()

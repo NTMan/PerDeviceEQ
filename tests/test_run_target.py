@@ -153,6 +153,8 @@ def test_a_run_holds_its_target_from_the_press_to_the_end(monkeypatch):
     w = types.SimpleNamespace(
         mic_col=0, ch_keys=["FL", "FR"], _mapped_targets={"FL": "FL", "FR": "AUX6"},
         _play_map=lambda: {"FR": "AUX6"}, sink_node="sink", _sweep_device="sink",
+        _limit_device="sink",
+        _limit_percent=35, _limit_readback=(),
         _busy=False, _loud_ack=True,
         _rebuild_ack=False, vol_spin=_Spin(30), gain_spin=_Spin(10),
         mic_of={1: 0}, _sink_gone=False, _mic_gone=False,

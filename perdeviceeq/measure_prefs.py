@@ -367,6 +367,13 @@ class MicProfileStore:
                 if v.get("knee")}
 
 
+def _valid_readback(percent, pairs):
+    target = (percent / 100) ** 3
+    return all(isinstance(k, str) and k and type(v) in (float, int)
+               and 0 < v <= 1 and abs(v - target) <= 0.02 * target
+               for k, v in pairs)
+
+
 class MeasureMemory:
     """Per-sink recall: {sink_node: {"mic_profile": id, "volume": float}}.
     On reopening the window for a sink, its last mic and a starting
@@ -430,6 +437,46 @@ class MeasureMemory:
                 gains[source] = {}
             gains[source][str(col)] = value
         _atomic_write(MEASURE_STATE_FILE, self.state)
+
+    def sweep_limit(self, pid, device):
+        return self.sweep_setting(pid, device)[0]
+
+    def sweep_setting(self, pid, device):
+        """Keep the original integer limits usable without inventing a reading."""
+        limits = self.state.get("sweep_limits")
+        outputs = limits.get(pid) if isinstance(limits, dict) else None
+        entry = outputs.get(device) if isinstance(outputs, dict) else None
+        if type(entry) is int and 0 < entry <= 100:
+            return entry, ()
+        if isinstance(entry, dict):
+            percent, values = entry.get("percent"), entry.get("channels")
+            if (type(percent) is int and 0 < percent <= 100
+                    and isinstance(values, dict) and values
+                    and _valid_readback(percent, values.items())):
+                return percent, tuple(values.items())
+        return 0, ()
+
+    def set_sweep_limit(self, pid, device, percent, readback=()):
+        if not pid or not device or type(percent) is not int or not 0 <= percent <= 100:
+            raise ValueError("Invalid sweep limit or missing profile or output")
+        if readback and not _valid_readback(percent, readback):
+            raise ValueError("Invalid sweep limit readback")
+        limits = self.state.get("sweep_limits")
+        limits = dict(limits) if isinstance(limits, dict) else {}
+        outputs = limits.get(pid)
+        outputs = dict(outputs) if isinstance(outputs, dict) else {}
+        if percent:
+            outputs[device] = ({"percent": percent, "channels": dict(readback)}
+                               if readback else percent)
+        else:
+            outputs.pop(device, None)
+        if outputs:
+            limits[pid] = outputs
+        else:
+            limits.pop(pid, None)
+        updated = dict(self.state, sweep_limits=limits)
+        _atomic_write(MEASURE_STATE_FILE, updated)
+        self.state = updated
 
     def volume_for(self, sink, source):
         """The last good auto-level volume for this sink+source pair, or
@@ -544,6 +591,18 @@ class InputGain:
         if self.sensitivity is not None:
             self.sensitivity.apply(mics, memory, redo)
         memory.remember_input_faders({self.key: self.after if redo else self.before})
+
+
+@dataclass(frozen=True)
+class SweepLimitEdit:
+    pid: str
+    device: str
+    before: tuple
+    after: tuple
+
+    def apply(self, mics, memory, redo):
+        setting = self.after if redo else self.before
+        memory.set_sweep_limit(self.pid, self.device, *setting)
 
 
 @dataclass(frozen=True)

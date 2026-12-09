@@ -36,6 +36,7 @@ def _walker(saved):
     w.ch_keys = ["FL", "FR"]
     w.mic_of = {0: 0, 1: 1}
     w.mic_col = 0
+    w._run_limit = None
     w._walk_phase = None
     w._walk_why = None
     w._walk_probes = []
@@ -135,7 +136,7 @@ def test_a_walk_records_the_gain_of_the_column_that_heard_it(monkeypatch):
             self.signal_dbfs = -40.0
 
     def play(back, name, sink, source, wav, duration, channels,
-             sweep, fr, analyze, v, play_map):
+             sweep, fr, analyze, v, play_map, limit=None):
         db = 60.0 * math.log10(v / 0.12)
         return None, -30.0 + db, False, Got(db)
 

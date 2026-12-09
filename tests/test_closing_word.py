@@ -73,6 +73,7 @@ def _win():
     w._walk_probes = []
     w._stop_asked = False
     w._level_only = True
+    w._run_limit = None
     w._run_target = "FL"
     w._run_col = 0
     w._busy = True
@@ -187,7 +188,7 @@ def _take_that_raises(monkeypatch, exc):
     win._take_level = None
     win._measure_done = lambda result: None
 
-    def take(ch, analyze=None, capture_gain=None):
+    def take(ch, analyze=None, capture_gain=None, limit=None):
         raise exc
     win.session.capture = take
     mw.MeasureWindow._measure_worker(win)

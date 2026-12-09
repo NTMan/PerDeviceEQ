@@ -119,7 +119,7 @@ def test_a_take_is_told_the_gain_of_the_column_that_hears_it(monkeypatch):
     monkeypatch.setattr(mw, "GLib", _Idle)
     w = types.SimpleNamespace(
         ch_keys=["FL", "FR"],
-        _run_target="FR", _run_col=1, _stop_asked=False, _level_only=False, _take_level=0.2,
+        _run_limit=None, _run_target="FR", _run_col=1, _stop_asked=False, _level_only=False, _take_level=0.2,
         _run_gains=[0.1, 0.5], _gain_kind="hardware",
         _assert_entry_route=lambda: None,
         _assert_capture_gain=lambda: None,

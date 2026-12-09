@@ -3094,7 +3094,8 @@ class EqWindow(Adw.ApplicationWindow):
             elif isinstance(change, (ProfileEdit, TakeCalibration, TakeEdit, LevelMapEdit)):
                 self._replay_profile_edit(change, redo)
             elif isinstance(change, (measure_prefs.MicEdit, measure_prefs.MicChoice,
-                                     measure_prefs.SweepLevel, measure_prefs.InputGain)):
+                                     measure_prefs.SweepLevel, measure_prefs.SweepLimitEdit,
+                                     measure_prefs.InputGain)):
                 self._replay_rig(change, redo)
             elif change:
                 present = change.created if redo else not change.created

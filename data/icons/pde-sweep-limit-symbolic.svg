@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- The playback speaker and a sound wave meeting a stop. CC0. -->
+  <path fill="#2e3436" d="M0 6H2.5L7 2V14L2.5 10H0Z"/>
+  <path fill="none" stroke="#2e3436" stroke-width="2" stroke-linecap="round"
+        d="M10 5Q12.5 8 10 11M15 2V14"/>
+</svg>

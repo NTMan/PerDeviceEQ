@@ -108,6 +108,20 @@ listener, headroom that never lies.
   - Before a partial rebuild, the sweep confirmation compares the
     Record via gain with the retained rungs and search answer, or with
     the earlier steps of a resumed search. A mismatch defaults to Cancel.
+  - Measure remembers the Sweep Limit for each combination of profile
+    and local output device and port. A new combination starts at zero.
+    Dragging from zero plays pink noise without EQ on Sweep via.
+    Release stops playback and saves the confirmed level shown.
+    Timeout, Esc and loss of focus leave the previous limit in place.
+    Undo restores the previous limit. Playback needs confirmation after
+    a change. The limit stays off the exported profile.
+    Takes, probes, repeats and rebuilds check the requested level,
+    then the route and volume reported by PipeWire before playback.
+    Stop also reaches the player during a level walk.
+  - A search with no usable answer leaves the working level alone.
+    Automatic sweeps need a rise of at least 3 dB over the background.
+    A map that runs into the limit keeps its last measured rung and
+    records why it stopped.
   - The playback fader marks unmeasured levels in grey. Once output
     falls short, red continues to 100%, striped beyond the measured
     range. Without a map the fader has no extra marks.
@@ -163,20 +177,11 @@ listener, headroom that never lies.
 
 ### Sweep level limit
 
-- Give Measure an output ceiling independent of the microphone gain,
-  the working level and the level map. Check it before the first probe,
-  every step up, the second base sweep, a seating check, a resumed
-  search and a manual take. A saved level above the ceiling must not
-  raise it. Leave the old measurement intact if a run cannot start.
-- Check the output route and applied level before playback. Stop on
-  failed readback or a change of route. Stop must reach the sweep in
-  progress and prevent the next one, including repeats.
-- Require evidence of the sweep in the recording before going louder.
-  A live microphone can pick up room noise with no signal from the
-  selected output. A failed search must leave the working level alone.
-- Keep the last measured rung and say when the output limit ended
-  the walk. Distinguish that from a capture limit and from measured
-  compression. Leave unmeasured levels marked as such.
+- Verify the limit on hardware with a dummy load. Check stepped
+  controls, delayed volume changes and loss of the device mid-sweep.
+  The last PipeWire reading before playback cannot catch later changes.
+- Identify the sweep in the recording before going louder. A rise
+  above the background alone can come from an unrelated sound.
 - Compare the bare sweep with normal playback after EQ and preamp,
   using the same output gain. Check peaks, short windows, frequency
   bands and the whole sequence of sweeps. Music can help lower a
@@ -185,8 +190,8 @@ listener, headroom that never lies.
 
 ### Capture gain and level maps
 
-- Keep stopping at the microphone limit until the sweep ceiling is in
-  place. Before lowering analogue gain during a walk, check the M62's
+- Keep stopping at the microphone limit until the output checks pass
+  on hardware. Before lowering analogue gain during a walk, check the M62's
   actual gain steps and the overlap needed to join the two parts.
   Lower gain cannot rule out overload at the capsule.
 - Replay recorded maps around the 2 dB comparison threshold. Check

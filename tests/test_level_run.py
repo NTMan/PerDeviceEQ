@@ -490,7 +490,7 @@ def test_the_map_records_what_stopped_it():
     def rig(head_db, start):
         """A rig that answers everything; only the capture limits it."""
         def play(back, name, sink, source, wav, duration, channels,
-                 sweep, fr, analyze, v, play_map):
+                 sweep, fr, analyze, v, play_map, limit=None):
             db = 60.0 * math.log10(v / start)
             return None, -level_run.AUTO_PEAK_CEIL * 0 - head_db + db, \
                 False, Got(np.full(len(freqs), db))
@@ -539,7 +539,7 @@ def test_an_interrupted_search_is_not_a_search():
         snr_db = 45.0
 
     def play(back, name, sink, source, wav, duration, channels,
-             sweep, fr, analyze, v, play_map):
+             sweep, fr, analyze, v, play_map, limit=None):
         g = Got()
         g.mag_db = np.zeros(len(freqs))
         g.thd_db = np.full(len(freqs), -60.0)
@@ -590,7 +590,7 @@ def test_the_map_climbs_past_the_border_rather_than_closing_on_it():
 
     def rig(border):
         def play(back, name, sink, source, wav, duration, channels,
-                 sweep, fr, analyze, v, play_map):
+                 sweep, fr, analyze, v, play_map, limit=None):
             played.append(v)
             db = 60.0 * math.log10(v / 0.42)
             mag = np.full(len(freqs), db)
@@ -658,7 +658,7 @@ def test_a_silent_capture_does_not_send_the_ramp_climbing():
             self.thd_noise_db = np.full(len(freqs), -20.0)
 
     def silent(back, name, sink, source, wav, duration, channels,
-               sweep, fr, analyze, v, play_map):
+               sweep, fr, analyze, v, play_map, limit=None):
         played.append(v)
         return None, -120.0, False, Got()
 
@@ -705,7 +705,7 @@ def test_a_knob_decibel_is_not_a_decibel():
     def bluetooth(start, pk0, gain_ratio):
         """A sink that delivers `gain_ratio` dB for every knob dB."""
         def play(back, name, sink, source, wav, duration, channels,
-                 sweep, fr, analyze, v, play_map):
+                 sweep, fr, analyze, v, play_map, limit=None):
             db = 60.0 * math.log10(v / start) * gain_ratio
             peaks.append(pk0 + db)
             return None, pk0 + db, False, \
@@ -774,7 +774,7 @@ def test_the_map_measures_its_own_scatter():
 
     def rig(noise):
         def play(back, name, sink, source, wav, duration, channels,
-                 sweep, fr, analyze, v, play_map):
+                 sweep, fr, analyze, v, play_map, limit=None):
             db = 60.0 * math.log10(v / 0.4)
             mag = np.full(len(freqs), db) + rng.normal(0, noise,
                                                        len(freqs))
@@ -1020,7 +1020,7 @@ class _Got:
 
 def _rig(played, head_db=30.0, start=0.4, bump=0.0):
     def play(back, name, sink, source, wav, duration, channels,
-             sweep, fr, analyze, v, play_map):
+             sweep, fr, analyze, v, play_map, limit=None):
         played.append(round(float(v), 4))
         db = 60.0 * math.log10(v / start)
         return None, -head_db + db, False, _Got(
@@ -1309,7 +1309,7 @@ def test_a_base_sweep_that_lost_a_whole_level_is_not_kept(monkeypatch):
     calls = {"n": 0}
 
     def rig(back, name, sink, source, wav, duration, channels,
-            sweep, fr, analyze, v, play_map):
+            sweep, fr, analyze, v, play_map, limit=None):
         played.append(round(float(v), 4))
         calls["n"] += 1
         db = 60.0 * math.log10(v / 0.4)
@@ -1542,7 +1542,7 @@ def test_every_sweep_of_a_walk_is_announced_first(monkeypatch):
     played, said = [], []
 
     def rig(back, name, sink, source, wav, duration, channels,
-            sweep, fr, analyze, v, play_map):
+            sweep, fr, analyze, v, play_map, limit=None):
         # every sweep must have been announced before it plays
         assert len(said) >= len(played) + 1, \
             "sweep %d played unannounced" % (len(played) + 1)
@@ -1848,7 +1848,7 @@ def _knob_rig(played, start=0.15):
     the level, the distortion floor stays far under the signal, so
     the search brackets and closes on its own."""
     def play(back, name, sink, source, wav, duration, channels,
-             sweep, fr, analyze, v, play_map):
+             sweep, fr, analyze, v, play_map, limit=None):
         played.append(round(float(v), 4))
         db = 60.0 * math.log10(v / start)
         n = len(fr)
@@ -1937,7 +1937,7 @@ def test_every_sweep_of_a_walk_records_the_gain_it_was_heard_at():
             self.thd_noise_db = np.full(len(freqs), -90.0)
 
     def play(back, name, sink, source, wav, duration, channels,
-             sweep, fr, analyze, v, play_map):
+             sweep, fr, analyze, v, play_map, limit=None):
         card["played"] += 1
         if card["played"] == card["at"]:          # the walker moves it
             card["gain"] = [0.2, "hardware"]

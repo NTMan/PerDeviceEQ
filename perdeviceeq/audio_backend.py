@@ -69,6 +69,7 @@ import threading
 import time
 import traceback
 from abc import ABC, abstractmethod
+from contextlib import nullcontext
 
 from . import config, debug
 from .config import MEASURE_KEY, STRIP
@@ -409,6 +410,11 @@ class AudioBackend(ABC):
 
     # -- the moratorium ------------------------------------------------
 
+    def _measurement_reads(self, sink):
+        """Group reads between writes. A backend can share a single sample
+        and return a handle to address the observed output during preview."""
+        return nullcontext(None)
+
     def moratorium_begin(self, sink, measure_cubic=None,
                          mute_others=True):
         """A measurement claims the server for ONE sweep: mute foreign
@@ -449,27 +455,29 @@ class AudioBackend(ABC):
                 raise RefusalError("a measurement is running in another "
                                    "per-device-eq process")
             try:
-                key = self._graph_key(sink)
-                state = {"metadata_key": key,
-                         "profile": self._read_graph(key),
-                         "bypass": False, "restored": None}
-                restore = {
-                    "volume": (self._read_volume(sink)
-                               if measure_cubic is not None else None),
-                    # ALWAYS, not only when a level is written. A mute
-                    # is not part of setting a level, it is the other
-                    # half of the same act: we move the knob and put it
-                    # back, and the mute is a knob. Tying it to the
-                    # volume left a hole exactly where nothing needed
-                    # writing -- a sink already standing at the
-                    # measurement level, and muted, got neither the
-                    # write nor the unmute and played a whole sweep
-                    # into silence
-                    "mute": self._read_mute(sink),
-                    "mutes": (self._push_stream_mutes(sink, True)
-                              if mute_others else None),
-                    "state": state,
-                }
+                with self._measurement_reads(sink) as output_id:
+                    key = self._graph_key(sink)
+                    state = {"metadata_key": key,
+                             "profile": self._read_graph(key),
+                             "bypass": False, "restored": None}
+                    restore = {
+                        "volume": (self._read_volume(sink)
+                                   if measure_cubic is not None else None),
+                        # ALWAYS, not only when a level is written. A mute
+                        # is not part of setting a level, it is the other
+                        # half of the same act: we move the knob and put it
+                        # back, and the mute is a knob. Tying it to the
+                        # volume left a hole exactly where nothing needed
+                        # writing -- a sink already standing at the
+                        # measurement level, and muted, got neither the
+                        # write nor the unmute and played a whole sweep
+                        # into silence
+                        "mute": self._read_mute(sink),
+                        "mutes": (self._push_stream_mutes(sink, True)
+                                  if mute_others else None),
+                        "state": state,
+                        "output_id": output_id,
+                    }
             except BaseException:
                 claim.close()            # not recorded: no end gives it back
                 raise
@@ -561,21 +569,25 @@ class AudioBackend(ABC):
         t0 = time.monotonic()
         while time.monotonic() - t0 < self.SETTLE_TIMEOUT_S:
             try:
-                ok = self._read_graph(MEASURE_KEY) == key
+                with self._measurement_reads(sink):
+                    ok = self._read_graph(MEASURE_KEY) == key
+                    if ok and measure_cubic is not None:
+                        now = self._read_volume(sink)
+                        ok = now is not None and abs(now - measure_cubic) <= 0.01
             except Exception:
                 ok = False
-            if ok and measure_cubic is not None:
-                try:
-                    now = self._read_volume(sink)
-                except Exception:
-                    now = None
-                # the server rounds; a hundredth of a cubic step is
-                # far below anything a rung can tell apart
-                ok = ok and (now is not None
-                             and abs(now - measure_cubic) <= 0.01)
             if ok:
                 break
             time.sleep(self.SETTLE_POLL_S)
+
+    def preview_volume(self, sink, cubic):
+        """Only the live preview may move the held measurement output."""
+        with self._lock:
+            if (not self._moratorium or self._moratorium["sink"] != sink
+                    or self._moratorium["restore"]["volume"] is None
+                    or not 0 <= cubic <= 1):
+                raise RefusalError("No matching output to preview.")
+            self._put_volume(sink, cubic)
 
     def moratorium_end(self):
         """Measurement over (normal end or forced stop): restore in
@@ -618,15 +630,21 @@ class AudioBackend(ABC):
         try:
             sink, restore = m["sink"], m["restore"]
             state = restore["state"]
-            if sink not in pending and restore["volume"] is not None:
-                attempt(self._put_volume, sink, restore["volume"])
-            # after the volume, not before: a card set back to muted
-            # and then given a level would be left silent with a
-            # number on the fader. Outside that branch, though: the
-            # mute is restored whether or not a level was written,
-            # because it is now cleared the same way
-            if sink not in pending and restore.get("mute"):
-                attempt(self._push_mute, sink, True)
+
+            def restore_controls():
+                # Do not apply a saved volume to a replacement node or port.
+                with self._measurement_reads(sink) as current:
+                    if (current != restore["output_id"]
+                            or self._graph_key(sink) != state["metadata_key"]):
+                        raise RefusalError("Output changed during measurement.")
+                    if restore["volume"] is not None:
+                        attempt(self._put_volume, sink, restore["volume"])
+                    if restore.get("mute"):
+                        attempt(self._push_mute, sink, True)
+
+            if sink not in pending and (restore["volume"] is not None
+                                        or restore.get("mute")):
+                attempt(restore_controls)
             ok = bool(attempt(self._put_graph, MEASURE_KEY, STRIP))
             state["restored"] = ok
             if not ok:

@@ -145,6 +145,8 @@ modules:
         ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/io.github.ntman.PerDeviceEQ.svg
       - install -Dpm0644 data/icons/pde-level-symbolic.svg
         ${FLATPAK_DEST}/share/icons/hicolor/scalable/actions/pde-level-symbolic.svg
+      - install -Dpm0644 data/icons/pde-sweep-limit-symbolic.svg
+        ${FLATPAK_DEST}/share/icons/hicolor/scalable/actions/pde-sweep-limit-symbolic.svg
       - install -Dpm0644 data/icons/pde-floor-symbolic.svg
         ${FLATPAK_DEST}/share/icons/hicolor/scalable/actions/pde-floor-symbolic.svg
       - install -Dpm0644 data/icons/pde-find-gain-symbolic.svg
