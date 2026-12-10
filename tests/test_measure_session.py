@@ -32,7 +32,7 @@ SHIMS = ROOT / "tests" / "shims"
 # shim_state fixture instead.
 TWO_NODE_GRAPH = [
     {"id": 1, "type": "PipeWire:Interface:Node",
-     "info": {"props": {"node.name": "test_sink",
+     "info": {"props": {"node.name": "test_sink", "device.id": 12,
                         "media.class": "Audio/Sink",
                         "device.api": "alsa"},
               "params": {"Props": [{
@@ -1267,3 +1267,70 @@ def test_take_at_46_percent_uses_the_preview_readback(shim_state, tmp_path, monk
         assert rec.channel == "FL"
         assert json.loads((shim_state / "played.json").read_text())["counter"] == 1
         assert json.loads((shim_state / "volume.json").read_text())["cubic"] == .30
+
+
+def test_split_sink_stays_public_and_is_rechecked_before_play(tmp_path, monkeypatch):
+    from copy import deepcopy
+
+    dump = deepcopy(TWO_NODE_GRAPH)
+    sink = dump[0]["info"]["props"]
+    del sink["device.api"]
+    sink.update({"api.alsa.split.name": "alsa_output.hw_M62_0",
+                 "audio.position": "[ FL, FR ]"})
+    dump.append({"id": 12, "type": "PipeWire:Interface:Device",
+                 "info": {"props": {"device.api": "alsa"}}})
+    monkeypatch.setattr(ms, "pw_dump", lambda: dump)
+    session = ms.MeasureSession(make_cfg(tmp_path, play_map={"FL": "FL"}), resolve=False)
+    session.arm(dump)
+    try:
+        assert session.prepare_sweep("FL") == (0, "FL")
+        assert session.sink_ident["id"] == 1
+        assert session.sink_ident["device_api"] == "alsa"
+        del sink["device.id"]
+        sink["device.api"] = "alsa"
+        with pytest.raises(ms.RefusalError, match="not a final output"):
+            session.prepare_sweep("FL")
+    finally:
+        session.__exit__(None, None, None)
+
+
+def test_network_sink_without_api_can_record(shim_state, tmp_path, monkeypatch):
+    import soundfile as sf
+
+    monkeypatch.setenv("PDE_SHIM_NETWORK", "1")
+    monkeypatch.setenv("PDE_SHIM_DELAY_MS", "2500")
+    with ms.MeasureSession(make_cfg(tmp_path)) as session:
+        take = session.take(0).take
+        assert session.path_clean["verified"]
+        assert session.sink_ident["device_api"] is None
+        assert sf.info(take.wav_path).duration >= session.wav_duration + 3.5
+        assert_matches_chain(take.freq_hz, take.mag_db)
+
+
+def test_only_public_device_outputs_can_play():
+    for extra in ({"media.class": "Audio/Sink/Internal", "device.id": 4},
+                  {"media.class": "Audio/Source", "node.network": True},
+                  {"media.class": "Audio/Sink", "node.virtual": True},
+                  {"media.class": "Audio/Sink", "node.network": "false"}):
+        with pytest.raises(ms.RefusalError, match="not a final output"):
+            sweep_io.check_sink_identity({"id": 1, "info": {"props": extra}}, [])
+
+
+def test_late_sweep_is_not_saved(shim_state, tmp_path, monkeypatch):
+    with ms.MeasureSession(make_cfg(tmp_path)) as session:
+        def late(*args, **kwargs):
+            signal = np.pad(session.sweep.signal[:-4800], (96000, 0))
+            return signal[:, None], None
+
+        monkeypatch.setattr(ms, "run_take", late)
+        with pytest.raises(ms.RefusalError, match="recording ended"):
+            session.take(0)
+        assert not session.takes_of(0)
+        assert not list(Path(session.outdir).glob("take*.wav"))
+
+
+def test_playback_tools_are_checked_only_when_arming(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    session = ms.MeasureSession(make_cfg(tmp_path), resolve=False)
+    with pytest.raises(ms.RefusalError, match="pw-play"):
+        session.arm(TWO_NODE_GRAPH)

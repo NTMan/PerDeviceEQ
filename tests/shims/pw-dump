@@ -29,7 +29,7 @@ def main():
              {"node.name": sl.SINK_NAME,
               "node.description": "Test Sink (shim)",
               "media.class": "Audio/Sink", "device.api": "alsa",
-              "priority.session": 1000},
+              "device.id": 100, "priority.session": 1000},
              {"Props": [{"volume": 1.0, "mute": False,
                          "channelVolumes": [cv, cv],
                          "softVolumes": [cv, cv]}]}),
@@ -40,11 +40,15 @@ def main():
              {"Props": [{"volume": 1.0, "mute": False,
                          "channelVolumes": [1.0]}]}),
     ]
+    if os.environ.get("PDE_SHIM_NETWORK") == "1":
+        sink = objs[0]["info"]["props"]
+        del sink["device.api"], sink["device.id"]
+        sink.update({"node.network": True, "node.virtual": True})
     if os.environ.get("PDE_SHIM_OTHER_SINK") == "1":
         # a second sink that became the GNOME default mid-session
         objs.append(node(sl.OTHER_SINK_ID,
                          {"node.name": "alsa_output.other_default_sink",
-                          "node.description": "Other Default (shim)",
+                          "node.description": "Other Default (shim)", "device.id": 101,
                           "media.class": "Audio/Sink", "device.api": "alsa"},
                          {"Props": [{"volume": 1.0, "mute": False,
                                      "channelVolumes": [1.0, 1.0]}]}))

@@ -101,7 +101,7 @@ class Preview:
                 return 0
             dump = io.pw_dump()
             sink = io.resolve_node(dump, self.name, "Audio/Sink")
-            io.check_sink_identity(sink)
+            io.check_sink_identity(sink, dump)
             guard = io.SweepLimit(1., self.device, self.output, self.ended)
             port = guard.port(sink, dump)
             back = pw_backend.backend()

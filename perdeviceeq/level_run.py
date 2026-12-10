@@ -30,7 +30,8 @@ import numpy as np
 from . import measure_build as mb
 from . import measure_core as mc
 from . import pw_backend
-from .sweep_io import MeasureCancelled, RefusalError, run_take, write_sweep_files
+from .sweep_io import (MeasureCancelled, RefusalError, require_complete_sweep,
+                       run_take, write_sweep_files)
 
 MIN_SWEEP_RISE_DB = 3.0         # veto a walk at the background level
 AUTO_RAMP = 2.0                 # coarse step while nothing is bracketed
@@ -1987,8 +1988,10 @@ def _play_rung(back, name, sink, source, wav, duration, channels,
     # A non-silent input can be room noise alone. Before an automatic
     # walk can ask for more, require a 3 dB rise over the pre-roll
     # in the sweep window. This test alone cannot identify the emitter.
-    if limit is not None and (got.snr_db is None
-                              or not got.snr_db >= MIN_SWEEP_RISE_DB):
+    if got.snr_db is not None and got.snr_db >= MIN_SWEEP_RISE_DB:
+        require_complete_sweep(got, len(chan), sweep)
+    elif limit is not None:
+        # Without a clear onset the peak can be anywhere in the noise.
         raise RefusalError("No clear rise above background noise. "
                            "Check Sweep via and the microphone.")
     return chan, peak_db, peak >= 0.999, got

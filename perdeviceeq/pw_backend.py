@@ -166,6 +166,10 @@ def own_port(routes):
             or active_port(routes))
 
 
+def is_network_node(props):
+    return props.get("node.network") in (True, "true", "1")
+
+
 def is_final_node(props):
     """Whether the sound leaves PipeWire at this node: a card behind it
     (device.id), or a network (node.network -- AirPlay, a pulse tunnel,
@@ -187,8 +191,7 @@ def is_final_node(props):
     (wireplumber/90-per-device-eq.lua, is_final), and both read the
     flag as PipeWire does (spa_atob: "true" or "1"); pw-dump prints it
     as a JSON true or 1, and 1 == True."""
-    return (props.get("device.id") is not None
-            or props.get("node.network") in (True, "true", "1"))
+    return props.get("device.id") is not None or is_network_node(props)
 
 
 def node_to_open(sinks):

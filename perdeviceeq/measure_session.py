@@ -94,7 +94,8 @@ from .sweep_io import (                              # noqa: F401
     BT_WARM_S, DEBUG_RAW_ENV, FULLSCALE, FaultyCaptureError,
     MeasureError, REPAIR_MAX_MS, RefusalError, _aim_layout, _props,
     _utc_now, await_sink_volume, check_sink_identity, foreign_streams,
-    node_ident, peak_dbfs, pw_dump, repair_nonfinite, require_tools,
+    node_ident, peak_dbfs, pw_dump, repair_nonfinite,
+    require_complete_sweep, require_tools,
     resolve_node, run_take, save_take_wav, sink_applied_volumes,
     sink_volume_state, watch_volume_ends, write_sweep_files)
 from . import pw_backend
@@ -545,10 +546,6 @@ class MeasureSession:
     def __init__(self, cfg, resolve=True, dump=None):
         if cfg.channels < 1:
             raise RefusalError("channels must be >= 1")
-        tools = ["pw-dump", "pw-metadata", "pw-play", "pw-record"]
-        if cfg.mute_others:
-            tools.append("pw-cli")
-        require_tools(tools)
         self.cfg = cfg
         self.precondition_notes = []
 
@@ -633,8 +630,12 @@ class MeasureSession:
         foreign streams. All RefusalErrors of the old
         construction-time preconditions live here; a deferred
         birth meets them at __enter__ instead."""
+        tools = ["pw-dump", "pw-metadata", "pw-play", "pw-record"]
+        if self.cfg.mute_others:
+            tools.append("pw-cli")
+        require_tools(tools)
         self.sink = resolve_node(dump, self.cfg.sink, "Audio/Sink")
-        check_sink_identity(self.sink)
+        self.sink_ident = check_sink_identity(self.sink, dump)
         self.source = resolve_node(dump, self.cfg.source,
                                    "Audio/Source")
         src_p = _props(self.source)
@@ -647,7 +648,6 @@ class MeasureSession:
                 "WARNING: mic source device.api is %r; measurement "
                 "mics are expected on USB/ALSA"
                 % src_p.get("device.api"))
-        self.sink_ident = node_ident(self.sink)
         self.source_ident = node_ident(self.source)
         # which JACK the card is listening on: one node, several
         # ports, and a passport must not be ambiguous about it
@@ -698,8 +698,14 @@ class MeasureSession:
     # -- lifecycle ----------------------------------------------------------
 
     def __enter__(self):
+        return self.arm(None if self._resolved else pw_dump())
+
+    def arm(self, dump):
+        """The window supplies its latest graph. Only the CLI pulls one here."""
         if not self._resolved:
-            self._resolve(pw_dump())
+            if dump is None:
+                raise RefusalError("No PipeWire snapshot available yet.")
+            self._resolve(dump)
         if self.outdir is None:             # ephemeral working dir
             self.outdir = tempfile.mkdtemp(
                 prefix="per-device-eq-%s-" % self._slug)
@@ -884,7 +890,7 @@ class MeasureSession:
             raise MeasureError(
                 "capture device %r failed to open: it is not in "
                 "the graph" % cfg.source)
-        self.sink_ident = node_ident(self.sink)
+        self.sink_ident = check_sink_identity(self.sink, dump)
         self.source_ident = node_ident(self.source)
         # which JACK the card is listening on: one node, several
         # ports, and a passport must not be ambiguous about it
@@ -1054,10 +1060,11 @@ class MeasureSession:
 
     def _accept(self, channel, data, chan, pk, clipped, repaired, notes,
                 gains=(None, None), capture=None, output=None):
+        t = mc.analyze_take(chan, self.sweep, self.freqs)
+        require_complete_sweep(t, len(chan), self.sweep)
         self._take_seq += 1
         path = save_take_wav(self.outdir, self._take_seq, data,
                              self.sweep.fs)
-        t = mc.analyze_take(chan, self.sweep, self.freqs)
         # WARNED FROM THE ANALYSIS, not the quick estimate. The take
         # already carries the analysed SNR and prints it; warning from
         # a second number put two figures about one recording side by

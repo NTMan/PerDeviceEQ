@@ -169,3 +169,11 @@ def test_measurement_owner_reads_only_the_claim_on_the_core(monkeypatch):
     assert io.pw_backend._owner([obj], True) == ""
     obj["props"]["metadata.name"] = "default"
     assert io.pw_backend._owner([obj], True) == "fallback"
+
+
+def test_late_sweep_stops_the_walk(rig):
+    rig.capture = lambda: np.pad(lr.mc.default_sweep().signal[:-4800] * .01,
+                                 (96000, 0))
+    with pytest.raises(io.RefusalError, match="recording ended"):
+        lr.hunt("sink", {}, 1, limit=guard(.8))
+    assert rig.levels == [.15] and rig.stops == 1

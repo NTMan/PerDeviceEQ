@@ -24,10 +24,9 @@ Method notes (worth not re-deriving):
   records the wrong mic).
 - Path verification: shortly after pw-play starts, pw-dump must show
   our sweep stream linked DIRECTLY to the target node and to nothing
-  else, and the target must be a real device (media.class Audio/Sink,
-  device.api alsa*/bluez*). A dirty path (loopback sinks, effect
-  chains, unknown nodes) aborts the run: a sweep through an
-  unidentified chain is not a measurement of the device.
+  else. Use the same public outputs as the picker and EQ hook.
+  A dirty path (loopback sinks, effect chains, unknown nodes) aborts
+  the run. The local graph cannot see beyond a network receiver.
   Symmetrically, the capture stream must link FROM the requested source
   and no other, or the run aborts -- a wrong default source hijacking
   the recording is a common, silent failure. The verdict and any
@@ -65,7 +64,6 @@ from .pw_backend import playback_channels, sink_channels
 
 PLAY_NODE = pw_backend.PLAY_NODE
 CAPTURE_NODE = pw_backend.CAPTURE_NODE
-SINK_API_PREFIXES = ("alsa", "bluez")    # "real device" whitelist
 FULLSCALE = 0.999                        # |sample| >= this = clipped
 BT_WARM_S = 2.0                          # silence played to a bluez sink
 #                                          after a volume change: absolute
@@ -83,6 +81,7 @@ VERIFY_AFTER_S = 0.4                     # pw-play start -> pw-dump link check
 VERIFY_TIMEOUT_S = 10.0
 CAPTURE_LEAD_S = 0.5                     # record head start (extra pre-roll)
 EXTRA_TAIL_S = 1.0                       # decay + link latency margin
+NETWORK_BUFFER_S = 2.0                   # room for buffered playback (e.g. RAOP)
 
 
 class MeasureError(RuntimeError):
@@ -178,29 +177,39 @@ def resolve_node(dump, ident, want_class):
     raise RefusalError("%r is ambiguous: %s" % (ident, names))
 
 
-def node_ident(obj):
+def node_ident(obj, dump=()):
     p = _props(obj)
+    api = p.get("device.api")
+    card = p.get("device.id")
+    # Split outputs may leave the transport on the card. This is
+    # diagnostic metadata, including the Bluetooth warm-up hint.
+    if not api and card is not None:
+        api = next((_props(o).get("device.api") for o in dump
+                    if o.get("type") == "PipeWire:Interface:Device"
+                    and o.get("id") == card), None)
     return {"id": obj["id"], "name": p.get("node.name"),
             "description": p.get("node.description"),
             "media_class": p.get("media.class"),
-            "device_api": p.get("device.api")}
+            "device_api": api}
 
 
-def check_sink_identity(sink):
-    """Refuse anything that is not a real output device: measuring into a
-    loopback/effect sink is measuring the wrong thing."""
+def check_sink_identity(sink, dump):
+    """Measure the same public outputs the EQ hook can bypass."""
     p = _props(sink)
-    problems = []
-    if p.get("media.class") != "Audio/Sink":
-        problems.append("media.class is %r, expected Audio/Sink"
-                        % p.get("media.class"))
-    api = p.get("device.api") or ""
-    if not api.startswith(SINK_API_PREFIXES):
-        problems.append("device.api is %r, expected alsa*/bluez* "
-                        "(a virtual/effect sink is not the device)" % api)
-    if problems:
-        raise RefusalError("target %r is not a measurable device:\n  %s"
-                           % (p.get("node.name"), "\n  ".join(problems)))
+    if p.get("media.class") != "Audio/Sink" or not pw_backend.is_final_node(p):
+        raise RefusalError("Choose a device output for measurement. "
+                           "The selected node %r is not a final output."
+                           % p.get("node.name"))
+    return node_ident(sink, dump)
+
+
+def require_complete_sweep(take, frames, sweep):
+    """A late but clear impulse can still leave the top of the sweep
+    outside the recording. Never fit the missing treble or climb on it."""
+    start = round(take.delay_ms * sweep.fs / 1000)
+    if start + sweep.n_samples > frames:
+        raise RefusalError("The recording ended before the sweep finished. "
+                           "Check the output latency.")
 
 
 def props_param(obj):
@@ -484,7 +493,7 @@ def verify_path(sink, play, cancel=None):
     vol = d.get("volume")
     stream_volume = vol if vol is not None else cv[0]
     info = {"verified": not unknown and sink["id"] in targets,
-            "target": node_ident(sink),
+            "target": node_ident(sink, dump),
             "playback_stream": {"id": stream["id"], "name": PLAY_NODE,
                                 "volume": stream_volume},
             "unknown_nodes": unknown}
@@ -669,7 +678,12 @@ def run_take(sink, source, wav_path, wav_duration_s, channels, rate,
             time.sleep(0.05)
         if rc != 0:
             raise _play_error(play)
-        need = int((CAPTURE_LEAD_S + wav_duration_s + EXTRA_TAIL_S) * rate)
+        # A local player can finish while the receiver still has audio
+        # queued. Extend capture only, keeping the excitation unchanged.
+        tail = EXTRA_TAIL_S
+        if pw_backend.is_network_node(_props(sink)):
+            tail += NETWORK_BUFFER_S
+        need = int((CAPTURE_LEAD_S + wav_duration_s + tail) * rate)
         cap.wait_frames(need, timeout=wav_duration_s + 60, cancel=cancel)
     finally:
         if play is not None and play.poll() is None:

@@ -5402,25 +5402,11 @@ class MeasureWindow(Adw.Window):
             self.sink_dd.set_sensitive(not self._busy)
 
     def _ensure_session(self, arm=True, quiet=False):
-        """Construct the session separately from ARMING it.
-        Construction is read-only (node identities, layout, sweep
-        synthesis) and happens at window open, so the profile's
-        stored takes are adopted and visible before a single sweep;
-        __enter__ (the tempdir, foreign-stream muting, the profile
-        bypass, the start volume) waits for the first sweep. quiet
-        suppresses the dialogs for the opportunistic open-time
-        attempt -- no mic picked yet is not an error there.
+        """Open the profile offline. Only Play needs a usable graph.
 
-        CONSTRUCTION ASKS FOR NOTHING LIVE, which is his rule: the
-        takes belong to the PROFILE and not to the rig that recorded
-        them. A microphone can be renamed, unplugged or thrown away
-        while the profile it measured is alive and being read, and a
-        window that hides six recorded takes because nothing is
-        plugged in is answering a question nobody asked. So the
-        session is built unresolved -- the shape it was designed for,
-        an absent home is livable -- and the canvas adopts. What
-        needs a live rig is ARMING, and the two refusals live there
-        now."""
+        A sink can appear in the picker but still fail the playback
+        checks. A refusal must leave the existing takes available.
+        """
         if self.session is None:
             mic = self.mic_picker.core.node
             # A SESSION IS BUILT ONCE, in the constructor, so nothing
@@ -5443,14 +5429,7 @@ class MeasureWindow(Adw.Window):
                 start_volume=self.memory.volume_for(
                     self.sink_node, self._source_name()))
             try:
-                # an absent home births the session unresolved:
-                # the canvas adopts, statistics and refits run,
-                # parking works; the graph (and every live
-                # precondition, now FRESH) waits for arming
-                self.session = ms.MeasureSession(
-                    cfg, resolve=(self._sink_present()
-                                  and self._source_present()),
-                    dump=getattr(self._pw, "last_dump", None))
+                self.session = ms.MeasureSession(cfg, resolve=False)
                 debug.timing("  session construct", _t)
             except ms.RefusalError as e:
                 self.session = None
@@ -5478,7 +5457,7 @@ class MeasureWindow(Adw.Window):
                                 "system right now.")
                 return False
             try:
-                self.session.__enter__()
+                self.session.arm(self._pw.last_dump)
                 self._entered = True
             except ms.RefusalError as e:
                 if not quiet:

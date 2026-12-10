@@ -461,3 +461,22 @@ def test_trash_and_add_during_level_walk(ready, monkeypatch):
         assert label in m.undo_btn.get_tooltip_text()
         w._undo()
     assert len(session.takes_of("FL")) == 1
+
+
+def test_visible_rig_that_cannot_play_keeps_saved_takes(ready, monkeypatch):
+    m = ready
+    _record(m, 1)
+    saved = deepcopy(m.parent.store.get("b"))
+    errors = []
+    monkeypatch.setattr(m, "_error", errors.append)
+    monkeypatch.setattr(ms, "pw_dump", lambda: pytest.fail("unexpected graph read"))
+    assert m._sink_present() and m._source_present()
+    # Both pickers are populated but this snapshot cannot resolve the sink.
+    m._pw.last_dump = []
+    m._rebuild_session()
+    assert len(m._page["take_rows"]) == 1
+    assert not m._ensure_session()
+    assert "no Audio/Sink" in errors[0]
+    assert len(m._page["take_rows"]) == 1
+    assert m.session.takes_of("FL")[0].id == saved["measurement"]["takes"][0]["id"]
+    assert m.parent.store.get("b") == saved
