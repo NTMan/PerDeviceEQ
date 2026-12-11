@@ -416,7 +416,7 @@ class AudioBackend(ABC):
         return nullcontext(None)
 
     def moratorium_begin(self, sink, measure_cubic=None,
-                         mute_others=True):
+                         mute_others=True, *, before_claim=None, confirm=None):
         """A measurement claims the server for ONE sweep: mute foreign
         streams (when asked), name the device `sink` plays through to
         the hook, which keeps every graph off it (config.MEASURE_KEY),
@@ -456,6 +456,10 @@ class AudioBackend(ABC):
                                    "per-device-eq process")
             try:
                 with self._measurement_reads(sink) as output_id:
+                    # The preview checks the very sample used to restore
+                    # the output, before changing any stream or control.
+                    if before_claim is not None:
+                        before_claim()
                     key = self._graph_key(sink)
                     state = {"metadata_key": key,
                              "profile": self._read_graph(key),
@@ -536,7 +540,12 @@ class AudioBackend(ABC):
                 # duration differs on every run -- a number that cannot
                 # be equal to itself does not belong in a record whose
                 # job is to be compared.
-                self._await_moratorium(sink, key, measure_cubic)
+                if confirm is None:
+                    self._await_moratorium(sink, key, measure_cubic)
+                else:
+                    # Preview verifies the player, claim and zero in a single
+                    # fresh graph. A failed check rolls the whole claim back.
+                    confirm()
             except BaseException:
                 self._end()
                 raise

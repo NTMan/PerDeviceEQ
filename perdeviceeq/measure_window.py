@@ -43,7 +43,7 @@ from .gain_scale import GainScale
 from .history_controls import add_history_buttons
 from .mic_inputs import MicInputs
 from .routing import RoutingCard
-from .limit_dialog import LimitDialog
+from .limit_dialog import LimitDialog, prepare_preview_noise
 from .canvas_history import LevelMapEdit, TakeEdit, TargetDeletion
 from .profiles import TakeCalibration
 from .picker import NodeMenu                       # noqa: E402
@@ -255,6 +255,7 @@ class MeasureWindow(Adw.Window):
         parent.set_sensitive(False)
 
         _born = time.monotonic()
+        prepare_preview_noise()
         self.mic_store = measure_prefs.MicProfileStore()
         self.memory = measure_prefs.MeasureMemory()
         # The backend handle is born before anything asks it:

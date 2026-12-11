@@ -71,13 +71,8 @@ BT_WARM_S = 2.0                          # silence played to a bluez sink
 #                                          (observed ~3 s into a sweep)
 REPAIR_MAX_MS = 2.0                      # interp this many ms of dropouts;
 #                                          more non-finite than that = fault
-VERIFY_AFTER_S = 0.4                     # pw-play start -> pw-dump link check
-# A PATIENCE CEILING, NOT A DELAY: the wait returns the instant the
-# node and its link show up, so a generous number costs nothing on a
-# healthy machine and only decides how long we look before calling a
-# capture missing. Three seconds was thin for a loaded two-core runner
-# where every pw-dump is a process spawn, and it accused the source of
-# being dead when it was merely slow.
+# Bound slow links on loaded machines. Each retry already waits for a
+# fresh pw-dump from the shared reader.
 VERIFY_TIMEOUT_S = 10.0
 CAPTURE_LEAD_S = 0.5                     # record head start (extra pre-roll)
 EXTRA_TAIL_S = 1.0                       # decay + link latency margin
@@ -458,27 +453,28 @@ def _play_error(play):
                            play.stderr_read().strip()))
 
 
-def verify_path(sink, play, cancel=None):
+def verify_path(sink, play, cancel=None, *, node_name=PLAY_NODE):
     """The sweep stream must exist and link into the target node and
     NOTHING else. Returns the path_clean dict; raises on a dirty path
     (and on pw-play dying before the stream ever links)."""
     deadline = time.monotonic() + VERIFY_TIMEOUT_S
-    stream, targets = None, set()
+    targets = set()
     while time.monotonic() < deadline:
         if cancel is not None and cancel.is_set():
             raise MeasureCancelled()
-        if play.poll() is not None and play.returncode != 0:
-            raise _play_error(play)
+        if play.poll() is not None:
+            if play.returncode != 0:
+                raise _play_error(play)
+            break
         dump = pw_dump()
-        for o in _nodes(dump):
-            if _props(o).get("node.name") == PLAY_NODE:
-                stream = o
-        if stream is not None:
-            targets = {b for a, b in _links(dump) if a == stream["id"]}
-            if targets:
-                break
-        time.sleep(0.2)
-    if stream is None or not targets:
+        stream = next((o for o in _nodes(dump)
+                       if _props(o).get("node.name") == node_name), None)
+        if stream is None:
+            continue
+        targets = {b for a, b in _links(dump) if a == stream["id"]}
+        if targets:
+            break
+    if not targets:
         raise MeasureError("sweep stream never appeared/linked; "
                            "cannot verify the playback path")
     unknown = []
@@ -494,7 +490,7 @@ def verify_path(sink, play, cancel=None):
     stream_volume = vol if vol is not None else cv[0]
     info = {"verified": not unknown and sink["id"] in targets,
             "target": node_ident(sink, dump),
-            "playback_stream": {"id": stream["id"], "name": PLAY_NODE,
+            "playback_stream": {"id": stream["id"], "name": node_name,
                                 "volume": stream_volume},
             "unknown_nodes": unknown}
     if unknown:
@@ -508,26 +504,26 @@ def verify_path(sink, play, cancel=None):
     return info
 
 
-def verify_capture(source, cap):
-    """The capture stream must link FROM the requested source and no
-    other. Raises if it is linked to a different source -- a wrong
-    default source hijacks the stream and silently records the wrong mic
-    (quiet, garbage SNR) instead of erroring. Mirrors verify_path."""
+def _capture_graph(source, cap, cancel, *, owner):
+    """Return the snapshot that proved the capture links only to source.
+    The output guard can check the same instant before starting pw-play.
+    """
     deadline = time.monotonic() + VERIFY_TIMEOUT_S
-    node, sources = None, set()
     while time.monotonic() < deadline:
+        if cancel is not None and cancel.is_set():
+            raise MeasureCancelled()
         if cap.proc.poll() is not None:
             raise MeasureError(cap._died())
-        dump = pw_dump()
-        for o in _nodes(dump):
-            if _props(o).get("node.name") == CAPTURE_NODE:
-                node = o
-        if node is not None:
-            sources = {a for a, b in _links(dump) if b == node["id"]}
-            if sources:
-                break
-        time.sleep(0.2)
-    if node is None or not sources:
+        graph = _snapshot(owner=owner)
+        dump = graph.dump
+        node = next((o for o in _nodes(dump)
+                     if _props(o).get("node.name") == CAPTURE_NODE), None)
+        if node is None:
+            continue
+        sources = {a for a, b in _links(dump) if b == node["id"]}
+        if sources:
+            break
+    else:
         raise MeasureError("capture stream never appeared/linked; "
                            "cannot verify the mic path (is the source "
                            "alive?)")
@@ -545,7 +541,7 @@ def verify_capture(source, cap):
             "is refused"
             % (", ".join("%(node_name)s (id %(id)s)" % w for w in wrong)
                or "nothing", node_ident(source)["name"]))
-    return {"verified": True, "source": node_ident(source)}
+    return graph
 
 
 def _aim_layout(name, dump=None):
@@ -558,6 +554,10 @@ def _aim_layout(name, dump=None):
     called FL..SL, so a sweep tagged AUX0 matched nothing at all."""
     return (playback_channels(name, dump)
             or sink_channels(name, dump))
+
+
+class VolumeMismatch(RefusalError):
+    """The output volume read from PipeWire differs from the requested value."""
 
 
 @dataclass(frozen=True)
@@ -601,11 +601,23 @@ class SweepLimit:
             raise RefusalError("The output layout changed. Check Sweep via.")
         return ports[keys.index(self.output)] if len(ports) > 1 else None
 
-    def verify(self, sink, channel_map, level, *, preview=False):
+    def verify(self, sink, channel_map, level, *, preview=False, graph=None):
         """Check the same snapshot for identity, port mapping and volume."""
         if not (preview and level == 0):
             self.check(level)
-        graph = _snapshot(owner=True)
+        if graph is None:
+            graph = _snapshot(owner=True)
+        return self._verify_graph(sink, channel_map, graph, level, preview)
+
+    def verify_preview(self, sink, channel_map, graph, levels):
+        """A read can span writes. All channels must match one of them."""
+        for level in levels:
+            if level:
+                self.check(level)
+        return self._verify_graph(sink, channel_map, graph, levels[0], True,
+                                  levels[1:])
+
+    def _verify_graph(self, sink, channel_map, graph, level, preview, others=()):
         dump = graph.dump
         if graph.measure != self.device:
             raise RefusalError("Cannot confirm measurement mode for this output.")
@@ -623,6 +635,11 @@ class SweepLimit:
                                f"of {len(keys)} outputs. Playback stopped.")
         if self.readback and tuple(keys) != tuple(k for k, _ in self.readback):
             raise RefusalError("The output channels changed. Set Sweep Limit again.")
+        for candidate in others:
+            target = candidate ** 3
+            if all(abs(v - target) <= 0.02 * target for v in volumes):
+                level = candidate
+                break
         target = level ** 3
         for i, (key, v) in enumerate(zip(keys, volumes)):
             ceiling = self.readback[i][1] if self.readback else self.maximum ** 3
@@ -637,7 +654,7 @@ class SweepLimit:
                                f"(linear {ceiling:.9g}). ")
                     if not self.readback and v > ceiling:
                         reason += "This limit has no saved readback. Set it again. "
-                raise RefusalError(reason + "Playback stopped.")
+                raise VolumeMismatch(reason + "Playback stopped.")
         return tuple(zip(keys, volumes))
 
 
@@ -653,19 +670,20 @@ def run_take(sink, source, wav_path, wav_duration_s, channels, rate,
     path_info = None
     try:
         time.sleep(CAPTURE_LEAD_S)
+        graph = None
         if verify:
-            cap_info = verify_capture(source, cap)
+            graph = _capture_graph(source, cap, cancel, owner=limit is not None)
         if limit is not None:
-            limit.verify(sink, channel_map, level)
+            limit.verify(sink, channel_map, level, graph=graph)
+        del graph
         if cancel is not None and cancel.is_set():
             raise MeasureCancelled()
         play = pw_backend.backend().play(
             sink["id"], wav_path, stream_volume=1.0,
             channel_map=channel_map)
         if verify:
-            time.sleep(VERIFY_AFTER_S)
-            path_info = verify_path(sink, play)
-            path_info["capture"] = cap_info
+            path_info = verify_path(sink, play, cancel=cancel)
+            path_info["capture"] = {"verified": True, "source": node_ident(source)}
         deadline = time.monotonic() + wav_duration_s + 30
         while True:
             if cancel is not None and cancel.is_set():

@@ -262,10 +262,15 @@ stays below the header as you scroll through takes.
    you can add takes to the same target, but a new level map needs a
    full run.
 6. **Set a Sweep Limit** using the speaker with a stop bar in **Output**.
-   Remove your headphones. Drag the handle from zero to audition pink
-   noise on **Sweep via** with EQ bypassed. Release to stop and save
-   the confirmed percentage. Esc or a 30-second timeout cancels the
-   change. The ceiling applies to all targets on this profile and local
+   Music playing on the selected output keeps its EQ when you open the
+   dialog. Press the handle at zero to start the 30-second countdown and
+   drag slowly to the right. On the first movement, music on this output
+   is muted and pink noise starts from zero with EQ bypassed. When you hear
+   the volume you want, release the handle to stop the noise and save that
+   level as the limit. Releasing before the noise reaches the handle during
+   startup keeps the previous limit. Pressing Esc or letting the timer
+   expire stops the noise and keeps the previous limit.
+   The ceiling applies to all targets on this profile and local
    output port. It only limits the Measure fader. A sweep concentrates
    energy at one frequency at a time and can still damage equipment.
    Other players are unaffected.

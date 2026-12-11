@@ -297,10 +297,7 @@ def test_capture_wrong_source_aborts(tmp_path):
 
 
 def test_playback_pinned_when_default_changes(tmp_path):
-    # a second sink became the GNOME default mid-session: an unpinned
-    # playback stream would follow it and sprawl onto both sinks (a sweep
-    # into headphones AND speakers is not a measurement). node.target +
-    # dont-reconnect must keep it on the target, and the run must pass.
+    # The presence of another sink alone must not invalidate the path.
     proc, out, state = run_measure(
         tmp_path, ["--takes", "1"], env_extra={"PDE_SHIM_OTHER_SINK": "1"})
     assert proc.returncode == 0, proc.stderr
@@ -308,6 +305,17 @@ def test_playback_pinned_when_default_changes(tmp_path):
     assert pc["verified"] is True
     assert pc["unknown_nodes"] == []              # did not sprawl to default
     assert pc["target"]["name"] == "test_sink"
+
+
+def test_one_player_linked_to_two_outputs_aborts(tmp_path):
+    proc, out, state = run_measure(
+        tmp_path, ["--takes", "1"],
+        env_extra={"PDE_SHIM_OTHER_SINK": "1", "PDE_SHIM_EXTRA_LINK": "1"})
+    assert proc.returncode == 1
+    assert "playback path is not clean" in proc.stderr
+    assert "alsa_output.other_default_sink" in proc.stderr
+    assert not out.exists()
+    assert meta_now(state) == {"test_sink": GRAPH, MEASURE_KEY: STRIP}
 
 
 # --- nothing in the metadata: a cold start, the window never opened -------

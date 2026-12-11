@@ -1021,7 +1021,9 @@ def test_limit_follows_the_edited_profile_and_undo_never_plays(rig, monkeypatch)
         history._close_measure(reopened)
 
 
-@pytest.mark.parametrize("how", ["release", "cancel", "timeout", "focus", "changed", "zero"])
+@pytest.mark.parametrize("how", ["release", "early", "cancel", "timeout",
+                                "focus", "changed", "zero", "back",
+                                "ahead", "last", "late", "limited"])
 def test_limit_drag(rig, monkeypatch, how):
     import time
     from types import SimpleNamespace
@@ -1035,6 +1037,8 @@ def test_limit_drag(rig, monkeypatch, how):
 
     def simulate(job):
         job.stop.wait(2)
+        level = job.released / 100
+        job.readback = tuple((ch, level**3) for ch in ("FL", "FR"))
         return job.released
 
     monkeypatch.setattr(limit_dialog.Preview, "run", simulate)
@@ -1046,22 +1050,49 @@ def test_limit_drag(rig, monkeypatch, how):
     assert d.scale.get_value() == 0
     denied = []
     gesture = SimpleNamespace(set_state=denied.append)
+    # 400 px of travel with a 2 px inset at either end.
+    monkeypatch.setattr(d.scale, "get_width", lambda: 404)
+    monkeypatch.setattr(d.scale, "get_slider_range", lambda: (-8, 12))
     d._begin(gesture, 105, 12)
     d._move(gesture, 30, 0)
-    assert denied and d.job is None
+    assert denied and not d.job.pressed.is_set()
     d._begin(gesture, 12, 12)
-    assert not d.job
-    d._move(gesture, 90, 0)
+    assert d.job.pressed.is_set() and d.job.requested == 0
+    # The hand can cross half the track before the player links.
+    d._move(gesture, 216, 0)
     job = d.job
     assert job is not None and job.output == "FL"
-    assert round(d.scale.get_value()) == job.pointer > 0
-    assert d.value.get_text() == "0%"
-    job.readings[15] = (("FL", .003376), ("FR", .003376))
-    job.confirmed = job.requested = 15
-    d._tick()
-    assert round(d.scale.get_value()) == job.pointer
-    assert d.value.get_text() == "15%"
-    job.confirmed = 16  # server is one frame ahead of the visible value
+    assert job.requested == 54
+    assert d.scale.get_value() == 54 and d.value.get_text() == "54%"
+    assert "Connecting" in d.status.get_text()
+    dx = 216
+    if how != "early":
+        job.connected = job.ready = job.catching_up = True
+        d._tick()
+        assert "Starting noise" in d.status.get_text()
+    if how == "limited":
+        dx += 4
+        d._move(gesture, dx, 0)
+        assert d.value.get_text() == "55%" and job.requested == 55
+        assert "Starting noise" in d.status.get_text()
+    elif how != "early":
+        job.catching_up = False
+        for value in (6, 8):
+            dx = value * 4
+            d._move(gesture, dx, 0)
+            assert job.requested == value
+            assert d.scale.get_value() == value and d.value.get_text() == f"{value}%"
+            assert "Release to save" in d.status.get_text()
+        if how == "ahead":
+            dx = 264
+            d._move(gesture, dx, 0)
+        elif how == "back":
+            d._move(gesture, 48, 0)
+            d._move(gesture, dx, 0)
+        elif how in ("last", "late"):
+            dx += 4
+            if how == "late":
+                d._move(gesture, dx, 0)
     if how == "timeout":
         job.deadline = 0
     elif how == "cancel":
@@ -1070,16 +1101,17 @@ def test_limit_drag(rig, monkeypatch, how):
         d._focus(SimpleNamespace(is_active=lambda: False))
     elif how == "changed":
         monkeypatch.setattr(m, "_play_map", lambda: {"FL": "FR"})
-    d._release(gesture, 0 if how == "zero" else 90, 0)
+    d._release(gesture, 0 if how == "zero" else dx, 0)
     assert job.stop.is_set()
     end = time.monotonic() + 3
-    while d.job and time.monotonic() < end:
+    while d.job is job and time.monotonic() < end:
         history.GLib.MainContext.default().iteration(False)
         time.sleep(.005)
     assert d.job is None
-    assert m._limit_percent == (15 if how == "release" else 9)
-    assert m._limit_readback == (job.readings[15] if how == "release" else ())
+    saved = {"release": 8, "ahead": 66, "back": 8, "last": 8, "late": 9}
+    assert m._limit_percent == saved.get(how, 9)
+    assert m._limit_readback == (job.readback if how in saved else ())
     assert bool(errors) == (how == "changed")
-    if how in ("cancel", "timeout", "focus", "zero"):
+    if how not in saved and how != "changed":
         assert d.scale.get_value() == 0
         d.close()

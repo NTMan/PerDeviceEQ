@@ -26,20 +26,21 @@ def main(argv):
             i += 1; props = argv[i]
         elif a == "--channel-map":
             i += 1
-        elif not a.startswith("-"):
+        elif a == "-" or not a.startswith("-"):
             wav = a
         i += 1
     m = re.search(r"node\.name\s*=\s*([^\s,}]+)", props)
     node_name = m.group(1) if m else "pw-play"
     mt = re.search(r"node\.target\s*=\s*(\d+)", props)   # pinned target
-    pinned = mt is not None
+    pinned = mt is not None and bool(re.search(
+        r"node\.dont-reconnect\s*=\s*true\b", props))
     if mt:
         target = int(mt.group(1))
 
     n = sl.bump("play-counter")
     sl.write_json("meta_at_play_%d.json" % n,
                   sl.read_json("metadata.json", {}))
-    sl.write_json("played.json", {"wav": os.path.realpath(wav),
+    sl.write_json("played.json", {"wav": os.path.realpath(wav) if wav != "-" else wav,
                                   "counter": n, "volume": volume,
                                   "target": target})
     if os.environ.get("PDE_SHIM_PLAY_FAIL") == "1":
@@ -50,7 +51,20 @@ def main(argv):
                    "target": target if isinstance(target, int) else None,
                    "pinned": pinned})
     try:
-        time.sleep(float(os.environ.get("PDE_SHIM_PLAY_SECONDS", "1.2")))
+        duration = float(os.environ.get("PDE_SHIM_PLAY_SECONDS", "1.2"))
+        if wav == "-":
+            assert "--raw" in argv and argv[argv.index("--format")+1] == "f32"
+            assert argv[argv.index("--channels")+1] == "1"
+            deadline = time.monotonic() + duration
+            with open(sl.path("preview.raw"), "wb", buffering=0) as f:
+                while time.monotonic() < deadline:
+                    chunk = os.read(0, 960)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    time.sleep(len(chunk) / (48000 * 4))
+        else:
+            time.sleep(duration)
     finally:
         try:
             os.unlink(sl.path("playing.json"))

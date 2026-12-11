@@ -177,3 +177,64 @@ def test_late_sweep_stops_the_walk(rig):
     with pytest.raises(io.RefusalError, match="recording ended"):
         lr.hunt("sink", {}, 1, limit=guard(.8))
     assert rig.levels == [.15] and rig.stops == 1
+
+
+def _stream(node_id, name):
+    return {"id": node_id, "type": "PipeWire:Interface:Node",
+            "info": {"props": {"node.name": name}, "params": {"Props": [
+                {"volume": 1., "channelVolumes": [.008, .008]}]}}}
+
+
+def _link(a, b):
+    return {"type": "PipeWire:Interface:Link",
+            "info": {"output-node-id": a, "input-node-id": b}}
+
+
+def test_take_checks_links_without_sleeping_between_snapshots(monkeypatch):
+    sink, source = _stream(10, "sink"), _stream(20, "mic")
+    sink["info"]["props"].update({"media.class": "Audio/Sink",
+                                  "audio.position": ["FL", "FR"]})
+    rec, player = _stream(30, io.CAPTURE_NODE), _stream(40, io.PLAY_NODE)
+    capture = [sink, source, rec, _link(20, 30)]
+    graphs = iter([[rec], capture, [player], [sink, player, _link(40, 10)]])
+    reads, sleeps = [], []
+
+    def snapshot(*, owner=False):
+        reads.append(owner)
+        return io.pw_backend.PipeWireSnapshot(next(graphs), "sink" if owner else None)
+
+    cap = SimpleNamespace(proc=SimpleNamespace(poll=lambda: None),
+                          wait_frames=lambda *a, **k: None, stop=lambda: None,
+                          data=lambda: None)
+    poll = iter([None, None, 0])
+    play = SimpleNamespace(poll=lambda: next(poll, 0))
+    monkeypatch.setattr(io, "_snapshot", snapshot)
+    monkeypatch.setattr(io, "CaptureStream", lambda *a: cap)
+    monkeypatch.setattr(io.pw_backend, "backend", lambda:
+                        SimpleNamespace(play=lambda *a, **k: play))
+    monkeypatch.setattr(io, "time", SimpleNamespace(
+        monotonic=lambda: 0., sleep=sleeps.append))
+    _, result = io.run_take(sink, source, "unused", 1., 1, 48000, True,
+                            channel_map="FL", limit=guard(), level=.2)
+    assert result["verified"] and result["capture"]["verified"]
+    assert sleeps == [io.CAPTURE_LEAD_S]
+    assert reads == [True, True, False, False]
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_stop_while_linking_takes_no_more_snapshots(monkeypatch, capture):
+    calls = []
+
+    def snapshot(*, owner=False):
+        calls.append(owner)
+        return io.pw_backend.PipeWireSnapshot([], None)
+
+    monkeypatch.setattr(io, "_snapshot", snapshot)
+    proc = SimpleNamespace(poll=lambda: None)
+    cancel = SimpleNamespace(is_set=lambda: bool(calls))
+    with pytest.raises(io.MeasureCancelled):
+        if capture:
+            io._capture_graph({}, SimpleNamespace(proc=proc), cancel, owner=False)
+        else:
+            io.verify_path({}, proc, cancel=cancel)
+    assert calls == [False]

@@ -1333,8 +1333,13 @@ def trace_volume(stop, observe):
     _reader.submit(_reader.set_trace, stop, observe)
 
 
+def request_snapshot(*, owner=False):
+    """A fresh read on the shared graph reader, without blocking the caller."""
+    return _reader.request(owner=owner)
+
+
 def snapshot(*, owner=False):
-    return _reader.request(owner=owner).result()
+    return request_snapshot(owner=owner).result()
 
 
 def metadata_get(key):
@@ -2038,11 +2043,27 @@ class PipeWireBackend(AudioBackend):
              channel_map=None):
         """Play a wav into `device` (a node id), pinned and named
         like capture(); stderr is kept for the play court."""
+        return self._player(device, stream_volume, channel_map, [wav_path])
+
+    def begin_preview(self, name, check, confirm):
+        return self.moratorium_begin(name, 0., mute_others=True,
+                                     before_claim=lambda: check(self._sample()),
+                                     confirm=confirm)
+
+    def preview_player(self, device, channel_map, rate, source, node_name):
+        """One mono pipe, silent until the first fader write."""
+        args = ["--raw", "--format", "f32", "--rate", str(rate),
+                "--channels", "1", "--latency", "10ms", "-"]
+        return self._player(device, 1., channel_map, args, stdin=source,
+                            node_name=node_name)
+
+    def _player(self, device, stream_volume, channel_map, args, stdin=None,
+                node_name=PLAY_NODE):
         cmd = ["pw-play", "--volume", "%.1f" % stream_volume,
-               "-P", _STREAM_PROPS % (PLAY_NODE, int(device))]
+               "-P", _STREAM_PROPS % (node_name, int(device))]
         if channel_map:
             cmd += ["--channel-map", channel_map]
-        cmd.append(wav_path)
+        cmd.extend(args)
         # the sweep is aimed by NAME, and a name the sink does not have
         # matches nothing and spreads the sweep over every channel --
         # so what was asked for goes in the log. A whole evening went
@@ -2052,7 +2073,7 @@ class PipeWireBackend(AudioBackend):
         debug.sweep_trace("node %s channel-map=%s"
                           % (device, channel_map
                              or "(none, plain mono)"))
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+        proc = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, text=True)
         return self._keep(StreamHandle(proc))
 

@@ -1,5 +1,6 @@
 """Hold the handle to audition a ceiling on the selected sweep output."""
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import math
 import threading
 
@@ -8,22 +9,28 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 from .sweep_preview import Preview, SECONDS, pink_noise
 
 
+@lru_cache(maxsize=1)
+def prepare_preview_noise():
+    """Called on the GTK thread. All previews use the same noise buffer."""
+    pool = ThreadPoolExecutor(max_workers=1)
+    noise = pool.submit(pink_noise)
+    pool.shutdown(wait=False)
+    return noise
+
+
 class LimitDialog(Adw.Dialog):
     def __init__(self, owner, device, output, accept):
         super().__init__(title="Sweep Limit", content_width=460)
         self.owner = owner
         self.accept = accept
         self.route = (owner.sink_node, device, output)
-        # Synthesis needs no audio device. Start it while the user reads
-        # the dialog, before the drag starts the countdown.
-        pool = ThreadPoolExecutor(max_workers=1)
-        self.noise = pool.submit(pink_noise)
-        pool.shutdown(wait=False)
-        self.shown = 0
+        self.noise = prepare_preview_noise()
         self.job = None
         self.armed = False
         self.rtl = False
+        self.travel = 0
         self.dismiss = False
+        self.clearing = False
         self.timer = None
         view = Adw.ToolbarView()
         view.add_top_bar(Adw.HeaderBar())
@@ -42,9 +49,9 @@ class LimitDialog(Adw.Dialog):
         box.append(Gtk.Label(label=f"{owner.sink_desc} · {output}", wrap=True,
                              xalign=0, css_classes=["heading"]))
         box.append(Gtk.Label(
-            label="Drag the handle slowly to play pink noise without EQ. "
-                  "Release to stop and save the confirmed percentage for this profile "
-                  "and output device. Press Esc to cancel.", wrap=True, xalign=0))
+            label="Drag the handle slowly from zero to play "
+                  "pink noise without EQ. Release to stop the noise and save the level. "
+                  "Press Esc to cancel.", wrap=True, xalign=0))
         row = Gtk.Box(spacing=8)
         self.value = Gtk.Label(label="0%", width_chars=5, xalign=0,
                                css_classes=["heading", "numeric"])
@@ -70,7 +77,7 @@ class LimitDialog(Adw.Dialog):
         self.status = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"])
         current = owner._limit_percent
         self.status.set_text((f"Current limit {current}%. " if current else "") +
-                             "If time runs out, nothing is saved.")
+                             "Connecting to the output…")
         box.append(self.status)
         if current:
             clear = Gtk.Button(label="Clear Limit", halign=Gtk.Align.CENTER,
@@ -84,45 +91,61 @@ class LimitDialog(Adw.Dialog):
         self.active_id = owner.connect("notify::is-active", self._focus)
         self.connect("close-attempt", lambda *_: self.cancel(dismiss=True))
         self.connect("closed", self._closed)
+        self._start(standby=True)
+
+    def _start(self, standby=False):
+        self.set_can_close(False)
+        self.job = Preview(*self.route, noise=self.noise, standby=standby)
+        self.timer = GLib.timeout_add(16, self._tick)
+        threading.Thread(target=self._worker, args=(self.job,)).start()
 
     def _begin(self, gesture, x, y):
         # The handle always starts at zero. Never seek on a trough press.
         self.rtl = self.scale.get_direction() == Gtk.TextDirection.RTL
         distance = self.track.get_width() - x if self.rtl else x
-        self.armed = self.job is None and 0 <= distance <= 28
+        # The far end mirrors the zero handle across the scale centre.
+        # Keep this travel fixed even if the dialog resizes during a drag.
+        start, end = self.scale.get_slider_range()
+        self.travel = abs(self.scale.get_width() - (start + end))
+        self.armed = (0 <= distance <= 28 and self.travel > 0
+                      and (self.job is None or self.job.press()))
         if not self.armed:
             gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        if self.job is None:
+            self._start()
+        if self.job.connected:
+            self._show_output()
+        else:
+            self.status.set_text("Connecting to the output…")
 
     def _position(self, dx):
-        width = max(1, self.track.get_width() - 32)
-        return max(0., min(100., 100 * (-dx if self.rtl else dx) / width))
+        return max(0., min(100., 100 * (-dx if self.rtl else dx) / self.travel))
 
     def _move(self, gesture, dx, dy):
         if not self.armed:
             return
         position = self._position(dx)
-        if self.job is None:
-            if position <= 0:
-                return
-            self.set_can_close(False)
-            self.job = Preview(*self.route, noise=self.noise)
-            self.status.set_text("Preparing pink noise…")
-            self.timer = GLib.timeout_add(16, self._tick)
-            threading.Thread(target=self._worker, args=(self.job,)).start()
-        # As in LevelStrip, move at pointer resolution. Only the server
-        # and the saved ceiling use whole percentages.
-        self.scale.set_value(position)
         self.job.move(round(position))
+        self._display(position)
+        self._show_output()
 
     def _release(self, gesture, dx, dy):
         if self.armed and self.job is not None:
-            # The final pointer event and the last server reply can
-            # both be ahead of the frame the user saw.
-            limit = min(self.shown, round(self._position(dx)))
-            self.job.finish(save=True, shown=limit)
+            # A coalesced release may lower the choice, never raise it past
+            # the last level displayed while the handle was held.
+            if round(self._position(dx)) < self.job.requested:
+                self._move(gesture, dx, dy)
+            self.job.finish(save=True)
+            if self.job.released:
+                self.status.set_text("Saving…")
         self.armed = False
 
     def _tick(self):
+        if not self.armed:
+            if self.job.connected and not self.job.ended():
+                self._show_output()
+            return True
         if self.job.ended():
             self.timer = None
             self.clock.set_text("0 s")
@@ -131,21 +154,26 @@ class LimitDialog(Adw.Dialog):
         clock = f"{math.ceil(self.job.remaining())} s"
         if self.clock.get_text() != clock:
             self.clock.set_text(clock)
-        confirmed = self.job.confirmed
-        if confirmed != self.shown:
-            self._display(confirmed)
-        if self.job.ready:
-            hint = ("Release to save the confirmed percentage." if confirmed
-                    else "Drag to adjust the level.")
-            if self.status.get_text() != hint:
-                self.status.set_text(hint)
+        self._show_output()
         return True
 
+    def _show_output(self):
+        if not self.job.connected or self.job.ended():
+            return
+        if not self.job.requested:
+            hint = "Ready. Drag to adjust the level."
+            if not self.armed and self.owner._limit_percent:
+                hint = f"Current limit {self.owner._limit_percent}%. " + hint
+        elif not self.job.ready or self.job.catching_up:
+            hint = "Starting noise from zero…"
+        else:
+            hint = "Release to save."
+        if self.status.get_text() != hint:
+            self.status.set_text(hint)
+
     def _display(self, value):
-        self.shown = value
-        if self.job is None:
-            self.scale.set_value(value)
-        self.value.set_text(f"{value}%")
+        self.scale.set_value(value)
+        self.value.set_text(f"{round(value)}%")
 
     def _worker(self, job):
         try:
@@ -164,20 +192,30 @@ class LimitDialog(Adw.Dialog):
         self.set_can_close(True)
         if self.dismiss:
             self.close()
-        elif result and job.released and not error and result in job.readings:
-            self.accept(result, job.readings[result])
+        elif self.clearing:
+            self.accept(0)
+            self.close()
+        elif not job.pressed.is_set() and not error:
+            current = self.owner._limit_percent
+            self.status.set_text((f"Current limit {current}%. " if current else "") +
+                                 "Drag the handle from zero.")
+        elif result and job.released and not error and job.readback:
+            self.accept(result, job.readback)
             self.close()
         else:
             self._display(0)
             self.clock.set_text(f"{SECONDS} s")
-            if result and job.released and not error:
-                error = "That position was not confirmed before release."
             reason = error or ("Time expired." if not job.remaining() else "Stopped.")
             self.status.set_text(f"{reason} No change to the limit.")
         return False
 
     def _clear(self, button):
-        if self.job is None:
+        if self.armed:
+            return
+        if self.job is not None:
+            self.clearing = True
+            self.cancel()
+        else:
             self.accept(0)
             self.close()
 
