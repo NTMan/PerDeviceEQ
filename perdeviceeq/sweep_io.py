@@ -198,13 +198,19 @@ def check_sink_identity(sink, dump):
     return node_ident(sink, dump)
 
 
-def require_complete_sweep(take, frames, sweep):
-    """A late but clear impulse can still leave the top of the sweep
-    outside the recording. Never fit the missing treble or climb on it."""
+def require_complete_sweep(take, chan, sweep):
+    """Do not fit or climb on a truncated or interrupted sweep."""
     start = round(take.delay_ms * sweep.fs / 1000)
-    if start + sweep.n_samples > frames:
+    end = start + sweep.n_samples
+    if end > len(chan):
         raise RefusalError("The recording ended before the sweep finished. "
                            "Check the output latency.")
+    score, pos = mc.sweep_gap_score(chan[start:end], sweep.fs)
+    if score >= mc.SWEEP_GAP_DB:
+        raise RefusalError("Possible interruption %.3f s into the sweep "
+                           "(%.3f s into the recording). "
+                           "Check the audio path and retry."
+                           % (pos / sweep.fs, (start + pos) / sweep.fs))
 
 
 def props_param(obj):

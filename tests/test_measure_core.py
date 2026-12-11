@@ -20,6 +20,28 @@ F_LO_CHECK, F_HI_CHECK = 40.0, 16000.0
 TOL_DB = 0.5
 
 
+@pytest.mark.parametrize("rate", [44100, 48000, 96000])
+@pytest.mark.parametrize("duration", [512 / FS, 1024 / FS, 2048 / FS])
+def test_gap_in_a_noisy_sweep_with_dc(rate, duration):
+    x = mc.default_sweep(rate).signal.copy()
+    start = int(.89 * rate)
+    end = start + round(duration * rate)
+    x[start:end] = 0
+    x += .04 + np.random.default_rng(77).normal(0, .0005, len(x))
+    score, pos = mc.sweep_gap_score(x, rate)
+    assert score >= mc.SWEEP_GAP_DB
+    assert start < pos < end
+
+
+def test_sweep_gap_ignores_a_deep_acoustic_null():
+    # Cascaded reflections, no missing samples. The null alone drops
+    # more than 30 dB relative to the windows 24 ms either side.
+    x = mc.default_sweep().signal
+    for _ in range(4):
+        x = .5 * (x + np.pad(x[:-24], (24, 0)))
+    assert mc.sweep_gap_score(x, FS)[0] < mc.SWEEP_GAP_DB
+
+
 @pytest.fixture(scope="module")
 def sweep():
     return mc.generate_sweep()          # 256k @ 48k, -6 dBFS, 20-20k

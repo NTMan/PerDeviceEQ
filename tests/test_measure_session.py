@@ -1329,6 +1329,20 @@ def test_late_sweep_is_not_saved(shim_state, tmp_path, monkeypatch):
         assert not list(Path(session.outdir).glob("take*.wav"))
 
 
+def test_interrupted_sweep_is_not_saved(shim_state, tmp_path, monkeypatch):
+    with ms.MeasureSession(make_cfg(tmp_path)) as session:
+        def interrupted(*args, **kwargs):
+            signal = session.sweep.signal.copy()
+            signal[50880:51904] = 0
+            return np.pad(signal, (96000, 24000))[:, None], None
+
+        monkeypatch.setattr(ms, "run_take", interrupted)
+        with pytest.raises(ms.RefusalError, match=r"1[.]0[67].*s into the sweep .*3[.]0[67]"):
+            session.take(0)
+        assert not session.takes_of(0)
+        assert not list(Path(session.outdir).glob("take*.wav"))
+
+
 def test_playback_tools_are_checked_only_when_arming(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     session = ms.MeasureSession(make_cfg(tmp_path), resolve=False)

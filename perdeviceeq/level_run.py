@@ -2160,7 +2160,7 @@ def _play_rung(back, name, sink, source, wav, duration, channels,
     # walk can ask for more, require a 3 dB rise over the pre-roll
     # in the sweep window. This test alone cannot identify the emitter.
     if got.snr_db is not None and got.snr_db >= MIN_SWEEP_RISE_DB:
-        require_complete_sweep(got, len(chan), sweep)
+        require_complete_sweep(got, chan, sweep)
     elif limit is not None:
         # Without a clear onset the peak can be anywhere in the noise.
         raise _NoSweepRise("No clear rise above background noise. "

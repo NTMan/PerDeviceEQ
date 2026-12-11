@@ -301,6 +301,11 @@ stays below the header as you scroll through takes.
    tells the fit which frequencies to trust. Every take is saved the
    moment it completes, and the trash can on a take removes it.
 
+If Measure detects a short, deep dropout, it stops the run and discards
+that sweep. The message gives the approximate time from the start of
+the sweep and from the start of the recording. Very short clicks and
+interruptions masked by room sound can still get through.
+
 The card above the takes shows the channel's mean response with the
 spread band; the **EQ range** handles below it follow the trustworthy
 band until you drag them, and **Bands** sets the fit's filter budget.

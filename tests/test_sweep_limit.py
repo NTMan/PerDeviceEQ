@@ -179,6 +179,27 @@ def test_late_sweep_stops_the_walk(rig):
     assert rig.levels == [.15] and rig.stops == 1
 
 
+@pytest.mark.parametrize("missing", [512, 1024])
+def test_interrupted_sweep_stops_the_walk(rig, missing):
+    # Both field captures lost the tone for 1024 frames. Only one
+    # resumed with a different delay.
+    x = lr.mc.default_sweep().signal
+    broken = np.r_[x[:50880], np.zeros(1024), x[50880 + missing:]]
+    rig.capture = lambda: np.pad(broken * .01, (96000, 24000))
+    with pytest.raises(io.RefusalError, match="Possible interruption"):
+        lr.hunt("sink", {}, 1, limit=guard(.8))
+    assert rig.levels == [.15] and rig.stops == 1
+
+
+def test_gap_outside_the_sweep_is_ignored():
+    sweep = lr.mc.default_sweep()
+    lead = np.ones(sweep.fs) * .01
+    lead[::2] *= -1
+    lead[24000:25024] = 0
+    chan = np.r_[lead, sweep.signal, lead]
+    io.require_complete_sweep(SimpleNamespace(delay_ms=1000), chan, sweep)
+
+
 def _stream(node_id, name):
     return {"id": node_id, "type": "PipeWire:Interface:Node",
             "info": {"props": {"node.name": name}, "params": {"Props": [

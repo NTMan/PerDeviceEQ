@@ -88,6 +88,7 @@ SWEEP_LEVEL_DBFS = -6.0       # fixed digital sweep level, by protocol
 DEFAULT_F_START = 20.0
 DEFAULT_F_END = 20000.0
 SNR_WARN_DB = 40.0
+SWEEP_GAP_DB = 30.0           # minimum abrupt loss on both sides of a gap
 SNR_HP_HZ = 20.0              # level stats ignore below the grid floor
 JITTER_WARN_MS = 2.0          # ROADMAP Task 3 BT sanity threshold
 BT_JITTER_WARNING = "wireless link unstable, HF may be unreliable"
@@ -321,6 +322,41 @@ def estimate_snr(recording, peak_index, sweep, guard_ms=50.0,
     noise_db = 20 * math.log10(noise) if noise > 0 else float("-inf")
     snr = sig_db - noise_db
     return snr, sig_db, noise_db
+
+
+def sweep_gap_score(active, fs):
+    """Strongest short interruption in an aligned mono sweep.
+
+    Return the contrast in dB and the centre sample of its quiet window.
+    The two field gaps lasted 21 ms. Include half and twice the window
+    length for other block sizes. Noise or room decay can mask a gap.
+    """
+    return max(_gap_at_scale(active, max(1, round(hop_ms * fs / 1000)))
+               for hop_ms in (1, 2, 4))
+
+
+def _gap_at_scale(active, hop):
+    """Compare one window with the next two windows on either side."""
+    span = 6                         # six hops per window (6, 12 or 24 ms)
+    width = span * hop
+    if len(active) < 5 * width:
+        return 0., 0
+    frames = np.lib.stride_tricks.sliding_window_view(active, width)[::hop]
+    # A muted output can still leave DC on the input.
+    rms = frames.std(axis=1, dtype=np.float64)
+    db = 20 * np.log10(np.maximum(rms, 1e-12))
+    centres = np.arange(2 * span, len(db) - 2 * span)
+
+    def flank(step):
+        # A smooth acoustic null can be 30 dB below both distant flanks.
+        # Discount the slope that continues outside the immediate drop.
+        near = db[centres + step]
+        far = db[centres + 2 * step]
+        return near - np.abs(far - near)
+
+    score = np.minimum(flank(-span), flank(span)) - db[centres]
+    i = int(score.argmax())
+    return float(score[i]), int(centres[i]) * hop + width // 2
 
 
 # --- takes, averaging, result ------------------------------------------------

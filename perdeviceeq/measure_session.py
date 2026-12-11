@@ -1061,7 +1061,7 @@ class MeasureSession:
     def _accept(self, channel, data, chan, pk, clipped, repaired, notes,
                 gains=(None, None), capture=None, output=None):
         t = mc.analyze_take(chan, self.sweep, self.freqs)
-        require_complete_sweep(t, len(chan), self.sweep)
+        require_complete_sweep(t, chan, self.sweep)
         self._take_seq += 1
         path = save_take_wav(self.outdir, self._take_seq, data,
                              self.sweep.fs)
