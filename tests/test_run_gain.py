@@ -152,3 +152,52 @@ def test_stuck_zero_aborts_the_sweep_even_if_the_write_succeeds(monkeypatch):
     assert writes == [[.3, .5]] and not played
     assert isinstance(results[0]["error"], mw.sweep_io.MeasureError)
     assert w._run_gains is None
+
+
+def test_adaptive_readback_preserves_the_other_column_on_restore_after_stop(monkeypatch):
+    route = dict(ROUTE[0], hw_volume=True, volume_base=.25)
+    w = _window([route])
+    w._run_source["route"] = route
+    w._run_source["gains"] = [.04, .72]
+    w._gain_set[("mic", "analog-input", 1)] = 20  # unrelated GUI setting
+    w._stop_asked = True
+    _readback(monkeypatch, w, [.30, .72])
+    writes = []
+    monkeypatch.setattr(pw_backend, "set_route_volumes",
+                        lambda _, values: writes.append(list(values)))
+    M._assert_capture_gain(w, .30, restoring=True)
+    assert w._run_gains == [.30, .72]
+    assert writes == [[.30, .72]]
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_map_restores_initial_gain_even_if_the_range_write_fails(monkeypatch, cancel):
+    w = _window(ROUTE)
+    w._run_gains = [.1, .5]
+    w._fader_kind = "analog"
+    w._run_target = "FL"
+    w._run_limit = object()
+    w._map_live = lambda rows: None
+    w.session = types.SimpleNamespace(
+        sink={}, source={}, sink_ident={"name": "sink"}, sweep=None, freqs=None,
+        cfg=types.SimpleNamespace(channels=1, pre_silence=1., post_silence=.5),
+        _channel_map=lambda ch: ch)
+    writes = []
+
+    def adjust(target, restoring=False):
+        writes.append((target, restoring))
+        if not restoring and not cancel:
+            raise mw.sweep_io.MeasureError("gain readback failed")
+
+    def walk(*args, set_gain, **kwargs):
+        set_gain(.04)
+        raise mw.sweep_io.MeasureCancelled()
+
+    w._assert_capture_gain = adjust
+    monkeypatch.setattr(mw.level_run, "headroom_map", walk)
+    if cancel:
+        with pytest.raises(mw.sweep_io.MeasureCancelled):
+            M._walk_map(w, lambda *args: None, .12, None)
+    else:
+        assert M._walk_map(w, lambda *args: None, .12, None) == (None, None, None)
+    assert writes == [(.04, False), (.1, True)]

@@ -1198,6 +1198,25 @@ def test_the_passport_canvas_draws_every_row_it_has():
     g._draw_ladder(None, cairo.Context(surf), 700, 400)
 
 
+def test_overlap_occupies_one_row_and_old_maps_label_the_same_pair():
+    rungs = map_rungs([6, 2, 2])
+    anchor, following = rungs[1:3]
+    anchor["overlap_offset_db"] = 23.98
+    f = map_window(rungs[:2])
+    f._map_announce = (anchor["level"], "overlap")
+    pending = f._ladder_rows()
+    assert [(r[0], r[1], r[5]) for r in pending] == [
+        ("announce", None, "overlap"), ("rung", 1, None)]
+    f._map_announce = None
+    row = f._ladder_rows()[0]
+    assert row[1] == 2 and row[4].endswith(" pair")
+    assert row[3] == f._map_steps(rungs[:2])[1]
+    del anchor["overlap_offset_db"]
+    following["capture_offset_db"] = rungs[3]["capture_offset_db"] = 23.98
+    assert [r[1] for r in map_window(rungs)._ladder_rows()
+            if r[4].endswith(" pair")] == [2, 1]
+
+
 def test_the_passport_card_speaks_and_shows_its_choice():
     """The verdict is written when the record is read; the strip draws
     the stored search when none is running; the chosen rung is drawn

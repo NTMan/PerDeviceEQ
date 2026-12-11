@@ -87,6 +87,7 @@ LADDER_RULE_H = 24     # the rule above the search's rows, and its words
 LADDER_ICONS = {
     "knee": ("audio-speakers-symbolic", "error"),
     "asked": ("media-playback-stop-symbolic", "error"),
+    "overlap": ("audio-input-microphone-symbolic", "warning"),
     "capture": ("audio-input-microphone-symbolic", "warning"),
     "rungs": ("dialog-warning-symbolic", "warning"),
     "limit": ("media-playback-stop-symbolic", "warning"),
@@ -95,6 +96,7 @@ LADDER_ICONS = {
 # what ended a walk that found no knee, after "linear at least to N%"
 LADDER_ENDS = {
     "capture": " -- the capture ran out first",
+    "overlap": " -- could not confirm the lower microphone range",
     "knob": " -- the volume reached 100% first",
     "rungs": " -- the walk used all its rungs first",
     "limit": " -- stopped at the Sweep Limit",
@@ -981,7 +983,7 @@ class MeasureWindow(Adw.Window):
         """
         self._map_partial = list(rungs or [])
         self._map_announce = None
-        GLib.idle_add(self._ladder_repaint)
+        return self._ladder_repaint()
 
     def _map_rungs(self):
         """This channel's rungs, quietest first, as they stand on
@@ -1183,15 +1185,18 @@ class MeasureWindow(Adw.Window):
             if k == 0:
                 # THE BASE ROW IS THE PAIR. It has no step below it to
                 # be read against, so it drew nothing and its shelf
-                # showed only its own zero line -- which read as a
-                # sweep too faint to see. What the base has that no
-                # other rung has is a second sweep of itself, and the
-                # disagreement of the two, per bin, is the walk's own
-                # scale: every line above is believed only where it
+                # showed only its own zero line. The disagreement of
+                # two sweeps at the same gain is the walk's own scale:
+                # every line above is believed only where it
                 # clears this. So that is the base's line, and its
                 # number on the right is that scatter.
                 sc = r.get("scatter_db")
                 row = list(sc) if sc else None
+                label += " pair"
+            elif ("overlap_offset_db" in r or
+                  (k + 1 < len(rungs) and rungs[k + 1].get("capture_offset_db", 0)
+                   > r.get("capture_offset_db", 0))):
+                # Older maps put the accepted offset only on the next rung.
                 label += " pair"
             out.append(("rung", slot, float(r["level"]), row, label, None))
         here = self._walk_here()
@@ -1199,6 +1204,10 @@ class MeasureWindow(Adw.Window):
         searching = here and getattr(self, "_walk_phase", None) == "search"
         if ann is not None and not searching:
             lv, what = ann
+            if what == "overlap":
+                # A rebuild can repeat a *kept* rung on the new range.
+                # Replace that row for the duration of its second sweep.
+                out = [item for item in out if round(item[2], 4) != round(lv, 4)]
             row = ("announce", None, float(lv), None,
                    "%d%%" % round(100 * lv),
                    what if isinstance(what, str) else "playing")
@@ -1409,6 +1418,8 @@ class MeasureWindow(Adw.Window):
         written before the walk wrote its end gets no reason: what is
         not known is not claimed."""
         if len(rungs) < 2:
+            if rungs and rungs[-1].get("stopped_by") == "overlap":
+                return "Could not match the two microphone gains", "overlap"
             if rungs and rungs[-1].get("stopped_by") == "limit":
                 return "Sweep Limit reached before a second rung", "limit"
             return "", None
@@ -4776,7 +4787,7 @@ class MeasureWindow(Adw.Window):
         name, route, _ = self._knee_key()
         return self._gain_set[name, route, self._run_col] / 100.0
 
-    def _assert_capture_gain(self):
+    def _assert_capture_gain(self, target=None, *, restoring=False):
         """Check the recording input on the worker before making sound.
 
         The heartbeat can predate an external mixer change. Resolve the
@@ -4786,9 +4797,11 @@ class MeasureWindow(Adw.Window):
         self._run_gains = None
         name = self._run_source["name"]
         col = self._run_col
-        target = self._take_gain
+        changing_range = target is not None
+        if not changing_range:
+            target = self._take_gain
         for attempt in range(5):
-            if self._stop_asked:
+            if self._stop_asked and not restoring:
                 raise sweep_io.MeasureCancelled()
             src = next((s for s in pw_backend.list_capture_entries()
                         if s["name"] == name and s.get("id") is not None
@@ -4796,12 +4809,22 @@ class MeasureWindow(Adw.Window):
             if src is None:
                 raise sweep_io.MeasureError("The measurement input changed. Check the microphone.")
             levels = src.get("gains") or []
+            if changing_range:
+                route = src.get("route") or {}
+                if (src["id"] != self._run_source.get("id")
+                        or pw_backend.fader_kind(src.get("routes"), src.get("gain")) != "analog"
+                        or col >= len(levels)
+                        or (len(levels) > 1 and not route.get("channel_volumes"))):
+                    raise sweep_io.MeasureError("The analogue microphone gain is unavailable.")
             if col < len(levels) and _same_gain(levels[col], target):
                 self._run_gains = list(levels)
                 return
             if attempt == 0:
                 try:
-                    self._write_gain(src, col, target)
+                    if changing_range:
+                        self._write_gain(src, col, target, want=list(levels))
+                    else:
+                        self._write_gain(src, col, target)
                 except Exception as e:
                     raise sweep_io.MeasureError("Could not set the microphone gain: %s" % e) from e
             if attempt < 4:
@@ -4815,11 +4838,8 @@ class MeasureWindow(Adw.Window):
         run under way, spelled as a take spells its own: [cubic, kind],
         or None where it put nothing on that column.
 
-        THE VALUE WRITTEN, NOT ONE READ BACK. The window set it, at a
-        known moment, and nothing else is expected to move it while
-        the run lasts. Anything read later says less: the heartbeat is
-        up to a beat behind, and a node has been seen still showing
-        the old number after its Route was written.
+        The readback belongs to the last confirmed gain change on the
+        measurement worker, including a range change during a map.
 
         The COLUMN's number, not the node's average a take used to
         record, which is true of neither column once two differ. The
@@ -5572,7 +5592,8 @@ class MeasureWindow(Adw.Window):
         number; nothing it does is a take, so nothing has to be
         discarded afterwards to pretend it was not one.
         """
-        WHY = {"scatter": "measuring the scatter at the same level",
+        WHY = {"overlap": "checking the lower microphone gain at the same output",
+               "scatter": "measuring the scatter at the same level",
                "seating": "checking the rig still sits where the kept "
                           "rungs were measured"}
 
@@ -5696,6 +5717,18 @@ class MeasureWindow(Adw.Window):
         # listens on it and the passport records it, and the two have
         # to name the same wire
         col = self._run_col
+        initial = None
+        if self._run_limit is not None and getattr(self, "_fader_kind", None) == "analog":
+            route = next((r for r in self._run_source.get("routes", []) if r.get("active")), {})
+            if len(self._run_gains or []) == 1 or route.get("channel_volumes"):
+                initial = self._run_gain(col)
+        changed = False
+
+        def set_gain(value):
+            nonlocal changed
+            changed = True  # a write may land even if readback fails
+            self._assert_capture_gain(value)
+
         try:
             rungs = level_run.headroom_map(
                 self.session.sink, self.session.source,
@@ -5707,8 +5740,9 @@ class MeasureWindow(Adw.Window):
                 post_silence=self.session.cfg.post_silence,
                 play_map=self.session._channel_map(self._run_target),
                 on_level=lambda v, i: about_to(v, i),
-                on_step=self._map_live,
+                on_step=lambda rows: GLib.idle_add(self._map_live, rows),
                 have=have, limit=self._run_limit,
+                set_gain=set_gain if initial else None,
                 should_stop=lambda: self._stop_asked,
                 gain_of=lambda: self._run_gain(col))
         except level_run.SeatingChanged as e:
@@ -5734,6 +5768,11 @@ class MeasureWindow(Adw.Window):
             debug.crashed("the level map", e, expected=EXPECTED_FAILURES)
             self._walk_why = "the level map could not be walked: %s" % e
             rungs = None
+        finally:
+            if changed:
+                # Restore even after Stop or a failed overlap, before the
+                # input is returned to the meters or ordinary takes.
+                self._assert_capture_gain(initial[0], restoring=True)
         # Stop may return all the rungs measured so far. Only the GTK
         # completion callback can publish a finished walk.
         if not rungs or self._stop_asked or rungs[-1].get("stopped_by") == "asked":
@@ -6369,7 +6408,10 @@ class MeasureWindow(Adw.Window):
         else:
             saved = set()
             kept = level_run.probes_before(self._ladder_probes(), step)
-        saved.update(level_run.sweep_gain_percent(row) for row in kept)
+        # A map switches back to the kept range for its seating replay.
+        # Calibrated ranges are already on the base rung's scale.
+        saved.update(level_run.sweep_gain_percent(row) for row in kept
+                     if not row.get("capture_offset_db"))
         saved.discard(None)
         if not saved or saved == {current}:
             return ""

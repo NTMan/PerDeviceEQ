@@ -30,7 +30,7 @@ import numpy as np
 from . import measure_build as mb
 from . import measure_core as mc
 from . import pw_backend
-from .sweep_io import (MeasureCancelled, RefusalError, require_complete_sweep,
+from .sweep_io import (MeasureCancelled, MeasureError, RefusalError, require_complete_sweep,
                        run_take, write_sweep_files)
 
 MIN_SWEEP_RISE_DB = 3.0         # veto a walk at the background level
@@ -487,7 +487,7 @@ def band_words(bands):
 
 # What ended a walk, and whether the map it left is finished. The
 # walk itself records only one word on its loudest rung.
-FINISHED = ("capture", "knob", "rungs", "limit")
+FINISHED = ("overlap", "capture", "knob", "rungs", "limit")
 
 
 def map_state(rungs):
@@ -500,7 +500,8 @@ def map_state(rungs):
     answered the question it exists for.
 
     The word is on the loudest rung and the walk puts it there:
-    "capture" when the microphone ran out of room, "knob" when the
+    "capture" when the microphone ran out of room, "overlap" when the
+    new input range could not reproduce its reference, "knob" when the
     volume reached its top, "rungs" when the budget of sweeps ran out,
     "limit" when the next step exceeds the Sweep Limit. Only "asked"
     signals an interruption. Such a map is unfinished whatever its size.
@@ -883,7 +884,18 @@ def rolled_back(rungs, keep):
     it, and the walk goes on from the new top.
     """
     keep = max(0, int(keep))
-    return sorted(rungs or [], key=lambda r: r["level"])[:keep]
+    ordered = sorted(rungs or [], key=lambda r: r["level"])
+    kept = ordered[:keep]
+    if kept and keep < len(ordered):
+        # Early adaptive maps saved the new range on the following rung.
+        # Carry that calibration over before dropping the following rung.
+        top, following = kept[-1], ordered[keep]
+        offset = following.get("capture_offset_db", 0.0)
+        if (not top.get("overlap_gain") and following.get("capture_gain")
+                and offset > top.get("capture_offset_db", 0.0)):
+            kept[-1] = dict(top, overlap_gain=following["capture_gain"],
+                            overlap_offset_db=offset)
+    return kept
 
 
 def _ppo_of(freqs):
@@ -1274,14 +1286,70 @@ def _first_step(exact, v, taken, step_db, stop_peak_dbfs):
                              stop_peak_dbfs))
 
 
+def _lower_gain_for_limit(gain, level, maximum, peak, ceiling, exact):
+    """Estimate the input setting for the remaining output travel.
+    The cubic knob scale only proposes a setting. The overlap measures it.
+    """
+    rise = 60 * math.log10(maximum / level)
+    if len(exact) >= 2:
+        (v0, p0), (v1, p1) = exact[-2:]
+        step = 60 * math.log10(v1 / v0)
+        if step > 0.5:
+            rise *= max(1.0, (p1 - p0) / step)
+    drop = max(MAP_TOP_STEP_DB, peak + rise - ceiling)
+    pct = min(round(100 * gain) - 1, round(100 * gain * 10 ** (-drop / 60)))
+    return max(1, pct) / 100 if gain >= 0.015 else None
+
+
+def _overlap_offset(ref, new, freqs, scatter):
+    """One broadband correction, fitted only at identical output.
+    Use the middle two octaves if audible, or the passband of a limited
+    driver. The other audible bands must accept the same correction.
+    """
+    a, b = _nan_array(ref["mag_db"]), _nan_array(new["mag_db"])
+    if a.size != b.size or a.size != len(freqs) or not a.size:
+        return None
+    diff = a - b
+    margin = np.minimum(margin_of(ref), margin_of(new))
+    heard = np.isfinite(diff) & np.isfinite(margin) & (margin >= HEARD_OVER_NOISE_DB)
+    ppo = _ppo_of(freqs) or mc.GRID_PPO
+    width = max(3, round(ppo / 3))
+    if (heard.sum() < width or
+            np.convolve(heard.astype(int), np.ones(width), "valid").max()
+            < width * 0.8):
+        return None
+    mid = heard & (freqs >= 500) & (freqs <= 2000)
+    offset = float(np.median(diff[mid if mid.sum() >= width else heard]))
+    if offset < MAP_TOP_STEP_DB:
+        return None
+    sc = np.asarray(scatter, float)
+    if sc.shape != diff.shape or not np.isfinite(sc[heard]).any():
+        return None
+    if disagreement(diff - offset, heard, sc, ppo, floor=BASE_EVENT_FLOOR_DB):
+        return None
+    return offset
+
+
+def _map_record(v, peak, got, gain, offset):
+    """Put magnitudes on the base range. Keep ADC peaks and SNR local."""
+    row = sweep_record(v, peak, got, gain)
+    if offset:
+        row["capture_offset_db"] = round(offset, 4)
+        row["mag_db"] = [round(x + offset, 2) if x is not None else None
+                         for x in row["mag_db"]]
+        if row["heard_offset_db"] is not None:
+            row["heard_offset_db"] = round(row["heard_offset_db"] + offset, 2)
+    return row
+
+
 def headroom_map(sink, source, channels, start_volume, sink_name=None,
                  analyze=0, sweep=None, freqs=None,
                  pre_silence=None, post_silence=None, play_map=None,
                  on_level=None, should_stop=None, on_rung=None,
                  on_step=None,
                  stop_peak_dbfs=AUTO_PEAK_CEIL, step_db=MAP_STEP_DB,
-                 max_rungs=MAP_MAX_RUNGS, have=None, gain_of=None,
-                 limit=None):
+                 max_rungs=None, have=None, gain_of=None,
+                 limit=None, set_gain=None):
     """Climb from the level the search settled at, keeping what each
     rung bought -- the map of where this rig stops answering.
 
@@ -1308,7 +1376,9 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
     that produced it.
 
     `gain_of()`, when given, is asked once a rung's sweep is over for
-    the gain the capture column stood at (sweep_record).
+    the gain the capture column stood at (sweep_record). With a limit,
+    set_gain(cubic) can switch an analogue input and confirm readback
+    before returning. Its owner restores the original gain on every exit.
     """
     sweep = sweep or mc.default_sweep()
     freqs = mc.log_grid() if freqs is None else freqs
@@ -1337,6 +1407,84 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
     scatter = None          # the base rung against a repeat of itself
     v = _clamp(start_volume)
     stopped = "rungs"
+    offset = 0.0
+    adaptive = limit is not None and set_gain is not None and gain_of is not None
+
+    if max_rungs is None:
+        max_rungs = MAP_MAX_RUNGS
+        if adaptive:
+            base = min((r["level"] for r in rungs), default=v)
+            travel_db = 60 * math.log10(limit.maximum / base)
+            # Every advance buys at least MAP_TOP_STEP_DB, except the
+            # final fractional step to the limit. Repeats are not rungs.
+            max_rungs = max(max_rungs, 1 + math.ceil(travel_db / MAP_TOP_STEP_DB))
+
+    def play_at(at):
+        return _play_rung(back, name, sink, source, wav, duration, channels,
+                          sweep, freqs, analyze, at, play_map, limit)
+
+    def match_range(row, peak, at, lower):
+        nonlocal offset
+        limit.check(at)
+        try:
+            set_gain(lower)
+        except MeasureError:
+            # No overlap was played. End on the last verified rung;
+            # the owner still restores and checks the original input.
+            return None
+        limit.check(at)
+        if on_level is not None:
+            on_level(at, "overlap")
+        try:
+            _, new_peak, clipped, new = play_at(at)
+        except _NoSweepRise:
+            return None
+        if (clipped or new.snr_db is None or not np.isfinite(new.snr_db)
+                or new.snr_db < mc.SNR_WARN_DB or new_peak >= peak - MAP_TOP_STEP_DB):
+            return None
+        new_row = sweep_record(at, new_peak, new, gain_of())
+        measured = _overlap_offset(row, new_row, freqs, scatter)
+        if measured is None or measured < offset + MAP_TOP_STEP_DB:
+            return None
+        offset = measured
+        # The peak predictor works in raw ADC units. Its old samples
+        # belong to the previous input range.
+        exact[:] = [(at, new_peak)]
+        return new_peak, new_row["capture_gain"]
+
+    def advance(row, peak, at, count, reference=None):
+        nonlocal stopped
+        take = _next_step_db(exact, at, peak, count, step_db, stop_peak_dbfs)
+        if adaptive:
+            remaining = 60 * math.log10(limit.maximum / at)
+            if remaining <= 1e-6:
+                stopped = "limit"
+                return None
+            if take < MAP_TOP_STEP_DB <= remaining:
+                gain = gain_of()
+                if gain:
+                    lower = _lower_gain_for_limit(gain[0], at, limit.maximum,
+                                                  peak, stop_peak_dbfs, exact)
+                    if lower is not None:
+                        matched = match_range(row if reference is None else reference,
+                                              peak, at, lower)
+                        if matched is None:
+                            stopped = "overlap"
+                            return None
+                        peak, row["overlap_gain"] = matched
+                        row["overlap_offset_db"] = round(offset, 4)
+                        take = _next_step_db(exact, at, peak, count, step_db, stop_peak_dbfs)
+            if take >= remaining:
+                return limit.maximum
+        if take < MAP_TOP_STEP_DB:
+            stopped = "capture"
+            return None
+        nxt = _clamp(at * 10.0 ** (take / 60.0))
+        if nxt <= at + 1e-9:
+            stopped = "knob"
+            return None
+        return nxt
+
     try:
         if rungs:
             # REBUILDING FROM A CHOSEN RUNG. Everything at or above it was
@@ -1350,15 +1498,34 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             base_sc = next((r["scatter_db"] for r in
                             sorted(rungs, key=lambda r: r["level"])
                             if r.get("scatter_db")), None)
+            offset = top.get("capture_offset_db", 0.0)
+            scatter = base_sc
+            # Resume on the outgoing range of a verified pair. Its
+            # offset puts the seating replay on the kept curve's scale.
+            top_gain = top.get("capture_gain")
+            use_overlap = (adaptive and top.get("overlap_gain")
+                           and top.get("overlap_offset_db") is not None)
+            if use_overlap:
+                top_gain = top["overlap_gain"]
+                offset = top["overlap_offset_db"]
+            current = gain_of() if gain_of else None
+            if top_gain and current and abs(current[0] - top_gain[0]) >= 0.005:
+                if adaptive:
+                    set_gain(top_gain[0])
+                elif offset:
+                    raise RefusalError("Restore the kept rung's microphone gain to resume.")
+            elif offset and not (current and top_gain):
+                raise RefusalError("Cannot confirm the kept rung's microphone gain.")
+            exact = [(r["level"], r["peak_dbfs"]) for r in rungs
+                     if r.get("peak_dbfs") is not None
+                     and r.get("capture_offset_db", 0.0) == offset]
             v = _clamp(float(top["level"]))
             if should_stop is not None and should_stop():
                 return []
             if on_level is not None:
                 on_level(v, "seating")
             try:
-                again = _play_rung(back, name, sink, source, wav, duration,
-                                   channels, sweep, freqs, analyze,
-                                   v, play_map, limit)[3]
+                _, replay_peak, replay_clipped, again = play_at(v)
             except (MeasureCancelled, RefusalError):
                 raise
             except Exception:
@@ -1366,13 +1533,34 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                     raise
                 again = None
             if again is not None:
-                _check_seating(top, again, ppo=_ppo_of(freqs),
+                if use_overlap and (replay_clipped or again.snr_db is None
+                                    or not np.isfinite(again.snr_db)
+                                    or again.snr_db < mc.SNR_WARN_DB):
+                    raise RefusalError("Cannot verify seating at the saved microphone gain.")
+                _check_seating(top, np.asarray(again.mag_db) + offset, ppo=_ppo_of(freqs),
                                scatter=base_sc)
+                if use_overlap:
+                    exact = [(v, replay_peak)]
             max_rungs = max(0, int(max_rungs) - len(rungs))
-            v = _clamp(v * 10.0 ** (_first_step(exact, v, len(rungs),
-                                                step_db, stop_peak_dbfs)
-                                    / 60.0))
+            if adaptive and max_rungs > 0:
+                if not use_overlap:
+                    top.pop("overlap_offset_db", None)
+                if replay_clipped:
+                    stopped = "capture"
+                    v = None
+                else:
+                    # Use today's seating replay as the overlap reference.
+                    ref = _map_record(v, replay_peak, again, gain_of(), offset)
+                    v = advance(top, replay_peak, v, len(rungs), reference=ref)
+                if on_step is not None:
+                    on_step(list(rungs))
+            else:
+                v = _clamp(v * 10.0 ** (_first_step(exact, v, len(rungs),
+                                                    step_db, stop_peak_dbfs)
+                                       / 60.0))
         for i in range(int(max_rungs)):
+            if v is None:
+                break
             if should_stop is not None and should_stop():
                 stopped = "asked"
                 break
@@ -1394,9 +1582,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             # step played at the wrong volume.
             if on_level is not None:
                 on_level(v, i + 1)
-            chan, peak_db, clipped, got = _play_rung(
-                back, name, sink, source, wav, duration, channels,
-                sweep, freqs, analyze, v, play_map, limit)
+            chan, peak_db, clipped, got = play_at(v)
 
             # THE FIRST RUNG IS PLAYED TWICE, and the pair is the
             # map's own measure of how much two sweeps of one rig
@@ -1413,9 +1599,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                     break
                 if on_level is not None:
                     on_level(v, "scatter")
-                again = _play_rung(back, name, sink, source, wav,
-                                   duration, channels, sweep, freqs,
-                                   analyze, v, play_map, limit)[3]
+                again = play_at(v)[3]
                 a = np.asarray(got.mag_db, float)
                 b = np.asarray(again.mag_db, float)
                 # A BASE THAT DISAGREES WITH ITSELF BY A WHOLE LEVEL
@@ -1493,8 +1677,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             # asks for MIN_READABLE_STEP throws it away -- so no
             # bracket ever forms and the walk marches to the top.
             exact.append((float(v), float(peak_db)))
-            rung = sweep_record(v, peak_db, got,
-                                None if gain_of is None else gain_of())
+            rung = _map_record(v, peak_db, got, gain_of() if gain_of else None, offset)
             # only a FRESH base carries the pair: a rebuild adds rungs
             # above one that already has a scatter, and a second one
             # halfway up would put two floors in one map
@@ -1504,16 +1687,6 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                                   if i == 0 and not have else None)
             rung["spl_db"] = None
             rungs.append(rung)
-            # HANDED OVER AS IT IS TAKEN. A map used to appear all at
-            # once when the walk ended, so a hand watching a rig climb
-            # had a blank canvas and a status line for a minute -- and
-            # the whole point of drawing rungs is to see a bad one
-            # while there is still a walk to stop.
-            if on_step is not None:
-                on_step(list(rungs))
-            if clipped:
-                stopped = "capture"
-                break
             # WHERE THE NEXT RUNG GOES: one readable step up, every
             # time, until a brake stops the walk.
             #
@@ -1550,24 +1723,17 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             # against the base, so a bigger step is a bigger ask.
             # the peak follows the level one for one, so the walk
             # knows before it plays where a step would land
-            from_peak = peak_db
-            for lv, pk in exact:
-                if abs(lv - v) < 1e-9:
-                    from_peak = pk
-            take = _next_step_db(exact, v, from_peak, len(rungs),
-                                 step_db, stop_peak_dbfs)
-            if take < MAP_TOP_STEP_DB:
+            if clipped:
                 stopped = "capture"
-                break
-            nxt = _clamp(v * 10.0 ** (take / 60.0))
-            # AND THE KNOB HAS A TOP. Once it is there the walk cannot
-            # buy another rung, and asking for one plays the same sweep
-            # again and again -- a synthetic rig with room to spare
-            # took five identical rungs at 100%.
-            if nxt <= v + 1e-9:
-                stopped = "knob"
-                break
-            v = nxt
+                v = None
+            elif not adaptive or i + 1 < max_rungs:
+                v = advance(rung, peak_db, v, len(rungs))
+            elif adaptive and v >= limit.maximum:
+                stopped = "limit"
+            # One row owns both sweeps. Publish after its range check,
+            # including the valid first reading if the repeat failed.
+            if on_step is not None:
+                on_step(list(rungs))
     finally:
         for fn in os.listdir(outdir):
             try:
@@ -1962,6 +2128,10 @@ class Probe:
             setattr(self, k, kw.get(k))
 
 
+class _NoSweepRise(RefusalError):
+    """The recording has no identifiable sweep above its background."""
+
+
 def _play_rung(back, name, sink, source, wav, duration, channels,
                sweep, freqs, analyze, v, play_map, limit=None):
     """One sweep at volume `v`: claim, play, release, analyse.
@@ -1992,7 +2162,7 @@ def _play_rung(back, name, sink, source, wav, duration, channels,
         require_complete_sweep(got, len(chan), sweep)
     elif limit is not None:
         # Without a clear onset the peak can be anywhere in the noise.
-        raise RefusalError("No clear rise above background noise. "
+        raise _NoSweepRise("No clear rise above background noise. "
                            "Check Sweep via and the microphone.")
     return chan, peak_db, peak >= 0.999, got
 

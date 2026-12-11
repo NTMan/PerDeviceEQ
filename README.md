@@ -274,6 +274,12 @@ stays below the header as you scroll through takes.
    output port. It only limits the Measure fader. A sweep concentrates
    energy at one frequency at a time and can still damage equipment.
    Other players are unaffected.
+   Near the recording ceiling, the level map can lower an analogue microphone
+   gain. It repeats the last readable rung at the same output to measure the
+   gain change, then continues up to the Sweep Limit if the curves agree.
+   The original input gain returns when the walk ends. Rebuilding the paired
+   rung measures the gain change again if needed. Rebuilding the next rung
+   checks seating at the paired output once, using the lower microphone gain.
 7. **Measure the level.** The button next to Play in the header searches
    for the playback level with probe sweeps, then walks a ladder upward
    from 12 dB below that level, for the channel in view (see *What the
