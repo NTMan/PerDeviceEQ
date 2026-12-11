@@ -158,6 +158,28 @@ def test_profile_names_survive_removal_and_navigation(win):
     _tips(w, "Create Profile “New”", "Duplicate Profile “A copy”")
 
 
+def test_taste_repaints_the_volume_strip_with_the_knob_stationary(win):
+    w = win
+    gui.pw_backend.backend().sinks = [{"name": "one", "gain": (.5, "hardware")}]
+    profile = w.store.get("a")
+    profile["measurement"] = {"grid": {"f_lo": 20., "ppo": 12}}
+    profile["passport"] = {"FL": {"rungs": [
+        {"level": .64, "mag_db": [0.] * 120, "stopped_by": "limit"}]}}
+    w.store.save_user(profile)
+    w._load_profile("a")
+    w.preamp_spin.set_value(-6)
+    w._sync_view_curves()
+    initial = w.level_strip.get_tooltip_text()
+    assert "Level map incomplete" in initial
+
+    w._on_taste_new()
+    w._on_taste_view_changed(_bands(9), True)
+    assert w.level_strip.get_tooltip_text() != initial
+    w._on_taste_row(None, SimpleNamespace(lid=None))
+    assert w.level_strip.get_tooltip_text() == initial
+    assert w.level_strip.get_value() == 50
+
+
 def test_taste_and_preamp_tooltips(win):
     w = win
     w._on_taste_new()

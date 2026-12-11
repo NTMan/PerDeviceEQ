@@ -628,7 +628,7 @@ class EqWindow(Adw.ApplicationWindow):
         self._loss_retry = None
         self._sync_loss(True)
 
-    def _sync_loss(self, notified=False):
+    def _sync_loss(self, notified=False, *, force=False):
         """Read where the volume stands and hand the view the loss."""
         name = getattr(self, "node", None)
         if name != self._loss_node:
@@ -664,7 +664,7 @@ class EqWindow(Adw.ApplicationWindow):
                 self._loss_retry = GLib.timeout_add(
                     self.level_strip.HOLD_MS, self._retry_loss)
             vol = local
-        if self._loss_vol is not None and abs(vol - self._loss_vol) < 1e-4:
+        if not force and self._loss_vol is not None and abs(vol - self._loss_vol) < 1e-4:
             return
         self._loss_vol = vol
         loss = self._loss_at(vol)
@@ -4035,6 +4035,7 @@ class EqWindow(Adw.ApplicationWindow):
         self._update_meter()
         self._publish_listener()
         self._update_headroom()
+        self._sync_loss(force=True)
         self._sync_taste_card()
 
     def _build_taste_popover(self):
@@ -4215,6 +4216,7 @@ class EqWindow(Adw.ApplicationWindow):
                             if final else None)
         if final:
             self._update_headroom()
+            self._sync_loss(force=True)
 
 class EqApplication(Adw.Application):
     def __init__(self):

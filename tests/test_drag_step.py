@@ -56,6 +56,7 @@ def _win():
         pref_layers=types.SimpleNamespace(
             active=lambda: layer, upsert=layer.update))
     w._update_headroom = lambda **kw: None
+    w._sync_loss = lambda **kw: None
     for name in ("_dress_remove_target",
                  "_apply_now", "_canvas_refresh", "_ensure_editable",
                  "_update_undo_buttons",
