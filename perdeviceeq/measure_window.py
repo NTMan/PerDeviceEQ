@@ -93,7 +93,7 @@ LADDER_ICONS = {
     "limit": ("media-playback-stop-symbolic", "warning"),
     "knob": ("audio-speakers-symbolic", "success"),
 }
-# what ended a walk that found no knee, after "linear at least to N%"
+# what ended a walk that found no knee, after "no knee detected up to N%"
 LADDER_ENDS = {
     "capture": " -- the capture ran out first",
     "overlap": " -- could not confirm the lower microphone range",
@@ -1405,9 +1405,8 @@ class MeasureWindow(Adw.Window):
             self.ladder_icon.set_visible(mark is not None)
 
     def _ladder_verdict(self, rungs):
-        """The one sentence the passport is for: where linearity ends,
-        or how far it is guaranteed when the end was not reached, and
-        what ended the walk then. (words, mark): mark is a LADDER_ICONS
+        """Report the knee, or how far the walk got without detecting one
+        and why it stopped. (words, mark): mark is a LADDER_ICONS
         key -- "knee", or what ended a walk that found none -- or None
         while no end is written.
 
@@ -1435,7 +1434,7 @@ class MeasureWindow(Adw.Window):
         end = level_run.map_state(rungs)[1]
         if end not in LADDER_ENDS:
             end = None
-        words = "linear at least to %d%%" % round(100 * top)
+        words = "no knee detected up to %d%%" % round(100 * top)
         return words + (LADDER_ENDS[end] if end else ""), end
 
     def _ladder_first(self):

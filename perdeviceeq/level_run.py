@@ -678,17 +678,18 @@ def linear_top(rungs, ppo=None):
     # a working level of 41% instead of 75%, and every take after it
     # would have been made twenty decibels too quiet.
     #
-    # So the comparison is against the last rung far enough BELOW to
-    # be worth comparing with. Under MIN_READABLE_STEP nothing is
-    # asked, nothing can be answered, and the reference stays put
-    # until the asking adds up.
-    ref = got[0]
-    for cur in got[1:]:
-        ask = asked_db(ref, cur)
-        if ask < MIN_READABLE_STEP:
+    # Use the nearest lower rung with enough measured rise for each
+    # comparison. Two successive 1.8 dB steps give a readable span,
+    # including when the preceding span ended one rung earlier.
+    for index, cur in enumerate(got[1:], 1):
+        for lower in range(index - 1, -1, -1):
+            prev = got[lower]
+            ask = asked_db(prev, cur)
+            if ask >= MIN_READABLE_STEP:
+                break
+        else:
             top = cur["level"]
             continue
-        prev = ref
         mag = np.asarray([np.nan if v is None else v
                           for v in cur.get("mag_db") or []], float)
         pmag = np.asarray([np.nan if v is None else v
@@ -709,7 +710,7 @@ def linear_top(rungs, ppo=None):
         # octave of medians before the ladder is called.
         if not ok.any() or _longest_run(short) >= w:
             break
-        top, ref = cur["level"], cur
+        top = cur["level"]
     return top
 
 

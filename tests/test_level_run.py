@@ -1272,6 +1272,16 @@ def test_the_reference_stays_put_until_the_asking_adds_up():
     assert level_run.linear_top(got) == 0.25
 
 
+def test_knee_at_the_end_of_overlapping_small_steps():
+    rungs = _rungs([0.40, 0.44, 0.48, 0.52])
+    # Each broadband step buys 1.8 dB. The low band buys 1.8, 0.9,
+    # then 0.1 dB. The last two together cross the shortfall threshold.
+    for rung, broadband, low in zip(rungs, [0, 1.8, 3.6, 5.4],
+                                    [0, 1.8, 2.7, 2.8]):
+        rung["mag_db"] = [low if i < 80 else broadband for i in range(200)]
+    assert level_run.knee_of(rungs) == 0.48
+
+
 def test_a_walk_hands_over_its_rungs_as_it_takes_them(monkeypatch):
     """A map used to appear all at once when the walk ended, so a hand
     watching a rig climb had a blank canvas for a minute -- and the

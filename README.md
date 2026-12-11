@@ -345,9 +345,12 @@ things:
   rung below with the rise it took as a whole subtracted, so a flat line
   is a rig that followed.
 
-The card's heading says where the rig stopped following (*knee at N%*)
-or how far it is known to be linear. Where a knee sits below the
-search's level, takes are recorded a 2 dB step under it. While a
+*Knee at N%* names the recorded rung just below the first one that
+failed the knee check. Each rung is compared with the nearest lower
+rung that gives at least 2 dB of measured rise. Smaller losses can
+already be visible in the rows. If no knee is detected, the heading
+shows how far the walk got. Where a knee sits below the search's
+level, takes are recorded a 2 dB step under it. While a
 passport gives a level, the fader shows it and cannot be dragged, as
 long as the passport was walked on the rig in the window. Walked on
 another output, with another microphone or through another capture

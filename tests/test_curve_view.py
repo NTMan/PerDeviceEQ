@@ -1232,7 +1232,7 @@ def test_the_passport_card_speaks_and_shows_its_choice():
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 700, 400)
     f._draw_ladder(None, cairo.Context(surf), 700, 400)
     assert f.ladder_title.get_text() == "FL"
-    assert f.ladder_word.get_text().startswith("linear at least to")
+    assert f.ladder_word.get_text().startswith("no knee detected up to")
     # a slot goes back to its rung
     assert f._ladder_k(f._ladder_rows()[0][1]) == len(rungs) - 1
 
@@ -1437,6 +1437,8 @@ def test_the_heading_names_what_ended_the_walk():
     for what, end, icon, tone in (
             ("capture", " -- the capture ran out first",
              "audio-input-microphone-symbolic", "warning"),
+            ("limit", " -- stopped at the Sweep Limit",
+             "media-playback-stop-symbolic", "warning"),
             ("knob", " -- the volume reached 100% first",
              "audio-speakers-symbolic", "success"),
             ("rungs", " -- the walk used all its rungs first",
@@ -1447,7 +1449,7 @@ def test_the_heading_names_what_ended_the_walk():
         rungs[-1]["stopped_by"] = what
         f._show_ladder_heading()
         assert f.ladder_word.get_text() == (
-            "linear at least to %d%%%s" % (top, end))
+            "no knee detected up to %d%%%s" % (top, end))
         assert f.ladder_icon.icon == icon
         assert f.ladder_icon.shown == (icon is not None)
         assert f.ladder_icon.tones == ({tone} if tone else set())
