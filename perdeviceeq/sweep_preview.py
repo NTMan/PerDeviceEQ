@@ -287,6 +287,8 @@ class Preview:
         # a measurement. Pace its privileged preview equivalent here.
         turn = check = 0.
         future = None
+        deadline = 0.
+        levels = []
         while not self.ended():
             self.changed.clear()
             if play.poll() is not None:
