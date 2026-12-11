@@ -227,6 +227,7 @@ def test_capture_speaks_the_measure_dialect(rig, monkeypatch):
     assert "node.name = pde-measure-capture" in props
     assert "node.target = 11" in props
     assert "node.dont-reconnect = true" in props
+    assert "node.dont-move = true" in props
     assert "--target" not in cmd
     assert cmd[-1] == "-"
 
@@ -253,6 +254,7 @@ def test_play_speaks_the_measure_dialect(rig, monkeypatch):
     props = cmd[cmd.index("-P") + 1]
     assert "node.name = pde-measure-sweep" in props
     assert "node.target = 10" in props
+    assert "node.dont-move = true" in props
     assert cmd[cmd.index("--channel-map") + 1] == "FL,FR"
     assert cmd[-1] == "/tmp/x.wav"
 

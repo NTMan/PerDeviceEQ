@@ -1187,8 +1187,8 @@ def missing_tools_message(missing):
 PLAY_NODE = "pde-measure-sweep"
 CAPTURE_NODE = "pde-measure-capture"
 _STREAM_PROPS = ("{ node.name = %s, node.target = %d, "
-                 "node.dont-reconnect = true, application.name = "
-                 "\"per-device-eq measure\" }")
+                 "node.dont-reconnect = true, node.dont-move = true, "
+                 "application.name = \"per-device-eq measure\" }")
 
 import json
 import os
