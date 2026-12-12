@@ -139,33 +139,37 @@ def test_a_seating_that_moved_leaves_its_reason(monkeypatch):
     assert "not sitting" in (win._walk_why or "")
 
 
-def test_a_walk_that_threw_leaves_its_reason(monkeypatch):
-    win, got, stored = _refuse(monkeypatch, RuntimeError("wpctl failed"))
-    assert got == (None, None)
-    assert not stored
-    assert "wpctl failed" in (win._walk_why or "")
+def test_a_walk_error_reaches_the_measurement_dialog(monkeypatch):
+    with pytest.raises(RuntimeError, match="wpctl failed"):
+        _refuse(monkeypatch, RuntimeError("wpctl failed"))
 
 
 # ---- and the two halves together, which is his case ---------------
 
-def test_a_refusal_survives_to_the_line(monkeypatch):
-    """The whole path: the walk refuses, the worker composes, the
-    line keeps it. This is what read as silence -- the reason was
-    posted one idle callback before "Ready" and never rendered."""
+def test_a_seating_change_survives_to_the_line(monkeypatch):
+    """The worker's report must survive the final refresh."""
     win = _win()
     monkeypatch.setattr(mw, "GLib", _Idle)
     seen = {}
     win._measure_done = lambda result: seen.update(result)
 
     def hunt():
-        win._walk_why = "the level map could not be walked: wpctl failed"
+        win._walk_why = "the rig moved"
         return None, None, None
     win._hunt_level = hunt
 
     mw.MeasureWindow._measure_worker(win)
     assert _done(_win(), dict(seen, error=None)) == (
         "FL: search stopped -- the level is unchanged  "
-        "(the level map could not be walked: wpctl failed)")
+        "(the rig moved)")
+
+
+def test_failed_gain_check_shares_its_primary_step_number():
+    status, dialog = mw._interrupted_map_report(
+        "FL", [{"step": 4}], [{"level": .12}, {"level": .15}],
+        ("overlap", .15, "interrupted"))
+    assert "gain check at step 6" in dialog
+    assert "Saved through step 6" in status and "step 7" not in dialog
 
 
 def test_a_run_that_walked_cleanly_says_its_level(monkeypatch):

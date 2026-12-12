@@ -365,11 +365,16 @@ def test_missing_samples_without_a_quiet_gap_stop_before_overlap(rig):
     bad = np.pad(1.5 * broken, (96000, 24000))
     rig.capture = iter([clean, clean, bad]).__next__
     rows = []
-    with pytest.raises(io.RefusalError, match=r"Possible interruption .*3\.617 s"):
+    with pytest.raises(lr.MapInterrupted, match=r"Possible interruption .*3\.617 s") as caught:
         lr.headroom_map("sink", {}, 1, .12, limit=guard(.5),
                         gain_of=lambda: [.1, "analog"],
                         set_gain=lambda _: pytest.fail("unexpected overlap"),
                         on_step=rows.append)
+    partial = caught.value.rungs
+    assert len(partial) == 1 and partial[0]["level"] == .12
+    assert lr.map_state(partial) == (False, "interrupted")
+    assert lr.working_level({"FL": partial})[0] is None
+    assert "stopped_by" not in rows[0][0]
     assert len(rows) == 1 and len(rows[0]) == 1
     assert len(rig.levels) == rig.stops == 3
 

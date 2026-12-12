@@ -216,5 +216,6 @@ def test_map_restores_initial_gain_even_if_the_range_write_fails(monkeypatch, ca
         with pytest.raises(mw.sweep_io.MeasureCancelled):
             M._walk_map(w, lambda *args: None, .12, None)
     else:
-        assert M._walk_map(w, lambda *args: None, .12, None) == (None, None, None)
+        with pytest.raises(mw.sweep_io.MeasureError, match="gain readback failed"):
+            M._walk_map(w, lambda *args: None, .12, None)
     assert writes == [(.04, False), (.1, True)]

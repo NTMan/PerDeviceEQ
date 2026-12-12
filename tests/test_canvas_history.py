@@ -214,6 +214,67 @@ def test_worker_publishes_once_and_redo_never_plays(ready, monkeypatch):
     assert w.store.get("b") == profile and calls == [0, 0]
 
 
+@pytest.mark.parametrize("outcome", ["new", "replace", "stop", "disk full", "early"])
+def test_failed_sweep_reports_only_saved_steps(ready, monkeypatch, outcome):
+    m, w = ready, ready.parent
+    if outcome != "new":
+        _map(m, .24)
+    original = deepcopy(w.store.get("b"))
+    before = w._history.peek(False)
+    pair = (m.sink_node, m._source_name())
+    level = m.memory.volume_for(*pair)
+    messages = []
+    monkeypatch.setattr(m, "_error", messages.append)
+    monkeypatch.setattr(m, "_assert_entry_route", lambda: None)
+    monkeypatch.setattr(m, "_assert_capture_gain", lambda: None)
+    monkeypatch.setattr(m.session, "prepare_sweep", lambda key: (0, "FL"))
+    monkeypatch.setattr(m.session, "_channel_map", lambda key: "FL")
+    monkeypatch.setattr(level_run, "hunt", lambda *a, **k: (.19, []))
+
+    def walk(*a, **kw):
+        if outcome == "early":
+            raise sweep_io.RefusalError("base interrupted")
+        mag = [0.] * len(m.session.freqs)
+        m._walk_probes = [{"level": .19, "step": 4, "mag_db": mag}]
+        rows = [{"level": .12, "mag_db": mag, "stopped_by": "interrupted"}]
+        raise level_run.MapInterrupted("Possible interruption", rows, .15, "rung")
+
+    def fail(_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(level_run, "headroom_map", walk)
+    if outcome == "disk full":
+        monkeypatch.setattr(w.store, "save_user", fail)
+    m._run_limit = None
+    m._run_target, m._run_col = "FL", 0
+    m._level_only, m._stop_asked, m._walk_why = True, False, None
+    m._arm_walk(True)
+    m._busy = True
+    m._measure_worker()
+    assert w._history.peek(False) is before and not messages
+    m._stop_asked = outcome == "stop"
+    while m._busy:
+        history.GLib.MainContext.default().iteration(True)
+    assert m.memory.volume_for(*pair) == level
+    if outcome in ("early", "disk full", "stop"):
+        assert w.store.get("b") == original and w._history.peek(False) is before
+        if outcome == "stop":
+            assert not messages
+        else:
+            assert len(messages) == 1 and "Saved" not in messages[0]
+            assert ("disk full" if outcome == "disk full" else "base interrupted") in messages[0]
+        return
+    assert len(messages) == 1 and "Possible interruption" in messages[0]
+    assert "step 6 (15.00%)" in messages[0] and "Saved through step 5 (12.00%)" in messages[0]
+    assert m._ladder_verdict(m._map_rungs())[1] == "interrupted"
+    saved = deepcopy(w.store.get("b"))
+    assert level_run.map_state(saved["passport"]["FL"]["rungs"]) == (False, "interrupted")
+    w._undo()
+    assert w.store.get("b") == original
+    w._redo()
+    assert w.store.get("b") == saved and len(messages) == 1
+
+
 def test_failed_delete_keeps_the_live_take(ready, monkeypatch):
     m, w = ready, ready.parent
     _record(m, 1)

@@ -102,6 +102,42 @@ def test_failed_overlap_keeps_only_the_old_range(monkeypatch, fault):
     assert rig.levels[-1][0] == rig.levels[-2][0]
 
 
+def test_interrupted_overlap_keeps_the_verified_reading_only(monkeypatch):
+    rig = Rig(monkeypatch)
+
+    def record(*args):
+        if rig.gain < .1:
+            raise sweep_io.RefusalError("interrupted overlap")
+        return rig.record(*args)
+
+    monkeypatch.setattr(lr, "_play_rung", record)
+    with pytest.raises(lr.MapInterrupted) as caught:
+        rig.walk()
+    exc = caught.value
+    top = exc.rungs[-1]
+    assert exc.kind == "overlap" and round(exc.level, 4) == top["level"]
+    assert top["capture_gain"][0] == .1 and "overlap_gain" not in top
+    assert lr.map_state(exc.rungs) == (False, "interrupted")
+
+
+def test_first_failed_new_rung_cannot_truncate_a_rebuild(monkeypatch):
+    rig = Rig(monkeypatch)
+    kept = rig.walk()[:3]
+    rig.gain = .1
+    rig.levels.clear()
+
+    def record(*args):
+        if rig.levels:  # seating passed
+            raise sweep_io.RefusalError("first new rung failed")
+        return rig.record(*args)
+
+    monkeypatch.setattr(lr, "_play_rung", record)
+    with pytest.raises(sweep_io.RefusalError, match="first new rung") as caught:
+        rig.walk(have=kept)
+    assert not isinstance(caught.value, lr.MapInterrupted)
+    assert "stopped_by" not in kept[-1]
+
+
 def test_rebuild_uses_the_kept_range_and_preserves_its_reference(monkeypatch):
     rig = Rig(monkeypatch)
     original = rig.walk()

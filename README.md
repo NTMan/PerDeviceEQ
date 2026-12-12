@@ -316,6 +316,12 @@ the approximate time from the start of the sweep and from the start of
 the recording. Small clicks and interruptions masked by room sound
 can still get through.
 
+If a sweep fails after Measure accepts a new rung, the dialog shows
+the failed step and the last saved step. The partial map leaves the
+recording level unchanged. Select the last saved row and press
+**Measure the level** to remeasure that row and continue. **Undo**
+restores the previous map. Pressing **Stop** discards the current run.
+
 The card above the takes shows the channel's mean response with the
 spread band; the **EQ range** handles below it follow the trustworthy
 band until you drag them, and **Bands** sets the fit's filter budget.

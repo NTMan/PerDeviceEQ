@@ -88,6 +88,7 @@ LADDER_RULE_H = 24     # the rule above the search's rows, and its words
 LADDER_ICONS = {
     "knee": ("audio-speakers-symbolic", "error"),
     "asked": ("media-playback-stop-symbolic", "error"),
+    "interrupted": ("dialog-warning-symbolic", "warning"),
     "overlap": ("audio-input-microphone-symbolic", "warning"),
     "capture": ("audio-input-microphone-symbolic", "warning"),
     "rungs": ("dialog-warning-symbolic", "warning"),
@@ -131,6 +132,22 @@ def _walk_raw_path(session, target):
         name = f"{next(seq):03d}-{kind}-step{step:02d}-{float(level)}.wav"
         return os.path.join(folder, name)
     return path
+
+
+def _walk_step(probes, rungs):
+    """Last step on the graph. A repeated sweep shares its rung's number."""
+    return max((int(p.get("step") or 0) for p in probes or ()), default=0) + len(rungs or ())
+
+
+def _interrupted_map_report(target, probes, rows, interruption):
+    kind, at, reason = interruption
+    last = _walk_step(probes, rows)
+    failed = (f"the gain check at step {last}" if kind == "overlap"
+              else f"step {last + 1}")
+    saved = f"Saved through step {last} ({100 * rows[-1]['level']:.2f}%)"
+    return (f"{target}: {saved}",
+            f"{target} stopped at {failed} ({100 * at:.2f}%).\n"
+            f"{reason}\n\n{saved}. Use Undo to revert this change.")
 
 
 def _walk_callbacks(about_to, raw_path, first=0):
@@ -1553,6 +1570,11 @@ class MeasureWindow(Adw.Window):
         volume, used up its rungs or was stopped read the same. A map
         written before the walk wrote its end gets no reason: what is
         not known is not claimed."""
+        if rungs and rungs[-1].get("stopped_by") == "interrupted":
+            top = 100 * rungs[-1]["level"]
+            return (f"partial to {top:.0f}%", "interrupted",
+                    f"Measurement interrupted. Saved through {top:.2f}%.\n"
+                    "Select the last saved step to remeasure it and continue.")
         if len(rungs) < 2:
             if rungs and rungs[-1].get("stopped_by") == "overlap":
                 return ("gain unverified", "overlap",
@@ -5837,7 +5859,7 @@ class MeasureWindow(Adw.Window):
             gain_of=lambda: self._run_gain(col))
 
         # Keep replayed steps before the probes made by this search.
-        # Publish them only with the completed map.
+        # Save them with the accepted rungs, even if a later sweep fails.
         self._walk_probes = replay + level_run.probe_records(probes)
         self._walk_settled = None if vol is None else float(vol)
         # THE EPILOGUE. The search stops as soon as it can name a safe
@@ -5887,7 +5909,7 @@ class MeasureWindow(Adw.Window):
         # headroom_map numbers only the new rungs. The canvas counts
         # search probes and kept rungs too. Repeats have named phases.
         probes = getattr(self, "_walk_probes", None) or []
-        first = max((int(p.get("step") or 0) for p in probes), default=0) + len(have or [])
+        first = _walk_step(probes, have)
         announce, capture = _walk_callbacks(about_to, raw_path, first)
 
         try:
@@ -5915,19 +5937,6 @@ class MeasureWindow(Adw.Window):
             # _measure_done's own "Ready" and never survived to a
             # frame.
             self._walk_why = str(e)
-            rungs = None
-        except (RuntimeError, ValueError, OSError) as e:
-            # a profile without a map is a profile that cannot say
-            # where the rig runs out; nothing else about it changes.
-            # BUT IT MAY NOT GO WITHOUT A WORD. Swallowed whole, this
-            # branch is indistinguishable from a button that did
-            # nothing -- and the console learns nothing either, since
-            # the exception never reaches the worker's own handler
-            # where debug.crashed lives. That is how a rebuild that
-            # played its seating sweep and then stopped left no trace
-            # anywhere to read.
-            debug.crashed("the level map", e, expected=EXPECTED_FAILURES)
-            self._walk_why = "the level map could not be walked: %s" % e
             rungs = None
         finally:
             if changed:
@@ -6108,6 +6117,12 @@ class MeasureWindow(Adw.Window):
                 result["capture"] = self.session.capture(
                     self._run_target, analyze=col,
                     capture_gain=self._run_gain(col), limit=self._run_limit)
+        except level_run.MapInterrupted as e:
+            # Keep the accepted rows as a single map edit. An unfinished
+            # walk cannot set the recording level.
+            result["rungs"] = e.rungs
+            result["interruption"] = (e.kind, e.level, str(e))
+            debug.crashed("the level map", e, expected=EXPECTED_FAILURES)
         except sweep_io.MeasureCancelled as e:
             # A STOP IS NOT A FAILURE. The Stop button, the close and a
             # signal all cancel a take; _measure_done keeps quiet about
@@ -6128,6 +6143,7 @@ class MeasureWindow(Adw.Window):
             rec, samples, _notes = result["capture"]
             self.session.add_capture(rec, samples)
             self._commit_live_take(rec)
+        notice = None
         if result.get("rungs") and result["error"] is None:
             if self._stop_asked:
                 result["word"] = "%s: search stopped -- the level is unchanged" % self._run_target
@@ -6136,6 +6152,11 @@ class MeasureWindow(Adw.Window):
                     self._commit_map(result)
                 except OSError as e:
                     result["error"] = e
+                else:
+                    if result.get("interruption"):
+                        result["word"], notice = _interrupted_map_report(
+                            self._run_target, self._walk_probes, result["rungs"],
+                            result["interruption"])
         self._run_source = self._run_cal = self._run_info = None
         self._walk_ch = None
         self._walk_probes = []
@@ -6171,8 +6192,8 @@ class MeasureWindow(Adw.Window):
             return False
         if err is not None:
             self._error("Measurement failed: %s" % err)
-            self._refresh_all()
-            return False
+        elif notice:
+            self._error(notice)
         self._refresh_all()
         return False
 

@@ -503,8 +503,9 @@ def map_state(rungs):
     "capture" when the microphone ran out of room, "overlap" when the
     new input range could not reproduce its reference, "knob" when the
     volume reached its top, "rungs" when the budget of sweeps ran out,
-    "limit" when the next step exceeds the Sweep Limit. Only "asked"
-    signals an interruption. Such a map is unfinished whatever its size.
+    "limit" when the next step exceeds the Sweep Limit. "asked" means
+    the user stopped the walk, "interrupted" a sweep failed. Both
+    leave the map unfinished whatever its size.
 
     A map with no word at all predates the walk recording one, and is
     reported the same way as an interruption: what is not known is not
@@ -1343,6 +1344,16 @@ def _map_record(v, peak, got, gain, offset):
     return row
 
 
+class MapInterrupted(RefusalError):
+    """A sweep failed after the walk had accepted new rungs."""
+
+    def __init__(self, reason, rungs, level, kind):
+        super().__init__(str(reason))
+        self.rungs = rungs
+        self.level = level
+        self.kind = kind
+
+
 def headroom_map(sink, source, channels, start_volume, sink_name=None,
                  analyze=0, sweep=None, freqs=None,
                  pre_silence=None, post_silence=None, play_map=None,
@@ -1361,8 +1372,9 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
     search settles -- the quiet rungs, the approach -- so the map
     costs three or four sweeps rather than ten.
 
-    IT IS ALSO OPTIONAL. A profile without one is a profile that
-    cannot say where the rig runs out; nothing else about it changes.
+    If a sweep fails after a new rung was accepted, MapInterrupted
+    carries the accepted rows, including the retained part of a rebuild.
+    An earlier failure leaves the existing map alone.
 
     Returns a list of rungs, quietest first, each carrying the level,
     the capture peak, the response, and the offset that turns the
@@ -1421,9 +1433,21 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             max_rungs = max(max_rungs, 1 + math.ceil(travel_db / MAP_TOP_STEP_DB))
 
     def play_at(at, kind="rung"):
-        return _play_rung(back, name, sink, source, wav, duration, channels,
-                          sweep, freqs, analyze, at, play_map, limit,
-                          **_capture_args(raw_path, kind, at))
+        try:
+            return _play_rung(back, name, sink, source, wav, duration, channels,
+                              sweep, freqs, analyze, at, play_map, limit,
+                              **_capture_args(raw_path, kind, at))
+        except (RefusalError, MeasureError, OSError) as exc:
+            # match_range handles a quiet repeat as a range boundary.
+            # A failed seating check or first new sweep must leave the
+            # original map intact, including any tail being rebuilt.
+            if (kind == "overlap" and isinstance(exc, _NoSweepRise)
+                    or len(rungs) <= len(have or ())):
+                raise
+            # Only accepted rows are here. The last may still be waiting
+            # for its gain check and may not have reached on_step yet.
+            rungs[-1] = dict(rungs[-1], stopped_by="interrupted")
+            raise MapInterrupted(exc, rungs, at, kind) from exc
 
     def match_range(row, peak, at, lower):
         nonlocal offset
