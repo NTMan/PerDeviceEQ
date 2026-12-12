@@ -179,6 +179,28 @@ def test_delete_map_does_not_uncover_a_legacy_copy():
     assert change.apply(deleted, False) == old == original
 
 
+@pytest.mark.parametrize("pick", [1, 2])
+def test_rebuild_uses_the_saved_search_level_instead_of_the_map_top(ready, monkeypatch, pick):
+    m = ready
+    n = len(m.session.freqs)
+    base = {"level": .1434, "mag_db": [0.] * n, "scatter_db": [.01] * n,
+            "heard_offset_db": -50.}
+    rows = [base, dict(base, level=.309, scatter_db=None, stopped_by="interrupted")]
+    m._run_target, m._run_output, m._run_col = "FL", "FL", 0
+    m._walk_settled = .2273
+    m._measure_done(dict(rungs=rows, level=None, error=None))
+    m._run_target, m._run_col, m._map_pick = "FL", 0, pick
+    m._arm_walk(True)
+    monkeypatch.setattr(m.session, "_channel_map", lambda key: "FL")
+    completed = [base, dict(base, level=.7189, mag_db=[42.] * n,
+                            scatter_db=None, stopped_by="limit")]
+    monkeypatch.setattr(level_run, "headroom_map", lambda *a, **k: completed)
+    level, found, result = m._hunt_level()
+    assert level == .2273
+    m._measure_done(dict(rungs=result, level=level, found=found, error=None))
+    assert m.memory.volume_for(m.sink_node, m._source_name()) == .2273
+
+
 def test_worker_publishes_once_and_redo_never_plays(ready, monkeypatch):
     m, w = ready, ready.parent
     monkeypatch.setattr(m, "_assert_entry_route", lambda: None)

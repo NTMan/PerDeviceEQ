@@ -1010,9 +1010,11 @@ class MeasureWindow(Adw.Window):
         # they stay on the canvas as what they are -- records.
         self._walk_replay = (level_run.probes_before(shown, st)
                              if st is not None else [])
-        # A rebuild keeps the original search and its step numbers.
+        # A rebuild skips the search. Keep its answer with its probes
+        # so working_level cannot fall back to the top of the rebuilt map.
         self._walk_probes = list(shown if keep is not None else self._walk_replay)
-        self._walk_settled = None
+        self._walk_settled = (self._ladder_record().get("settled")
+                              if keep is not None else None)
         # A FRESH SEARCH STARTS WITH AN EMPTY BAND. Until its first
         # probe lands the canvas used to fall back to the record and
         # show the LAST search's probes under a new one's announce,
