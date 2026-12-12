@@ -83,10 +83,12 @@ listener, headroom that never lies.
   - Both windows edit the same output positions on the device. Changing
     profiles leaves them in place. Unassigned outputs get no device EQ,
     even with a single correction. Each Correction tab edits one target.
-  - Measure keeps the Target card in view while scrolling the takes.
-    A target without a route still shows its stored takes. Where several
-    outputs share a position, Sweep via picks one. Takes and level maps
-    keep the physical output used.
+  - Measure loads saved takes even with the rig disconnected. The Target
+    card stays in view while scrolling. Sweep via selects one output
+    per position. Takes and level maps record which one played.
+  - Measure and the EQ hook accept the same final outputs, including
+    split ALSA and network sinks. Network playback gets a longer capture.
+    The sweep, preview and recorder ask WirePlumber to keep their targets.
   - A run locks the microphone card (including its input tabs) and the
     output settings. You can still switch targets and delete earlier
     takes. The run keeps the target name and input it started with.
@@ -108,23 +110,27 @@ listener, headroom that never lies.
   - Before a partial rebuild, the sweep confirmation compares the
     Record via gain with the retained rungs and search answer, or with
     the earlier steps of a resumed search. A mismatch defaults to Cancel.
-  - Measure remembers the Sweep Limit for each combination of profile
-    and local output device and port. A new combination starts at zero.
-    Dragging from zero plays pink noise without EQ on Sweep via.
-    Release stops playback and saves the confirmed level shown.
-    Timeout, Esc and loss of focus leave the previous limit in place.
-    Undo restores the previous limit. Playback needs confirmation after
-    a change. The limit stays off the exported profile.
-    Takes, probes, repeats and rebuilds check the requested level,
-    then the route and volume reported by PipeWire before playback.
-    Stop also reaches the player during a level walk.
-  - A search with no usable answer leaves the working level alone.
-    Automatic sweeps need a rise of at least 3 dB over the background.
-    A map that runs into the limit keeps its last measured rung and
-    records why it stopped.
-  - The playback fader marks unmeasured levels in grey. Once output
-    falls short, red continues to 100%, striped beyond the measured
-    range. Without a map the fader has no extra marks.
+  - The Sweep Limit starts at zero for each profile and output port.
+    It stays local and supports Undo. Opening the dialog leaves music
+    playing with EQ. Dragging from zero plays pink noise without EQ.
+    Release stops the noise and saves the level if playback reached it.
+    Cancellation or the 30-second timeout keeps the previous limit.
+  - Measure checks the route and level before playback, including
+    repeats and rebuilds. Ordinary takes check links as fresh snapshots
+    arrive. Stop reaches the player during a level walk.
+  - Measure rejects truncated sweeps and short, deep dropouts. Automatic
+    sweeps need a rise of at least 3 dB over the background. A failed
+    search leaves the working level alone.
+  - A level map can lower analogue input gain within the Sweep Limit.
+    One repeat at unchanged output measures the gain difference. The
+    pair shares a row. A rebuild just above it resumes at the lower
+    gain. Measure restores the working gain when the walk ends.
+  - Each rung gets a knee check against the nearest lower rung with
+    at least 2 dB of measured rise. Without a detected knee the heading
+    reports the last measured level and why the walk stopped.
+  - The playback fader updates when Taste changes. Grey marks levels
+    beyond the map. Red shows a shortfall and turns striped where
+    the map ends. Without a map the fader has no extra marks.
   - The correction, the taste and the preamp are separate filter graphs
     on a node (hook protocol 5): a change of the taste or the preamp is
     one write, and every device that is playing hears it as the hand
@@ -182,6 +188,8 @@ listener, headroom that never lies.
   The last PipeWire reading before playback cannot catch later changes.
 - Identify the sweep in the recording before going louder. A rise
   above the background alone can come from an unrelated sound.
+- Test dropout detection on room recordings, especially at low
+  frequencies where reflections and background noise can mask a gap.
 - Compare the bare sweep with normal playback after EQ and preamp,
   using the same output gain. Check peaks, short windows, frequency
   bands and the whole sequence of sweeps. Music can help lower a
@@ -190,24 +198,21 @@ listener, headroom that never lies.
 
 ### Capture gain and level maps
 
-- Keep stopping at the microphone limit until the output checks pass
-  on hardware. Before lowering analogue gain during a walk, check the M62's
-  actual gain steps and the overlap needed to join the two parts.
-  Lower gain cannot rule out overload at the capsule.
-- Replay recorded maps around the 2 dB comparison threshold. Check
-  whether a measured rise of 1.99 dB hides the first loss or moves the
-  knee up a rung. Keep repeated Bluetooth levels out of the comparison.
-  Detecting uniform compression needs a separate reference for drive.
+- Field-test partial rebuilds from a search probe, a gain pair and
+  the rung just above it. Check stepped input controls and recovery
+  after a failed overlap. Lower gain cannot rule out capsule overload.
+- Establish an independent drive reference for uniform compression.
+  A loss shared by all bands disappears from the relative comparison.
+- Check Floor advice against the actual high-pass response and Auto
+  Preamp. A loss in the treble should never suggest cutting the bass.
 - Record the active Route's gain kind (analog, attenuator or software)
   on the take and use it in the tooltip, including at 100%. The input
   fader already uses this distinction.
-- Field-test both partial rebuilds on the same rig, one from a rung
-  and one from a search probe.
 - A first search probe has no neighbour to draw a difference against.
   Decide whether to repeat it or use the mirror rule. Judge the mirror
   mark on the iLoud when a step shows an event.
-- Only the base rung is played twice on a fresh walk. Check whether
-  every rung needs a pair (tools/scatter_probe.py).
+- Check whether scatter at the base represents the rest of the map,
+  especially after a gain change (tools/scatter_probe.py).
 - Decide when takes from different sittings on one canvas can be
   averaged together if the measurement conditions changed.
 - Find a common level axis for carrying a map to another amplifier.

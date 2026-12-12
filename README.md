@@ -336,19 +336,19 @@ and the profile keeps the answer as a **passport** for each channel,
 drawn at the top of the window's right column. One press plays two
 things:
 
-* **The search.** Probe sweeps, starting at 15% of the volume, look for
-  the level that puts the capture peak between −11 and −2 dBFS with at
-  least 41 dB over the noise, aiming at −10.5. Each probe is a row below
-  the rule, with its verdict: *loud*, *quiet* or *ok*. Takes are
-  recorded at the level the search settles on.
-* **The ladder.** It starts 12 dB below that level and plays the first
-  rung twice: how far the two sweeps disagree is the scatter every later
-  reading is judged against. It reaches the search's level in two 6 dB
-  strides and goes on in 2 dB steps until the capture has no room left
-  under −2 dBFS, the knob is at the top, or twelve rungs are played.
-  Each rung is a row above the rule, loudest on top, drawn against the
-  rung below with the rise it took as a whole subtracted, so a flat line
-  is a rig that followed.
+* **The search.** The first probe plays at 15% or the Sweep Limit,
+  whichever is lower. The search uses up to twelve probes to find a
+  working level with a peak between −11 and −2 dBFS. It aims for
+  −10.5 dBFS and a signal 41 dB above the background. Each row below
+  the divider gives the verdict for one probe (*loud*, *quiet* or *ok*).
+* **The ladder.** It starts 12 dB below the working level. Two sweeps
+  at the first rung measure the scatter. The next two steps are up to
+  6 dB each, then up to 2 dB each. With adaptive input gain the ladder
+  can exceed twelve rungs. Each gain change adds a repeat at the same
+  output level. The two sweeps share one row marked *pair*.
+  The loudest rung appears at the top. Each row shows the difference
+  from the rung below after subtracting the overall rise. A flat line
+  means the shape of the response held.
 
 *Knee at N%* names the recorded rung just below the first one that
 failed the knee check. Each rung is compared with the nearest lower
@@ -365,7 +365,8 @@ until the walk is made again.
 To redo part of a walk, click a row and press the button again: a rung
 is measured again together with everything above it, keeping the rungs
 below and without searching; a probe resumes the search from that step.
-One press plays at most twelve probes and thirteen ladder sweeps.
+When a rebuild keeps earlier rungs, Measure first repeats the highest
+one it kept to check that the seating still matches.
 
 What the editor does with that map:
 
