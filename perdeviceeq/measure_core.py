@@ -188,12 +188,29 @@ def deconvolve(recording, sweep, reg=1e-8, hp_hz=None):
     return np.fft.irfft(h, n_fft)
 
 
+def correlation_peak(recording, sweep):
+    """Alternative sweep onset for a band-limited response.
+
+    The inverse filter can amplify out-of-band noise enough to hide a
+    subwoofer's impulse. Correlation weights the frequencies present
+    in the excitation. Search all lags so a truncated sweep cannot
+    win by being forced into the available time.
+    """
+    if len(recording) < sweep.n_samples or not np.isfinite(recording).all():
+        return None
+    corr = sg.correlate(recording, sweep.signal, mode="full", method="fft")
+    peak = int(np.argmax(np.abs(corr))) - (sweep.n_samples - 1)
+    if 0 <= peak <= len(recording) - sweep.n_samples:
+        return peak
+    return None
+
+
 def extract_linear_ir(ir, fs, pre_flat_ms=10.0, pre_taper_ms=10.0,
-                      post_ms=350.0):
+                      post_ms=350.0, *, peak_index=None):
     """Window the linear impulse out of the deconvolution buffer.
 
-    Aligned to the peak of THIS impulse (per-take alignment, no shared time
-    reference). The IR |max| of a resonant system lags the causal onset by
+    Aligned to this recording's impulse peak unless a correlation lag
+    is supplied. The IR |max| of a resonant system lags the causal onset by
     milliseconds, so the window keeps full weight over pre_flat_ms BEFORE the
     peak and only tapers (half-Hann) further out, where a causal response is
     silent -- a taper touching the peak eats real onset energy and tilts the
@@ -204,7 +221,7 @@ def extract_linear_ir(ir, fs, pre_flat_ms=10.0, pre_taper_ms=10.0,
     post_ms.
     """
     ir = np.asarray(ir)
-    peak = int(np.argmax(np.abs(ir)))
+    peak = int(np.argmax(np.abs(ir))) if peak_index is None else peak_index
     taper = int(round(pre_taper_ms * fs / 1000))
     pre = taper + int(round(pre_flat_ms * fs / 1000))
     post = int(round(post_ms * fs / 1000))
@@ -590,11 +607,11 @@ def high_order_group(ir, sweep, freqs, peak, main_mag_db,
 
 
 def analyze_take(recording, sweep, freqs, pre_flat_ms=10.0,
-                 pre_taper_ms=10.0, post_ms=350.0, reg=1e-8):
+                 pre_taper_ms=10.0, post_ms=350.0, reg=1e-8, *, peak_index=None):
     """One recording of one sweep -> raw magnitude curve + per-take stats."""
     ir = deconvolve(recording, sweep, reg)
     seg, peak = extract_linear_ir(ir, sweep.fs, pre_flat_ms, pre_taper_ms,
-                                  post_ms)
+                                  post_ms, peak_index=peak_index)
     mag = ir_to_magnitude(seg, sweep.fs, freqs)
     snr, sig_db, noise_db = estimate_snr(recording, peak, sweep)
     h2, h3, thd, nfl = extract_harmonics(ir, sweep, freqs, peak, mag)

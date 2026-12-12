@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy import signal
 
 from perdeviceeq import level_run as lr, sweep_io as io
 
@@ -265,6 +266,42 @@ def test_measurement_owner_reads_only_the_claim_on_the_core(monkeypatch):
     assert io.pw_backend._owner([obj], True) == ""
     obj["props"]["metadata.name"] = "default"
     assert io.pw_backend._owner([obj], True) == "fallback"
+
+
+def test_noisy_subwoofer_realigns_the_same_recording():
+    # With no treble the largest peak of the inverse filter can be
+    # several seconds away from the impulse. Compare with the clean
+    # low-pass response on its own passband, including its level.
+    mc = lr.mc
+    sw = mc.default_sweep()
+    sos = signal.butter(4, 80., fs=sw.fs, output="sos")
+    y = signal.sosfilt(sos, sw.signal) * .001
+    clean = np.zeros(6 * sw.fs)
+    clean[2*sw.fs:2*sw.fs + len(y)] = y
+    noisy = clean + np.random.default_rng(1).normal(0, .0001, len(clean))
+    freqs = mc.log_grid(30, 75)
+    ref = mc.analyze_take(clean, sw, freqs)
+    got = lr._rung_response(noisy, sw, freqs, guard())
+    assert got.delay_ms == pytest.approx(2006., abs=5)
+    assert got.snr_db >= lr.MIN_SWEEP_RISE_DB
+    assert np.percentile(abs(got.mag_db - ref.mag_db), 95) < .3
+
+
+def test_correlation_does_not_force_an_unfinished_sweep_into_the_file():
+    sw = lr.mc.default_sweep()
+    late = np.pad(sw.signal[:-480], (sw.fs, 0))
+    assert lr.mc.correlation_peak(late, sw) is None
+
+
+def test_no_fallback_on_a_match_or_a_dropout(monkeypatch):
+    mc = lr.mc
+    sw = mc.default_sweep()
+    monkeypatch.setattr(mc, "correlation_peak", lambda *a: pytest.fail("unexpected retry"))
+    rec = np.pad(sw.signal, (sw.fs, sw.fs))
+    lr._rung_response(rec, sw, mc.log_grid(), guard())
+    rec[2*sw.fs:2*sw.fs+1024] = 0.
+    with pytest.raises(io.RefusalError, match="Possible interruption"):
+        lr._rung_response(rec, sw, mc.log_grid(), guard())
 
 
 def test_late_sweep_stops_the_walk(rig):

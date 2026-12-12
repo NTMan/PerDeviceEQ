@@ -2130,6 +2130,33 @@ class _NoSweepRise(RefusalError):
     """The recording has no identifiable sweep above its background."""
 
 
+def _rung_response(chan, sweep, freqs, limit):
+    """Try another alignment only if the impulse could not identify
+    a sweep. A missing tail or a dropout always stops the walk."""
+    def checked(peak_index=None):
+        got = mc.analyze_take(chan, sweep, freqs, peak_index=peak_index)
+        if limit is not None and limit.is_set():
+            raise MeasureCancelled()
+        if got.snr_db is None or not got.snr_db >= MIN_SWEEP_RISE_DB:
+            # Without a clear onset the peak can be anywhere in the noise.
+            raise _NoSweepRise("No clear rise above background noise. "
+                               "Check Sweep via and the microphone.")
+        active = require_complete_sweep(got, chan, sweep)
+        if mc.sweep_matches(active, sweep) < MIN_SWEEP_MATCHES:
+            raise _NoSweepRise("The microphone picked up sound but could not "
+                               "identify the sweep. Check the output and microphone.")
+        return got
+
+    try:
+        return checked()
+    except _NoSweepRise:
+        # Keep the full response, noise and harmonics on one time base.
+        peak = mc.correlation_peak(chan, sweep)
+        if peak is None:
+            raise
+        return checked(peak)
+
+
 def _play_rung(back, name, sink, source, wav, duration, channels,
                sweep, freqs, analyze, v, play_map, limit=None):
     """One sweep at volume `v`: claim, play, release, analyse.
@@ -2154,17 +2181,7 @@ def _play_rung(back, name, sink, source, wav, duration, channels,
     chan = np.asarray(data)[:, analyze]
     peak = float(np.max(np.abs(chan))) if chan.size else 0.0
     peak_db = 20.0 * math.log10(peak) if peak > 0 else -120.0
-    got = mc.analyze_take(chan, sweep, freqs)
-    if limit is not None and limit.is_set():
-        raise MeasureCancelled()
-    if got.snr_db is None or not got.snr_db >= MIN_SWEEP_RISE_DB:
-        # Without a clear onset the peak can be anywhere in the noise.
-        raise _NoSweepRise("No clear rise above background noise. "
-                           "Check Sweep via and the microphone.")
-    active = require_complete_sweep(got, chan, sweep)
-    if mc.sweep_matches(active, sweep) < MIN_SWEEP_MATCHES:
-        raise _NoSweepRise("The microphone picked up sound but could not "
-                           "identify the sweep. Check the output and microphone.")
+    got = _rung_response(chan, sweep, freqs, limit)
     return chan, peak_db, peak >= FULLSCALE, got
 
 

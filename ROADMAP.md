@@ -121,8 +121,9 @@ listener, headroom that never lies.
     arrive. Stop reaches the player during a level walk.
   - Measure rejects truncated sweeps and short, deep dropouts. Automatic
     sweeps must rise at least 3 dB above the background and follow
-    the emitted frequency over time on the selected input. A failed
-    search leaves the working level alone.
+    the emitted frequency over time on the selected input. If the
+    impulse fails to locate a sweep, Measure tries correlation on
+    the same recording. A failed search leaves the working level alone.
   - A fresh map uses the higher peak of its two base sweeps for the
     next step. A clipped base or failed seating check stops the walk.
   - A level map can lower analogue input gain within the Sweep Limit.
@@ -192,9 +193,9 @@ listener, headroom that never lies.
 - Verify the limit on hardware with a dummy load. Check stepped
   controls, delayed volume changes and loss of the device mid-sweep.
   The last PipeWire reading before playback cannot catch later changes.
-- Check sweep recognition with a subwoofer and in a noisy room.
-  Check impulse alignment on band-limited responses. A sweep leaking
-  from the wrong earpiece can still pass the frequency check.
+- Check sweep recognition on real subwoofers and in noisy rooms,
+  including the delay and passband response after realignment.
+  A sweep leaking from the wrong earpiece can still pass the check.
 - Test dropout detection on room recordings, especially at low
   frequencies where reflections and background noise can mask a gap.
 - Compare the bare sweep with normal playback after EQ and preamp,
