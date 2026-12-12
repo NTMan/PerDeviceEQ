@@ -396,6 +396,28 @@ def sweep_gap_score(active, fs):
                for hop_ms in (1, 2, 4))
 
 
+def sweep_jump(active, fs):
+    """First sample after a sharp splice, or None.
+
+    A missing block can join two loud parts of the sweep without a
+    quiet interval. Look for an isolated step over four times the
+    steepest slope in the surrounding 2 ms on each side. Ordinary
+    high-frequency cycles also have steep slopes, but they recur.
+    Ignore steps below one percent of the sweep peak.
+    """
+    span = max(1, round(.002 * fs))
+    steps = np.abs(np.diff(active))
+    if len(steps) <= 2 * span:
+        return None
+    peaks = np.lib.stride_tricks.sliding_window_view(steps, span).max(axis=1)
+    # Exclude the candidate step itself from both neighbourhoods.
+    sides = np.maximum(peaks[:-span-1], peaks[span+1:])
+    middle = steps[span:-span]
+    jumps = np.flatnonzero((middle > 4 * sides) &
+                           (middle > .01 * np.max(np.abs(active))))
+    return int(jumps[0]) + span + 1 if jumps.size else None
+
+
 def _gap_at_scale(active, hop):
     """Compare one window with the next two windows on either side."""
     span = 6                         # six hops per window (6, 12 or 24 ms)

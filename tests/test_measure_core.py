@@ -40,6 +40,14 @@ def test_sweep_gap_ignores_a_deep_acoustic_null():
     for _ in range(4):
         x = .5 * (x + np.pad(x[:-24], (24, 0)))
     assert mc.sweep_gap_score(x, FS)[0] < mc.SWEEP_GAP_DB
+    assert mc.sweep_jump(x, FS) is None
+
+
+@pytest.mark.parametrize("rate", [44100, 48000, 96000])
+def test_jump_ignores_normal_slopes_and_small_steps(rate):
+    x = mc.default_sweep(rate).signal.copy()
+    x[len(x) // 4:] += .003
+    assert mc.sweep_jump(x, rate) is None
 
 
 @pytest.fixture(scope="module")

@@ -353,6 +353,27 @@ def test_interrupted_sweep_stops_the_walk(rig, missing):
     assert rig.levels == [.15] and rig.stops == 1
 
 
+def test_missing_samples_without_a_quiet_gap_stop_before_overlap(rig):
+    x = lr.mc.default_sweep().signal
+    # The FR capture skipped about 60 samples near 1.2 kHz. Both
+    # sides of the splice have full signal, so the RMS test passes.
+    cut = 77625
+    broken = np.r_[x[:cut], x[cut + 60:]]
+    assert lr.mc.sweep_gap_score(broken, 48000)[0] < lr.mc.SWEEP_GAP_DB
+    assert lr.mc.sweep_jump(broken, 48000) == cut
+    clean = np.pad(.8 * x, (96000, 24000))
+    bad = np.pad(1.5 * broken, (96000, 24000))
+    rig.capture = iter([clean, clean, bad]).__next__
+    rows = []
+    with pytest.raises(io.RefusalError, match=r"Possible interruption .*3\.617 s"):
+        lr.headroom_map("sink", {}, 1, .12, limit=guard(.5),
+                        gain_of=lambda: [.1, "analog"],
+                        set_gain=lambda _: pytest.fail("unexpected overlap"),
+                        on_step=rows.append)
+    assert len(rows) == 1 and len(rows[0]) == 1
+    assert len(rig.levels) == rig.stops == 3
+
+
 def test_gap_outside_the_sweep_is_ignored():
     sweep = lr.mc.default_sweep()
     lead = np.ones(sweep.fs) * .01

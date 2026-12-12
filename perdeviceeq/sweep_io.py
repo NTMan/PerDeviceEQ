@@ -213,6 +213,9 @@ def require_complete_sweep(take, chan, sweep):
         if abs(active[pos]) >= FULLSCALE:
             raise RefusalError("The recording clipped %.3f s into the sweep. "
                                "Check microphone gain." % (pos / sweep.fs))
+    else:
+        pos = mc.sweep_jump(active, sweep.fs)
+    if pos is not None:
         raise RefusalError("Possible interruption %.3f s into the sweep "
                            "(%.3f s into the recording). "
                            "Check the audio path and retry."

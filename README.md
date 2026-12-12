@@ -310,10 +310,11 @@ frequencies. A weak signal can stop the run. A sweep leaking from the
 other earpiece can still pass. Check **Sweep via** and **Record via**
 before starting.
 
-If Measure detects a short, deep dropout, it stops the run and discards
-that sweep. The message gives the approximate time from the start of
-the sweep and from the start of the recording. Very short clicks and
-interruptions masked by room sound can still get through.
+If Measure detects a deep dropout or an isolated sharp jump in the
+waveform, it stops the run and discards that sweep. The message gives
+the approximate time from the start of the sweep and from the start of
+the recording. Small clicks and interruptions masked by room sound
+can still get through.
 
 The card above the takes shows the channel's mean response with the
 spread band; the **EQ range** handles below it follow the trustworthy
