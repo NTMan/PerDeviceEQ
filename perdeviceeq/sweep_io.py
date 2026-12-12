@@ -208,6 +208,11 @@ def require_complete_sweep(take, chan, sweep):
     active = chan[start:end]
     score, pos = mc.sweep_gap_score(active, sweep.fs)
     if score >= mc.SWEEP_GAP_DB:
+        # The dropout detector removes DC. A flat top at full scale
+        # can therefore look as quiet as a missing block.
+        if abs(active[pos]) >= FULLSCALE:
+            raise RefusalError("The recording clipped %.3f s into the sweep. "
+                               "Check microphone gain." % (pos / sweep.fs))
         raise RefusalError("Possible interruption %.3f s into the sweep "
                            "(%.3f s into the recording). "
                            "Check the audio path and retry."

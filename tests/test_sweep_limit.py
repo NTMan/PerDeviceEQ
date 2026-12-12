@@ -127,6 +127,43 @@ def test_scatter_repeat_must_also_contain_the_sweep(rig):
     assert rig.levels == [.1, .1] and rig.stops == 2
 
 
+@pytest.mark.parametrize("at", [1, 2])
+def test_clipped_base_never_becomes_a_reference(rig, at):
+    x = np.pad(lr.mc.default_sweep().signal, (48000, 48000))
+    rig.capture = iter([x * .01] * (at - 1) + [np.clip(x * 2.1, -1, 1)]).__next__
+    rows = []
+    with pytest.raises(io.RefusalError, match="clipped"):
+        lr.headroom_map("sink", {}, 1, .1, limit=guard(), on_step=rows.append)
+    assert not rows and rig.levels == [.1] * at and rig.stops == at
+
+
+def test_flat_topped_sweep_is_reported_as_clipping(rig):
+    x = np.pad(lr.mc.default_sweep().signal, (48000, 48000))
+    rig.capture = lambda: np.clip(x * 3, -1, 1)
+    with pytest.raises(io.RefusalError, match="recording clipped"):
+        lr.headroom_map("sink", {}, 1, .1, limit=guard())
+    assert rig.levels == [.1] and rig.stops == 1
+
+
+def test_louder_repeat_consumes_capture_headroom(rig):
+    x = np.pad(lr.mc.default_sweep().signal, (48000, 48000))
+    rig.capture = iter([x * .01, x * 1.9]).__next__
+    rows = lr.headroom_map("sink", {}, 1, .1, limit=guard())
+    assert rig.levels == [.1, .1] and rig.stops == 2
+    assert rows[-1]["stopped_by"] == "capture"
+    assert rows[0]["peak_dbfs"] == pytest.approx(-.42, abs=.01)
+
+
+def test_failed_seating_check_cannot_authorise_a_louder_sweep(rig):
+    old = [{"level": .10, "peak_dbfs": -25.}]
+    x = np.pad(lr.mc.default_sweep().signal, (48000, 48000))
+    rig.capture = lambda: np.clip(x * 2.1, -1, 1)
+    with pytest.raises(io.RefusalError, match="seating check clipped"):
+        lr.headroom_map("sink", {}, 1, .1, have=old, limit=guard())
+    assert rig.levels == [.1] and rig.stops == 1
+    assert "stopped_by" not in old[0]
+
+
 def test_unavailable_capture_column_cannot_fall_back_to_another(rig):
     with pytest.raises(io.RefusalError, match="unavailable"):
         lr.hunt("sink", {}, 1, analyze=1, limit=guard())

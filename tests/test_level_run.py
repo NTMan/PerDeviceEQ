@@ -1332,6 +1332,7 @@ def test_a_base_sweep_that_lost_a_whole_level_is_not_kept(monkeypatch):
     base = rungs[0]
     # the good sweep is the one kept, so the base is NOT 26 dB down
     assert base["mag_db"][0] > -1.0
+    assert base["peak_dbfs"] == -30.
     # and its scatter is the honest zero, not 26
     assert max(base["scatter_db"]) < 1.0
 
@@ -2161,3 +2162,18 @@ def test_search_gain_never_falls_back_to_the_walk_or_a_rung(gain, expected):
            "rungs": [{"level": .19, "capture_gain": [.2, None]}],
            "probes": [{"level": .19, "capture_gain": gain}]}
     assert level_run.search_gain(rec) == expected
+
+
+def test_rebuild_stops_if_the_recorder_fails_during_the_seating_check(monkeypatch):
+    kept = [{"level": .4, "peak_dbfs": -20.}]
+    played = []
+
+    def lost(back, name, sink, source, wav, duration, channels,
+             sweep, fr, analyze, v, play_map, limit=None):
+        played.append(v)
+        raise OSError("capture lost")
+
+    _fake_backend(monkeypatch, lost)
+    with pytest.raises(OSError, match="capture lost"):
+        level_run.headroom_map("sink", {}, 1, .4, have=kept)
+    assert played == [.4]

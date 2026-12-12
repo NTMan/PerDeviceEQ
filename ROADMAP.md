@@ -123,6 +123,8 @@ listener, headroom that never lies.
     sweeps must rise at least 3 dB above the background and follow
     the emitted frequency over time on the selected input. A failed
     search leaves the working level alone.
+  - A fresh map uses the higher peak of its two base sweeps for the
+    next step. A clipped base or failed seating check stops the walk.
   - A level map can lower analogue input gain within the Sweep Limit.
     One repeat at unchanged output measures the gain difference. The
     pair shares a row. A rebuild just above it resumes at the lower

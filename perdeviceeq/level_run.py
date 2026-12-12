@@ -30,8 +30,8 @@ import numpy as np
 from . import measure_build as mb
 from . import measure_core as mc
 from . import pw_backend
-from .sweep_io import (MeasureCancelled, MeasureError, RefusalError, require_complete_sweep,
-                       run_take, write_sweep_files)
+from .sweep_io import (FULLSCALE, MeasureCancelled, MeasureError, RefusalError,
+                       require_complete_sweep, run_take, write_sweep_files)
 
 MIN_SWEEP_RISE_DB = 3.0         # veto a walk at the background level
 MIN_SWEEP_MATCHES = 4           # allow band-limited outputs
@@ -1526,34 +1526,23 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                 return []
             if on_level is not None:
                 on_level(v, "seating")
-            try:
-                _, replay_peak, replay_clipped, again = play_at(v)
-            except (MeasureCancelled, RefusalError):
-                raise
-            except Exception:
-                if limit is not None:
-                    raise
-                again = None
-            if again is not None:
-                if use_overlap and (replay_clipped or again.snr_db is None
-                                    or not np.isfinite(again.snr_db)
-                                    or again.snr_db < mc.SNR_WARN_DB):
-                    raise RefusalError("Cannot verify seating at the saved microphone gain.")
-                _check_seating(top, np.asarray(again.mag_db) + offset, ppo=_ppo_of(freqs),
-                               scatter=base_sc)
-                if use_overlap:
-                    exact = [(v, replay_peak)]
+            _, replay_peak, replay_clipped, again = play_at(v)
+            if replay_clipped:
+                raise RefusalError("The seating check clipped. Check microphone gain.")
+            if use_overlap and (again.snr_db is None or not np.isfinite(again.snr_db)
+                                or again.snr_db < mc.SNR_WARN_DB):
+                raise RefusalError("Cannot verify seating at the saved microphone gain.")
+            _check_seating(top, np.asarray(again.mag_db) + offset, ppo=_ppo_of(freqs),
+                           scatter=base_sc)
+            if use_overlap:
+                exact = [(v, replay_peak)]
             max_rungs = max(0, int(max_rungs) - len(rungs))
             if adaptive and max_rungs > 0:
                 if not use_overlap:
                     top.pop("overlap_offset_db", None)
-                if replay_clipped:
-                    stopped = "capture"
-                    v = None
-                else:
-                    # Use today's seating replay as the overlap reference.
-                    ref = _map_record(v, replay_peak, again, gain_of(), offset)
-                    v = advance(top, replay_peak, v, len(rungs), reference=ref)
+                # Use today's seating replay as the overlap reference.
+                ref = _map_record(v, replay_peak, again, gain_of(), offset)
+                v = advance(top, replay_peak, v, len(rungs), reference=ref)
                 if on_step is not None:
                     on_step(list(rungs))
             else:
@@ -1596,12 +1585,19 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             # are an answer about its response. One sweep more, and
             # the two come apart.
             if i == 0 and not have:
+                if clipped:
+                    raise RefusalError("The base sweep clipped. Check microphone gain.")
                 if should_stop is not None and should_stop():
                     stopped = "asked"
                     break
                 if on_level is not None:
                     on_level(v, "scatter")
-                again = play_at(v)[3]
+                repeat, repeat_peak, repeat_clipped, again = play_at(v)
+                if repeat_clipped:
+                    raise RefusalError("The base repeat clipped. Check microphone gain.")
+                # Both sweeps saw the same output. Budget the next
+                # step for the larger peak even when the curves agree.
+                peak_db = max(peak_db, repeat_peak)
                 a = np.asarray(got.mag_db, float)
                 b = np.asarray(again.mag_db, float)
                 # A BASE THAT DISAGREES WITH ITSELF BY A WHOLE LEVEL
@@ -1620,7 +1616,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                 lift = float(np.nanmedian(b - a))
                 if abs(lift) > MIN_READABLE_STEP:
                     if lift > 0:
-                        got, a = again, b
+                        chan, got, a = repeat, again, b
                     b = a
                 scatter = np.abs(a - b)
                 # AND THE BASE IS BUILT FROM THE PAIR, not taken from
@@ -2169,7 +2165,7 @@ def _play_rung(back, name, sink, source, wav, duration, channels,
     if mc.sweep_matches(active, sweep) < MIN_SWEEP_MATCHES:
         raise _NoSweepRise("The microphone picked up sound but could not "
                            "identify the sweep. Check the output and microphone.")
-    return chan, peak_db, peak >= 0.999, got
+    return chan, peak_db, peak >= FULLSCALE, got
 
 
 def hunt(sink, source, channels, sink_name=None, analyze=0,
