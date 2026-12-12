@@ -638,9 +638,12 @@ captures (including copyrighted material) belong in `tests/fixtures-local/`
 
 Start the app with `env PDEQ_DEBUG_RAW=/tmp/pdeq ./per-device-eq.py`.
 Each session keeps ordinary takes (`raw01.wav`, …) and a separate folder
-for each level run. In `walk01-FR/001-search-0.15.wav`, the first probe
-played at 15%. The sequence continues through map steps (`rung`), base
-repeats (`scatter`), gain changes (`overlap`) and seating checks (`seating`).
+for each level run. In `walk01-FL/016-rung-step14-0.33963627719329953.wav`,
+`016` is the capture order in this run and `step14` points to row (14)
+on the graph. The last number is the requested output level (about 34%).
+Search probes (`search`) and map steps (`rung`) get their own rows. Base
+repeats (`scatter`), gain changes (`overlap`) and seating checks (`seating`)
+share the number of the row they repeat.
 The app writes all recorded channels before analysis, so a rejected
 sweep remains available. A retry gets a new folder.
 

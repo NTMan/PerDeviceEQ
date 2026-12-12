@@ -354,17 +354,50 @@ def test_debug_raw_keeps_the_refused_probe_and_repeated_rung(monkeypatch, tmp_pa
     monkeypatch.setattr(sweep_io, "CAPTURE_LEAD_S", 0)
     monkeypatch.setattr(mw, "GLib", _Idle)
 
+    # Resume at probe 2. Probe 1 goes only to the search controller.
+    w._walk_replay = [{"step": 1, "level": .15, "peak_dbfs": -40.0, "snr_db": 30}]
     with pytest.raises(sweep_io.RefusalError):
         mw.MeasureWindow._hunt_level(w)
-    first, = (tmp_path / "walk01-FR").glob("001-search-*.wav")
+    first, = (tmp_path / "walk01-FR").glob("001-search-step02-*.wav")
     assert sf.info(first).subtype == "FLOAT"
     np.testing.assert_array_equal(sf.read(first)[0], data)
 
     data[:, 1] = chan
+    w._walk_probes = [{"step": i} for i in range(1, 4)]
     w._walk_keep, w._walk_old = 0, [{"level": .12}]
     w._walk_map = mw.MeasureWindow._walk_map.__get__(w)
     monkeypatch.setattr(level_run, "MAP_MAX_RUNGS", 1)
     mw.MeasureWindow._hunt_level(w)
     assert first.is_file()
     assert sorted(p.name for p in (tmp_path / "walk02-FR").iterdir()) == [
-        "001-rung-0.12.wav", "002-scatter-0.12.wav"]
+        "001-rung-step04-0.12.wav", "002-scatter-step04-0.12.wav"]
+
+
+def test_debug_raw_labels_the_kept_row_and_new_rungs(monkeypatch, tmp_path):
+    w = _walker([])
+    w._run_target, w._run_col = "FL", 0
+    w.session.outdir = tmp_path
+    w.session.cfg.raw_capture_dump = True
+    w._post_status = w._ladder_announce = lambda *a: None
+    w._walk_probes = [{"step": i} for i in range(1, 4)]
+    w._walk_keep = 7
+    w._walk_old = [{"level": i / 100} for i in range(19, 27)]
+    w._walk_map = mw.MeasureWindow._walk_map.__get__(w)
+    paths = []
+
+    def walk(*args, on_level, raw_path, **kwargs):
+        for level, step in [(.25, "seating"), (.25, "overlap"), (.26978, 1),
+                            (.2913, 2), (.3145, 3), (.33963627719329953, 4)]:
+            on_level(level, step)
+            path = raw_path(step if isinstance(step, str) else "rung", level)
+            paths.append(path)
+        return []
+
+    monkeypatch.setattr(mw, "GLib", _Idle)
+    monkeypatch.setattr(level_run, "headroom_map", walk)
+    mw.MeasureWindow._hunt_level(w)
+    folder = tmp_path / "walk01-FL"
+    assert paths == [str(folder / n) for n in [
+        "001-seating-step10-0.25.wav", "002-overlap-step10-0.25.wav",
+        "003-rung-step11-0.26978.wav", "004-rung-step12-0.2913.wav",
+        "005-rung-step13-0.3145.wav", "006-rung-step14-0.33963627719329953.wav"]]

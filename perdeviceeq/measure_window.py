@@ -127,9 +127,31 @@ def _walk_raw_path(session, target):
             continue
     seq = count(1)
 
-    def path(kind, level):
-        return os.path.join(folder, f"{next(seq):03d}-{kind}-{float(level)}.wav")
+    def path(kind, level, step):
+        name = f"{next(seq):03d}-{kind}-step{step:02d}-{float(level)}.wav"
+        return os.path.join(folder, name)
     return path
+
+
+def _walk_callbacks(about_to, raw_path, first=0):
+    """Use the step announced before capture for both the header and the WAV.
+
+    Named repeats keep the current row. A rebuild starts with the seating
+    check on the last retained row, before any new number is announced.
+    """
+    current = first
+
+    def announce(v, step):
+        nonlocal current
+        if isinstance(step, int):
+            current = first + step
+            step = current
+        about_to(v, step)
+
+    def path(kind, level):
+        return raw_path(kind, level, current)
+
+    return announce, path if raw_path is not None else None
 
 
 def _ctrl_down(gesture):
@@ -5752,6 +5774,8 @@ class MeasureWindow(Adw.Window):
         self._walk_probes = list(replay)
         self._walk_phase = "search"
         col = self._run_col
+        # A resumed search already announces absolute probe numbers.
+        announce, capture = _walk_callbacks(about_to, raw_path)
         vol, probes = level_run.hunt(
             self.session.sink, self.session.source,
             self.session.cfg.channels,
@@ -5761,7 +5785,7 @@ class MeasureWindow(Adw.Window):
             pre_silence=self.session.cfg.pre_silence,
             post_silence=self.session.cfg.post_silence,
             play_map=self.session._channel_map(self._run_target),
-            on_probe=said, on_level=about_to, raw_path=raw_path,
+            on_probe=said, on_level=announce, raw_path=capture,
             should_stop=lambda: self._stop_asked,
             replay=replay, limit=self._run_limit,
             gain_of=lambda: self._run_gain(col))
@@ -5818,9 +5842,7 @@ class MeasureWindow(Adw.Window):
         # search probes and kept rungs too. Repeats have named phases.
         probes = getattr(self, "_walk_probes", None) or []
         first = max((int(p.get("step") or 0) for p in probes), default=0) + len(have or [])
-
-        def announce(v, step):
-            about_to(v, first + step if isinstance(step, int) else step)
+        announce, capture = _walk_callbacks(about_to, raw_path, first)
 
         try:
             rungs = level_run.headroom_map(
@@ -5834,7 +5856,7 @@ class MeasureWindow(Adw.Window):
                 play_map=self.session._channel_map(self._run_target),
                 on_level=announce,
                 on_step=lambda rows: GLib.idle_add(self._map_live, rows),
-                have=have, limit=self._run_limit, raw_path=raw_path,
+                have=have, limit=self._run_limit, raw_path=capture,
                 set_gain=set_gain if initial else None,
                 should_stop=lambda: self._stop_asked,
                 gain_of=lambda: self._run_gain(col))
