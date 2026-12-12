@@ -12,6 +12,21 @@ from perdeviceeq import level_run
 from perdeviceeq import measure_session as ms          # noqa: F401
 
 
+def test_reversal_requires_a_substantial_change_and_a_return_on_the_same_bins():
+    check = level_run.reversal_bin
+    down = [-2.] * 32
+    up = [1.95] * 32
+    scatter = [.02] * 32
+    assert check(down, up, scatter, 96) is not None
+    assert check(down, down, scatter, 96) is None
+    assert check(down, [1.5] * 32, scatter, 96) is None
+    assert check(down, up, [1.] * 32, 96) is None
+    assert check(down, up, None, 96) is None
+    assert check(down, up[:16] + [None] * 16, scatter, 96) is None
+    assert check(down, None, scatter, 96) is None
+    assert check(down, up, scatter, 192) is None
+
+
 # --- the auto-level's third question ---------------------------------
 
 def test_hot_and_clean_is_not_enough_while_the_figure_is_a_bound():

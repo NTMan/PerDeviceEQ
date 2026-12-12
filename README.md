@@ -358,9 +358,13 @@ things:
   output level. The two sweeps share one row marked *pair*.
   The last step to the Sweep Limit can be shorter. If two levels round
   to the same percentage, the map shows decimals to tell them apart.
-  The loudest rung appears at the top. Each row shows the difference
-  from the rung below after subtracting the overall rise. A flat line
-  means the shape of the response held.
+  The loudest rung appears at the top. **Δ** is the RMS change in
+  response shape in dB from the rung below, after removing the overall
+  rise. Even above the knee a short final step can look flat. The base
+  row shows the scatter of its two sweeps.
+  **!** marks a change that reverses on the next step. A click in one
+  recording can affect both rows. Hover over either row to see which
+  step to check. The mark alone leaves the data and the knee unchanged.
 
 *Knee at N%* names the recorded rung just below the first one that
 failed the knee check. Each rung is compared with the nearest lower

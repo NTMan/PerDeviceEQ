@@ -1862,6 +1862,35 @@ def asked_db(prev, cur):
     return 60.0 * math.log10(float(cur["level"]) / float(prev["level"]))
 
 
+def reversal_bin(first, second, scatter, ppo):
+    """Flag a change that reverses on the next step for visual inspection.
+
+    An event in B enters B-A and C-B with opposite signs. Require the
+    change to clear both the scatter and the display threshold, then
+    cancel within the scatter on the same bins. A majority of a third
+    of an octave must agree. Real changes can reverse too, so this is
+    a hint only. It never removes a rung or alters the knee.
+    """
+    if first is None or second is None or scatter is None:
+        return None
+    n = min(len(first), len(second), len(scatter))
+    w = max(3, round(ppo / 3))
+    if n < w:
+        return None
+    a, b, sc = np.asarray([first[:n], second[:n], scatter[:n]], float)
+    size = np.minimum(np.abs(a), np.abs(b))
+    matched = ((a * b < 0) & (size > np.maximum(WORTH_A_LINE_DB, SEATING_K * sc))
+               & (np.abs(a + b) <= np.maximum(BASE_EVENT_FLOOR_DB, sc)))
+    if matched.sum() <= w // 2:
+        return None
+    counts = np.convolve(matched, np.ones(w, int), mode="valid")
+    start = int(counts.argmax())
+    if counts[start] <= w // 2:
+        return None
+    band = slice(start, start + w)
+    return start + int(np.argmax(np.where(matched[band], size[band], 0)))
+
+
 def running_median(x, w, need=1, fill=np.nan):
     """The median of a window of `w` bins centred on each bin, over
     the finite values in it; `fill` where fewer than `need` are.

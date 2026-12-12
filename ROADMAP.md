@@ -133,6 +133,9 @@ listener, headroom that never lies.
   - Each rung gets a knee check against the nearest lower rung with
     at least 2 dB of measured rise. Without a detected knee the heading
     reports the last measured level and why the walk stopped.
+  - The map labels the RMS change from the previous rung and flags
+    changes that reverse on the next one. Both rows point to the
+    shared recording. Debug WAV names include the displayed step.
   - The playback fader updates when Taste changes. Grey marks levels
     beyond the map. Red shows a shortfall and turns striped where
     the map ends. Without a map the fader has no extra marks.
@@ -215,8 +218,18 @@ listener, headroom that never lies.
   with the actual high-pass filters and Auto Preamp. Check for new
   losses elsewhere when Auto raises the level.
 - A first search probe has no neighbour to draw a difference against.
-  Decide whether to repeat it or use the mirror rule. Judge the mirror
-  mark on the iLoud when a step shows an event.
+  Decide whether to repeat it or use the mirror rule. Check reversal
+  warnings on room measurements and real changes of device state.
+- Compare adjacent steps with a common reference built from several
+  well-heard, low-level sweeps. On Origin FR the last step from 75.69%
+  to 76% changed the shape by just 0.03 dB RMS while the relative
+  shortfall near 3.2 kHz stayed around 4.5 dB. Check the scale and
+  noise coverage before choosing a reference for other devices.
+- Investigate how to remeasure one suspect rung without replacing
+  valid higher rungs. On Origin FL a 3.25 ms interruption in step
+  (14) affected both (14) and (15) and produced an apparent 1.14 dB
+  shortfall around 250 Hz. Check seating and gain before combining
+  runs. The last rung has no subsequent sweep to confirm a reversal.
 - Check whether scatter at the base represents the rest of the map,
   especially after a gain change (tools/scatter_probe.py).
 - Decide when takes from different sittings on one canvas can be

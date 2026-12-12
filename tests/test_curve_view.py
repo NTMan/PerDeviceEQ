@@ -1116,6 +1116,27 @@ def test_a_step_is_read_against_what_it_asked():
 
 
 
+def test_reversal_names_the_shared_rung_on_both_rows():
+    import cairo
+    rungs = map_rungs([6, 6, 2, 2])
+    probes = [{"level": .15, "step": 1, "mag_db": rungs[0]["mag_db"]}]
+    for i in range(345, 366):
+        rungs[2]["mag_db"][i] -= 2
+    f = map_window(rungs, pick=None, probes=probes)
+    cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 500, 300))
+    f._draw_ladder(None, cr, 500, 300)
+    tips = list(f._ladder_tips.values())
+    assert len(tips) == 5
+    assert "Base pair scatter" in tips[-1]
+    assert "from (3) to (4)" in tips[2]
+    assert [i for i, t in enumerate(tips) if "Check step (4)" in t] == [1, 2]
+    # A repeat replaces step (4) until it lands. Neither neighbour
+    # should borrow its old warning or compare across the missing row.
+    f._map_announce = (rungs[2]["level"], "overlap")
+    f._draw_ladder(None, cr, 500, 300)
+    assert not any("Check step" in t for t in f._ladder_tips.values())
+
+
 def test_the_passport_canvas_draws_every_row_it_has():
     """Above the rule the rungs by level, loudest on top, numbered
     after the probes; below it the probes with their step numbers; an

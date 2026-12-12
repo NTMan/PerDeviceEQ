@@ -1166,7 +1166,8 @@ class MeasureWindow(Adw.Window):
         self._delete_map.connect("clicked", self._on_delete_map)
         heading.append(self._delete_map)
         box.append(heading)
-        self.ladder_area = Gtk.DrawingArea()
+        self.ladder_area = Gtk.DrawingArea(has_tooltip=True)
+        self.ladder_area.connect("query-tooltip", self._ladder_tooltip)
         self.ladder_area.set_hexpand(True)
         self.ladder_area.set_content_height(LADDER_ROW_H * 4 + 60)
         self.ladder_area.set_draw_func(self._draw_ladder)
@@ -1328,8 +1329,22 @@ class MeasureWindow(Adw.Window):
             out.insert(at, row)
         return out
 
+    def _ladder_tooltip(self, area, _x, y, keyboard, tooltip):
+        if keyboard:
+            return False
+        for top, text in getattr(self, "_ladder_tips", {}).items():
+            if top <= y < top + LADDER_ROW_H:
+                rect = Gdk.Rectangle()
+                rect.x, rect.y = 0, top
+                rect.width, rect.height = area.get_width(), LADDER_ROW_H
+                tooltip.set_tip_area(rect)
+                tooltip.set_text(text)
+                return True
+        return False
+
     def _draw_ladder(self, _area, cr, w, h):
         rows = self._ladder_rows()
+        self._ladder_tips = {}
         ml, mr, mt = 70, 48, 8
         pw_ = max(1, w - ml - mr)
         cr.set_font_size(10)
@@ -1348,6 +1363,20 @@ class MeasureWindow(Adw.Window):
                 if self.edit_pid else {})
         g_lo = float(grid.get("f_lo") or FMIN_PLOT)
         ppo = float(grid.get("ppo") or 96.0)
+
+        # A pending repeat may replace a row. Never compare across it,
+        # or use the base pair's scatter as an ordinary step.
+        base = self._ladder_first() + 1
+        steps = {r[1]: r[3] for r in rows if r[0] == "rung"}
+        checks = {}
+        for slot, step in steps.items():
+            if slot <= base:
+                continue
+            i = level_run.reversal_bin(step, steps.get(slot + 1), steps.get(base), ppo)
+            if i is not None:
+                freq = g_lo * 2.0 ** (i / ppo)
+                checks[slot] = (f"Check step ({slot}) near {freq:.0f} Hz. "
+                                f"The change reverses at ({slot + 1}).")
 
         def px(i):
             fhz = g_lo * 2.0 ** (i / ppo)
@@ -1446,7 +1475,26 @@ class MeasureWindow(Adw.Window):
                 rms = math.sqrt(sum(v * v for v in vals) / len(vals))
                 cr.set_source_rgba(0.5, 0.5, 0.5, 0.95)
                 cr.move_to(ml + pw_ + 4, mid + 3.5)
-                cr.show_text(note or "%.2f" % rms)
+                value = f"{rms:.2f}"
+                if kind == "rung" and slot == base:
+                    self._ladder_tips[y] = f"Base pair scatter · {value} dB RMS"
+                elif kind == "rung":
+                    tip = (f"Response shape change from ({slot - 1}) to ({slot}) "
+                           f"· {value} dB RMS\nOverall level change removed.")
+                    if slot in checks:
+                        cr.set_source_rgba(0.78, 0.42, 0.05, 0.95)
+                        cr.show_text("!")
+                    # Cairo's toy text API may lack a Greek fallback.
+                    x = ml + pw_ + 9
+                    cr.move_to(x, mid + 3.5)
+                    cr.line_to(x + 3.5, mid - 3.5)
+                    cr.line_to(x + 7, mid + 3.5)
+                    cr.close_path()
+                    cr.stroke()
+                    cr.move_to(x + 10, mid + 3.5)
+                    check = checks.get(slot) or checks.get(slot - 1)
+                    self._ladder_tips[y] = tip + ("\n" + check if check else "")
+                cr.show_text(note or value)
             y += LADDER_ROW_H
         cr.set_source_rgba(0.5, 0.5, 0.5, 0.8)
         for fhz, txt in ((20, "20"), (100, "100"), (1000, "1k"),
@@ -1631,10 +1679,8 @@ class MeasureWindow(Adw.Window):
         AND AN EVENT MIRRORS. Something that happened during rung k's
         sweep -- a click, a dropout -- appears in line k with one sign
         and in line k+1 with the other, because the next step subtracts
-        the same recording back out. A real loss does not mirror: the
-        rig does not give back on the next step what it lost on this
-        one. That is a detector which uses nothing but the ladder, and
-        it is blind nowhere except at the top rung, which has no next.
+        the same recording back out. A reversal can flag the shared
+        recording for inspection. It cannot identify the cause.
 
         THE CURVE'S OWN RISE IS SUBTRACTED, NOT THE KNOB AND NOT THE
         PEAK. The knob was, on the ground that a wired knob delivers
