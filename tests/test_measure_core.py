@@ -181,6 +181,21 @@ def test_dc_and_drift_are_not_noise(sweep):
 
 # --- mic calibration ------------------------------------------------------
 
+def test_earthworks_ecf(tmp_path):
+    cal = tmp_path / "mic.txt"
+    cal.write_text('"Transfer Function Mag - dB volts/volts (0.10 oct)(eq)(eq:aux)"\n'
+                   '      "Hz"      "Data"\n'
+                   '  10.000,  0.0603111\n'
+                   '  765.414,  0.0603111\n'
+                   '  1000.000,  invalid\n'
+                   '  6123.311,  -0.4886729\n'
+                   '  12246.620,0.2471961\n')
+    fr, db = mc.load_mic_cal(cal)
+    assert list(fr) == [10, 765.414, 6123.311, 12246.62]
+    corrected = mc.apply_mic_cal([80, 6123.311, 12246.62], np.zeros(3), fr, db)
+    assert corrected == pytest.approx([-0.0603111, 0.4886729, -0.2471961])
+
+
 def test_mic_cal_parse_and_apply(sweep, tmp_path):
     cal = tmp_path / "umik.txt"
     cal.write_text('"Sens Factor =-.6383dB, SERNO: 7000000"\n'

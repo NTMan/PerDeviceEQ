@@ -267,19 +267,21 @@ def smooth_fractional_octave(mag_db, ppo, fraction=6):
 # --- mic calibration ---------------------------------------------------------
 
 def load_mic_cal(path):
-    """miniDSP/REW mic calibration text: `freq dB [phase]` rows. Header junk
-    ('Sens Factor = ...', '*' comments) is skipped by the float parse."""
+    """Read miniDSP/REW `freq dB [phase]` or Earthworks ECF `freq, dB` rows."""
     fr, db = [], []
     with open(path) as f:
         for line in f:
             parts = line.split()
+            if parts and "," in parts[0]:
+                parts = line.split(",", 2)
             if len(parts) < 2:
                 continue
             try:
-                fr.append(float(parts[0]))
-                db.append(float(parts[1]))
+                freq, gain = float(parts[0]), float(parts[1])
             except ValueError:
                 continue
+            fr.append(freq)
+            db.append(gain)
     if len(fr) < 2:
         raise ValueError(f"{path}: no parsable 'freq dB' rows")
     order = np.argsort(fr)
@@ -834,7 +836,7 @@ def main(argv=None):
     r.add_argument("--f-start", type=float, default=DEFAULT_F_START)
     r.add_argument("--f-end", type=float, default=DEFAULT_F_END)
     r.add_argument("--channel", type=int, default=0)
-    r.add_argument("--cal", help="mic calibration file (miniDSP format)")
+    r.add_argument("--cal", help="mic calibration file (miniDSP/REW or Earthworks ECF)")
     r.add_argument("--smoothing", type=int, default=6,
                    help="1/N octave (0 = off)")
     r.add_argument("--device")

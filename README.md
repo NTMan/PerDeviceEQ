@@ -209,9 +209,10 @@ to run on the host.
 
 # Measuring a device
 
-You need a measurement rig the device can play into: an ear/headphone rig
-(miniDSP EARS or a 711-class coupler) for headphones and IEMs, or a USB
-measurement mic for speakers, plus its per-capsule calibration files.
+For headphones and IEMs, use a headphone rig such as miniDSP EARS or a
+711-class coupler. For speakers, use a USB measurement mic or an XLR
+measurement mic with an audio interface. You can load the mic's
+miniDSP/REW calibration file or Earthworks ECF directly.
 
 Mount the device on the rig, then open the profile picker on the output
 you are correcting and press **+** (New) — editing an existing profile
