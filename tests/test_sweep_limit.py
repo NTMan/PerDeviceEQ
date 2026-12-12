@@ -374,6 +374,24 @@ def test_missing_samples_without_a_quiet_gap_stop_before_overlap(rig):
     assert len(rig.levels) == rig.stops == 3
 
 
+@pytest.mark.parametrize("clip_elsewhere", [False, True])
+def test_short_gap_with_filtered_edges_is_rejected(clip_elsewhere):
+    # Origin FL step 14. Several steep samples at each edge defeat
+    # the isolated jump check, and a 6 ms window spans both edges.
+    sw = lr.mc.default_sweep()
+    start = round(1.0225 * sw.fs)
+    x = sw.signal.copy()
+    x[start:start + 156] = 0
+    window = np.hanning(15)
+    x = np.convolve(x, window / window.sum(), mode="same")
+    x += .04 + np.random.default_rng(77).normal(0, .0001, len(x))
+    if clip_elsewhere:
+        x = np.clip(2.1 * (x - .04), -1, 1)
+    assert lr.mc.sweep_jump(x, sw.fs) is None
+    with pytest.raises(io.RefusalError, match=r"Possible interruption 1\.02\d s"):
+        io.require_complete_sweep(SimpleNamespace(delay_ms=0), x, sw)
+
+
 def test_gap_outside_the_sweep_is_ignored():
     sweep = lr.mc.default_sweep()
     lead = np.ones(sweep.fs) * .01

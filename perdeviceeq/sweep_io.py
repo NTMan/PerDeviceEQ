@@ -206,7 +206,7 @@ def require_complete_sweep(take, chan, sweep):
         raise RefusalError("The recording ended before the sweep finished. "
                            "Check the output latency.")
     active = chan[start:end]
-    score, pos = mc.sweep_gap_score(active, sweep.fs)
+    score, pos = mc.sweep_gap_score(active, sweep.fs, fullscale=FULLSCALE)
     if score >= mc.SWEEP_GAP_DB:
         # The dropout detector removes DC. A flat top at full scale
         # can therefore look as quiet as a missing block.

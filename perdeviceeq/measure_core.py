@@ -385,15 +385,19 @@ def sweep_matches(active, sweep):
     return hits if low > high else 0
 
 
-def sweep_gap_score(active, fs):
+def sweep_gap_score(active, fs, *, fullscale=None):
     """Strongest short interruption in an aligned mono sweep.
 
     Return the contrast in dB and the centre sample of its quiet window.
-    The two field gaps lasted 21 ms. Include half and twice the window
-    length for other block sizes. Noise or room decay can mask a gap.
+    A 3.25 ms interruption left less than 2 ms of quiet between the
+    transients. The 1.5 ms window catches it while the longer windows
+    cover missing blocks. A lightly clipped bass cycle can stay at
+    full scale for a few ms. Leave those short plateaus to the
+    existing clipping checks in the search, base pair and replay.
     """
-    return max(_gap_at_scale(active, max(1, round(hop_ms * fs / 1000)))
-               for hop_ms in (1, 2, 4))
+    return max(_gap_at_scale(active, max(1, round(hop_ms * fs / 1000)),
+                             fullscale if hop_ms < 1 else None)
+               for hop_ms in (.25, .5, 1, 2, 4))
 
 
 def sweep_jump(active, fs):
@@ -418,9 +422,9 @@ def sweep_jump(active, fs):
     return int(jumps[0]) + span + 1 if jumps.size else None
 
 
-def _gap_at_scale(active, hop):
+def _gap_at_scale(active, hop, fullscale=None):
     """Compare one window with the next two windows on either side."""
-    span = 6                         # six hops per window (6, 12 or 24 ms)
+    span = 6                         # six hops per window (1.5 to 24 ms)
     width = span * hop
     if len(active) < 5 * width:
         return 0., 0
@@ -438,6 +442,9 @@ def _gap_at_scale(active, hop):
         return near - np.abs(far - near)
 
     score = np.minimum(flank(-span), flank(span)) - db[centres]
+    if fullscale is not None:
+        # Ignore only the flat top itself. A separate gap still counts.
+        score[np.abs(frames[centres, width // 2]) >= fullscale] = 0.
     i = int(score.argmax())
     return float(score[i]), int(centres[i]) * hop + width // 2
 

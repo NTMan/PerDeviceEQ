@@ -21,7 +21,7 @@ TOL_DB = 0.5
 
 
 @pytest.mark.parametrize("rate", [44100, 48000, 96000])
-@pytest.mark.parametrize("duration", [512 / FS, 1024 / FS, 2048 / FS])
+@pytest.mark.parametrize("duration", [156 / FS, 256 / FS, 512 / FS, 1024 / FS, 2048 / FS])
 def test_gap_in_a_noisy_sweep_with_dc(rate, duration):
     x = mc.default_sweep(rate).signal.copy()
     start = int(.89 * rate)
