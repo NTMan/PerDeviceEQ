@@ -106,8 +106,9 @@ LADDER_ENDS = {
 }
 # The level button with no row chosen: the search, then the map. It
 # said "probe sweeps only" from when a press ran the search alone.
-RELEVEL_TIP = ("Measure the playback level now: the search, then the "
-               "level map. No takes are recorded.")
+RELEVEL_TIP = ("Find the playback level and build the level map in one pass. "
+               "Keep the earpiece and microphone in place throughout. "
+               "No takes are recorded.")
 LADDER_SPAN_DB = 2.0   # a shelf shows this much either way; beyond it
                        # a line is pinned to the shelf's edge
 
@@ -147,7 +148,9 @@ def _interrupted_map_report(target, probes, rows, interruption):
     saved = f"Saved through step {last} ({100 * rows[-1]['level']:.2f}%)"
     return (f"{target}: {saved}",
             f"{target} stopped at {failed} ({100 * at:.2f}%).\n"
-            f"{reason}\n\n{saved}. Use Undo to revert this change.")
+            f"{reason}\n\n{saved}. Use Undo to revert this change.\n\n"
+            "If the earpiece or microphone moved, start over with no row "
+            "selected. Otherwise, select the last saved step to continue.")
 
 
 def _walk_callbacks(about_to, raw_path, first=0):
@@ -951,9 +954,9 @@ class MeasureWindow(Adw.Window):
         if k is not None:
             got = self._map_rungs()
             btn.set_tooltip_text(
-                "Rebuild the map from the rung at %d%%: the %d rung(s) "
-                "below it are kept, that one and everything above it are "
-                "measured again"
+                "Remeasure the rung at %d%% and all higher rungs. "
+                "Keep the original search result and %d lower rung(s). "
+                "For a fresh search, click the selected row again to clear it first."
                 % (round(100.0 * got[k]["level"]) if k < len(got) else 0, k))
             return
         st = self._pick_step()
@@ -1576,7 +1579,8 @@ class MeasureWindow(Adw.Window):
             top = 100 * rungs[-1]["level"]
             return (f"partial to {top:.0f}%", "interrupted",
                     f"Measurement interrupted. Saved through {top:.2f}%.\n"
-                    "Select the last saved step to remeasure it and continue.")
+                    "If nothing moved, select the last saved step to remeasure it "
+                    "and continue.\nAfter repositioning, start over with no row selected.")
         if len(rungs) < 2:
             if rungs and rungs[-1].get("stopped_by") == "overlap":
                 return ("gain unverified", "overlap",
@@ -2139,12 +2143,11 @@ class MeasureWindow(Adw.Window):
     def _build_fit_area(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         lbl = Gtk.Label(xalign=0.0)
-        lbl.set_markup("<b>EQ range</b>  <span size='small'>red bars "
-                       "are the take-to-take spread; the handles "
-                       "follow it until you drag them (cautious while "
-                       "takes are few, so they may sit inside the "
-                       "red). Reseat between takes or the spread "
-                       "flatters the seating.</span>")
+        lbl.set_markup("<b>EQ range</b>  <span size='small'>Red bars show "
+                       "the spread between takes. The handles follow it until "
+                       "you drag them. With few takes they may sit inside the "
+                       "red. Reseat between takes. Keep the same position "
+                       "throughout a level map.</span>")
         lbl.set_wrap(True)
         box.append(lbl)
         self.range_area = Gtk.DrawingArea()
@@ -6641,29 +6644,28 @@ class MeasureWindow(Adw.Window):
         if got and k is not None and len(got) - k > 0:
             warning = self._rebuild_gain_warning(got, k, None)
             body += (
-                "\n\nThe level map of this channel will also be "
-                "rebuilt from the rung at %d%%: its %d loudest "
-                "rung(s) are discarded and measured again, and the "
-                "%d below are kept."
+                "\n\nRebuilding from %d%% replaces the top %d rung(s) "
+                "and keeps the original search result and %d lower rung(s)."
                 % (round(100.0 * got[k]["level"]), len(got) - k, k))
             go = "Play and rebuild"
         elif st is not None:
             warning = self._rebuild_gain_warning(got, None, st)
             body += (
-                "\n\nThe search of this channel will be resumed from "
-                "step %d: the %d step(s) before it are kept, the rest "
-                "of the search is measured again, and all %d rung(s) "
-                "of the level map are discarded and walked again."
+                "\n\nResuming the search from step %d keeps the first "
+                "%d step(s), repeats the rest of the search and replaces "
+                "all %d rung(s) of this channel's map."
                 % (st, st - 1, len(got)))
             go = "Play and resume"
         elif got:
             body += (
-                "\n\nThe level map of this channel will also be "
-                "measured again from the bottom: all %d of its rungs "
-                "are discarded." % len(got))
+                "\n\nA new level search will replace all %d rung(s) "
+                "of this channel's map." % len(got))
             if not self._map_output_changed():
-                body += " To keep the quiet ones, choose the rung to rebuild from first."
+                body += " If nothing moved, you can select a row to rebuild from instead."
             go = "Play and replace the map"
+        if k is not None or (st is not None and st > 1):
+            body += ("\n\nIf you moved the earpiece or microphone, cancel "
+                     "and start over with no row selected.")
         if warning:
             body = warning + "\n\n" + body
             go = "Play anyway"

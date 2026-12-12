@@ -283,13 +283,16 @@ stays below the header as you scroll through takes.
    The original input gain returns when the walk ends. Rebuilding the paired
    rung measures the gain change again if needed. Rebuilding the next rung
    checks seating at the paired output once, using the lower microphone gain.
-7. **Measure the level.** The button next to Play in the header searches
-   for the playback level with probe sweeps, then walks a ladder upward
-   from 12 dB below that level, for the channel in view (see *What the
-   rig can still follow*). It is one level for the whole rig: the fader
-   shows it and holds it while the profile has a passport walked on
-   this output, with this microphone and through the capture channel
-   that hears each target. Without one the fader is yours, and it starts
+7. **Measure the level.** For each channel, try to finish the search
+   and level map in one pass. Keep the earpiece in the same position in
+   the coupler throughout. For speakers, keep the microphone in place
+   and pointed in the same direction. The button next to Play in the
+   header runs the search, then builds the map from 12 dB below the
+   level it found (see *What the rig can still follow*).
+   The whole rig shares one level. The fader holds it while the
+   profile has a passport measured on this output, with this
+   microphone and through the capture channel that hears each target.
+   Without one the fader is yours, and it starts
    at the level last used for this output and microphone. A passport
    walked on another rig leaves the fader yours as well, and the line
    under it says which passport and what differs.
@@ -300,9 +303,10 @@ stays below the header as you scroll through takes.
    you delete it. With three or more takes, one that differs from the
    others by more than 3 dB over a third of an octave, where the others
    agree, turns amber and is not clean either; the takes card says where.
-   Re-seat the device between takes: the take-to-take spread is what
-   tells the fit which frequencies to trust. Every take is saved the
-   moment it completes, and the trash can on a take removes it.
+   **Between ordinary takes**, reseat the earpiece or move the room
+   microphone slightly. The spread between takes tells the fit which
+   frequencies to trust. Each take is saved as it finishes. Use its
+   trash button to remove it.
 
 During level search and mapping, Measure checks that the recording rises
 at least 3 dB above the background and follows the sweep at several
@@ -318,9 +322,14 @@ can still get through.
 
 If a sweep fails after Measure accepts a new rung, the dialog shows
 the failed step and the last saved step. The partial map leaves the
-recording level unchanged. Select the last saved row and press
-**Measure the level** to remeasure that row and continue. **Undo**
-restores the previous map. Pressing **Stop** discards the current run.
+recording level unchanged. **Undo** restores the previous map.
+Pressing **Stop** discards the current run.
+
+- **Same position.** Select the last saved rung and press the level
+  button to remeasure that rung and continue.
+- **Earpiece reseated or microphone moved.** Start over with no row
+  selected. Click a selected row again to clear it, then press the
+  level button and choose **Play and replace the map**.
 
 The card above the takes shows the channel's mean response with the
 spread band; the **EQ range** handles below it follow the trustworthy
@@ -385,11 +394,15 @@ another output, with another microphone or through another capture
 channel, it gives the fader back, and the line under the fader says so
 until the walk is made again.
 
-To redo part of a walk, click a row and press the button again: a rung
-is measured again together with everything above it, keeping the rungs
-below and without searching; a probe resumes the search from that step.
-When a rebuild keeps earlier rungs, Measure first repeats the highest
-one it kept to check that the seating still matches.
+To repeat part of a run with the same setup, select a row and press
+the level button. Measure repeats the selected rung and all higher
+rungs. Even the first rung reuses the original search result.
+Selecting a search probe resumes the search from that step.
+
+If you keep any rungs, Measure repeats the highest one to check
+the setup. This check can miss a shift in a narrow resonance.
+The first new rung can then make a change in fit look like a
+change in response caused by increasing the volume.
 
 What the editor does with that map:
 

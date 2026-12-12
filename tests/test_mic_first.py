@@ -959,6 +959,7 @@ def test_rebuild_warning_uses_record_via_and_leaves_the_choice_to_the_user(rig, 
     assert "FR measurements" in dialog.get_body() and "30%" in dialog.get_body()
     assert "seating" in dialog.get_body()
     assert "Take your headphones off" in dialog.get_body()
+    assert "no row selected" in dialog.get_body()
     dialog.emit("response", "cancel")
     dialog.close()
     assert not played and not m._rebuild_ack and m._pick_rung() == 1
@@ -969,6 +970,21 @@ def test_rebuild_warning_uses_record_via_and_leaves_the_choice_to_the_user(rig, 
     dialog.emit("response", "go")
     dialog.close()
     assert played == [True] and m._rebuild_ack and not writes
+
+
+def test_first_rung_still_reuses_the_search(rig, monkeypatch):
+    m = rig
+    _track_writes(monkeypatch)
+    _route_beat(m, [.1, .3, .4])
+    _gain_maps(m)
+    m._map_pick = m._ladder_first() + 1
+    m._sync_relevel()
+    assert "original search result" in m.relevel_btn.get_tooltip_text()
+    m._confirm_loud(lambda: None, level_only=True)
+    dialog = m.get_visible_dialog()
+    assert "original search result" in dialog.get_body()
+    assert "no row selected" in dialog.get_body()
+    dialog.close()
 
 
 def test_rebuild_checks_the_kept_rungs_even_when_the_fader_is_on_the_mark(rig, monkeypatch):
@@ -1004,6 +1020,7 @@ def test_resume_checks_only_earlier_probes_and_never_warns_on_replacement(rig, m
         m._map_pick = pick
         m._confirm_loud(lambda: None, level_only=level_only)
         dialog = m.get_visible_dialog()
+        assert ("no row selected" in dialog.get_body()) == (level_only and pick in (2, 3))
         if pick == 3 and level_only:
             assert "10%, 26%" in dialog.get_body() and "40%" not in dialog.get_body()
             assert "level search" in dialog.get_body()

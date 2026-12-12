@@ -288,7 +288,9 @@ def test_failed_sweep_reports_only_saved_steps(ready, monkeypatch, outcome):
         return
     assert len(messages) == 1 and "Possible interruption" in messages[0]
     assert "step 6 (15.00%)" in messages[0] and "Saved through step 5 (12.00%)" in messages[0]
-    assert m._ladder_verdict(m._map_rungs())[1] == "interrupted"
+    _, mark, tip = m._ladder_verdict(m._map_rungs())
+    assert mark == "interrupted"
+    assert "no row selected" in messages[0] and "no row selected" in tip
     saved = deepcopy(w.store.get("b"))
     assert level_run.map_state(saved["passport"]["FL"]["rungs"]) == (False, "interrupted")
     w._undo()
