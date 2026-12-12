@@ -255,13 +255,15 @@ stays below the header as you scroll through takes.
 5. **Choose a tab** on the **Target** card. If the tabs overflow, the menu
    lists all targets in the profile. You can inspect and delete takes
    even when the target has no output or microphone. Assign both before
-   starting a sweep. **Sweep via** shows the output assigned to this
-   position. If several outputs share it, choose one for the sweep.
+   starting a sweep. **Sweep via** shows the output for the next sweep.
+   A dash means no output is assigned. If several outputs share this
+   target, choose one for the sweep.
    Measure remembers the choice for this target until you close the
    window or change devices. Playback routing stays unchanged. Each
-   take and level map records the output used. When you change outputs,
-   you can add takes to the same target, but a new level map needs a
-   full run.
+   take and level map records the output used. The map heading
+   *FL · AUX5* means target FL was measured via AUX5. Matching names
+   appear only once. When you change outputs, you can add takes to the
+   same target, but a new level map needs a full run.
 6. **Set a Sweep Limit** using the speaker with a stop bar in **Output**.
    Music playing on the selected output keeps its EQ when you open the
    dialog. Press the handle at zero to start the 30-second countdown and
@@ -361,8 +363,9 @@ things:
 failed the knee check. Each rung is compared with the nearest lower
 rung that gives at least 2 dB of measured rise. Smaller losses can
 already be visible in the rows. If no knee is detected, the heading
-shows how far the walk got. Where a knee sits below the search's
-level, takes are recorded a 2 dB step under it. While a
+shows how far the walk got. Hover over the channel, icon or percentage
+to see why it stopped, if recorded. Where a knee sits below the
+search's level, takes are recorded a 2 dB step under it. While a
 passport gives a level, the fader shows it and cannot be dragged, as
 long as the passport was walked on the rig in the window. Walked on
 another output, with another microphone or through another capture

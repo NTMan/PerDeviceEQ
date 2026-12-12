@@ -966,6 +966,10 @@ def map_window(rungs, partial=None, pick=2, probes=None):
         def __init__(self): self.t = ""
         def get_text(self): return self.t
         def set_text(self, t): self.t = t
+    class _Status:
+        tip = None
+        def get_tooltip_text(self): return self.tip
+        def set_tooltip_text(self, t): self.tip = t
     class _Img:
         icon, tones, shown = None, set(), False
         def get_icon_name(self): return self.icon
@@ -977,6 +981,7 @@ def map_window(rungs, partial=None, pick=2, probes=None):
     class _Note(_Lbl):
         shown = False
         def set_visible(self, on): self.shown = on
+    f._ladder_status = _Status()
     f.ladder_word = _Lbl()
     f.ladder_title = _Lbl()
     f.ladder_icon = _Img()
@@ -1185,7 +1190,7 @@ def test_the_passport_card_speaks_and_shows_its_choice():
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, 700, 400)
     f._draw_ladder(None, cairo.Context(surf), 700, 400)
     assert f.ladder_title.get_text() == "FL"
-    assert f.ladder_word.get_text().startswith("no knee detected up to")
+    assert f.ladder_word.get_text().startswith("up to")
     # a slot goes back to its rung
     assert f._ladder_k(f._ladder_rows()[0][1]) == len(rungs) - 1
 
@@ -1388,6 +1393,8 @@ def test_the_heading_names_what_ended_the_walk():
     f = map_window(rungs, pick=None)
     top = round(100 * rungs[-1]["level"])
     for what, end, icon, tone in (
+            ("overlap", " -- could not confirm the lower microphone range",
+             "audio-input-microphone-symbolic", "warning"),
             ("capture", " -- the capture ran out first",
              "audio-input-microphone-symbolic", "warning"),
             ("limit", " -- stopped at the Sweep Limit",
@@ -1401,7 +1408,8 @@ def test_the_heading_names_what_ended_the_walk():
             (None, "", None, None)):
         rungs[-1]["stopped_by"] = what
         f._show_ladder_heading()
-        assert f.ladder_word.get_text() == (
+        assert f.ladder_word.get_text() == "up to %d%%" % top
+        assert f._ladder_status.get_tooltip_text() == (
             "no knee detected up to %d%%%s" % (top, end))
         assert f.ladder_icon.icon == icon
         assert f.ladder_icon.shown == (icon is not None)
@@ -1424,7 +1432,15 @@ def test_a_knee_shows_the_loudspeaker_red():
                            for i, m in enumerate(r["mag_db"])]
     f = map_window(rungs, pick=None)
     f._show_ladder_heading()
-    assert f.ladder_word.get_text().startswith("knee at")
+    knee, failed = (r["level"] for r in rungs[2:4])
+    assert f.ladder_word.get_text() == f"knee at {knee:.0%}"
+    tip = f._ladder_status.get_tooltip_text()
+    assert f"failed linearity check ({failed:.0%})" in tip
+    assert f"Measured to {rungs[-1]['level']:.0%}" in tip
+    assert "the capture ran out first" in tip
+    rungs[-1]["stopped_by"] = None
+    f._show_ladder_heading()
+    assert f._ladder_status.get_tooltip_text() == tip.splitlines()[0]
     assert (f.ladder_icon.icon, f.ladder_icon.tones,
             f.ladder_icon.shown) == ("audio-speakers-symbolic",
                                      {"error"}, True)
@@ -1432,7 +1448,7 @@ def test_a_knee_shows_the_loudspeaker_red():
         r["mag_db"] = m
     rungs[-1]["stopped_by"] = "knob"
     f._show_ladder_heading()
-    assert f.ladder_word.get_text().endswith(
+    assert f._ladder_status.get_tooltip_text().endswith(
         " -- the volume reached 100% first")
     assert (f.ladder_icon.icon, f.ladder_icon.tones) == (
         "audio-speakers-symbolic", {"success"})
@@ -1642,6 +1658,19 @@ def test_the_card_draws_no_mean_of_takes_that_do_not_count():
     _freqs, curves, _band = face(apart)
     assert np.allclose(curves[0].values, 0.0)
     assert list(ms.judge(apart)[1]) == [6]
+
+
+def test_map_heading_shows_a_distinct_output_and_keeps_the_route_in_the_tip():
+    f = map_window(map_rungs([6.0, 2.0]), pick=None)
+    f._ladder_record()["conditions"] = {"output_channel": "FL"}
+    f._show_ladder_heading()
+    assert f.ladder_title.get_text() == "FL"
+    assert f._ladder_status.get_tooltip_text().startswith("Measured via FL\n")
+    f._walk_live = True
+    f._run_output = "AUX5"
+    f._show_ladder_heading()
+    assert f.ladder_title.get_text() == "FL · AUX5"
+    assert f._ladder_status.get_tooltip_text().startswith("Measuring via AUX5\n")
 
 
 def test_a_partial_walk_cannot_mix_two_outputs():

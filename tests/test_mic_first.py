@@ -767,6 +767,64 @@ def _gain_maps(m, right=0):
     m._select_channel(0)
 
 
+def test_ladder_verdict_and_delete_stay_in_the_heading(rig, monkeypatch):
+    from gi.repository import Gtk
+    _gain_maps(rig)
+    rungs = rig._map_rungs()
+    rungs[-1]["stopped_by"] = "overlap"
+    monkeypatch.setattr(rig, "_map_rungs", lambda: rungs)
+    rig._ladder_repaint()
+    assert rig._ladder_mark == "overlap" and rig._delete_map.get_visible()
+    assert "could not confirm" in rig._ladder_status.get_tooltip_text()
+    heading = rig._delete_map.get_parent()
+
+    def bounds(child):
+        ok, rect = child.compute_bounds(heading)
+        assert ok
+        return rect
+
+    # Allow for differences in font and theme. The routing fits beside
+    # a short caption but has to wrap at the heading's minimum width.
+    narrow = heading.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+    for width in (narrow, narrow + 400):
+        height = heading.measure(Gtk.Orientation.VERTICAL, width)[0]
+        heading.allocate(width, height, -1, None)
+        trash = bounds(rig._delete_map)
+        assert trash.get_x() + trash.get_width() == pytest.approx(width)
+        assert trash.get_y() == 0
+        if width == narrow:
+            assert bounds(rig._record_link).get_y() > trash.get_y()
+        else:
+            for child in (rig.ladder_word, rig._via, rig._record_link):
+                rect = bounds(child)
+                centre = rect.get_y() + rect.get_height() / 2
+                assert abs(centre - trash.get_height() / 2) <= 1
+
+    rungs.clear()
+    rig._ladder_repaint()
+    assert not rig._ladder_status.get_tooltip_text()
+    assert not rig._delete_map.get_visible()
+
+
+def test_unassigned_target_keeps_the_map_at_the_same_height(rig):
+    from gi.repository import Gtk
+    _gain_maps(rig)
+    rig.parent.store.pin_channel("one", "FL", "FL")
+    rig._refresh_routing()
+    assert rig._via_output.get_text() == "FL"
+    heading = rig._delete_map.get_parent()
+    width = heading.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+    height = heading.measure(Gtk.Orientation.VERTICAL, width)[0]
+    rig.parent.store.pin_channel("one", "FL", None)
+    rig._refresh_routing()
+    assert rig._via_output.get_text() == "—"
+    assert not rig.play_btn.get_sensitive() and not rig.relevel_btn.get_sensitive()
+    assert heading.measure(Gtk.Orientation.VERTICAL, width)[0] == height
+    rig.parent.store.pin_channel("one", "FL", "FL")
+    rig._refresh_routing()
+    assert not rig._via.get_tooltip_text()
+
+
 def test_one_gain_mark_per_target_without_writing_the_input(rig, monkeypatch):
     m, w = rig, rig.parent
     writes = _track_writes(monkeypatch)

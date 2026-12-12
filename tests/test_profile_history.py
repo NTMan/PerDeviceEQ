@@ -1550,7 +1550,7 @@ def test_measure_groups_outputs_in_one_step_while_another_profile_plays(win):
     assert w.routing.positions == r.positions
     assert measure._selected_ch == 1
     measure._select_channel(0)
-    assert measure._via_picker.get_label() == "Choose output…"
+    assert measure._via_picker.get_label() == "Sweep via…"
     assert w.graphs["one"].count("gain = 1") == 3
     grouped = w.graphs["one"]
     _close_measure(measure)
@@ -1610,7 +1610,7 @@ def test_measure_reroutes_only_selected_outputs_and_refreshes_sweep_via(win):
     r.buttons["AUX6"].emit("clicked")
     r.quick["FL"].emit("clicked")
     assert set(r.remove_buttons) == {"AUX5", "AUX6"}
-    assert m._via_picker.get_label() == "Choose output…"
+    assert m._via_picker.get_label() == "Sweep via…"
     m.activate_action("measure.sweep-via", GLib.Variant("(sss)", ("one", "FL", "AUX6")))
     r.buttons["AUX8"].emit("clicked")
     r.quick["FR"].emit("clicked")
@@ -1632,7 +1632,8 @@ def test_measure_reroutes_only_selected_outputs_and_refreshes_sweep_via(win):
     assert m._via_output.get_text() == "AUX5" and not m._via_picker.get_visible()
     assert not m._sweep_choices
     r.remove_buttons["AUX5"].emit("clicked")
-    assert not m._mapped_targets and "under Output" in m._via_label.get_text()
+    assert not m._mapped_targets and m._via_output.get_text() == "—"
+    assert m._via_label.get_visible() and "under Output" in m._via.get_tooltip_text()
     assert m.ch_keys == ["FL"] and w.store.get("a")["channels"]["FL"]["bands"] == _bands(1)
     _close_measure(m)
     w._undo()
@@ -1654,7 +1655,8 @@ def test_sweep_via_is_local_to_the_target_and_leaves_playback_alone(win):
     before = w.graphs["one"]
     w._edit_profile(w.store.get("b"))
     m = w._measure_win
-    assert m._via_picker.get_label() == "Choose output…"
+    assert m._via_picker.get_label() == "Sweep via…"
+    assert not m._via_label.get_visible()
     menu = m._via_picker.get_menu_model()
     choices = [menu.get_item_attribute_value(i, "target", None)
                for i in range(menu.get_n_items())]
@@ -1671,6 +1673,7 @@ def test_sweep_via_is_local_to_the_target_and_leaves_playback_alone(win):
         m._start_measure(0, level)
     assert len(errors) == 2 and all("Sweep via" in error for error in errors)
     m.activate_action("measure.sweep-via", choices[1])
+    assert m._via_label.get_visible() and m._via_picker.get_label() == "AUX6"
     assert m._mapped_targets == {"FL": "AUX6", "FR": "AUX8"}
     assert m.play_btn.get_sensitive() and m.relevel_btn.get_sensitive()
     m._busy = True

@@ -631,7 +631,7 @@ class MeasureWindow(Adw.Window):
         pair_box.append(self._del_btn)      # remove, then add
         pair_box.append(self._add_btn)
         self._via = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
-        self._via_label = Gtk.Label(css_classes=["dim-label"])
+        self._via_label = Gtk.Label(label="Sweep via", css_classes=["dim-label"])
         self._via.append(self._via_label)
         self._via_output = Gtk.Label()
         self._via.append(self._via_output)
@@ -1101,29 +1101,32 @@ class MeasureWindow(Adw.Window):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         for side in ("top", "bottom", "start", "end"):
             getattr(box, "set_margin_" + side)(12)
-        # THE SAME FACE AS THE TAKES CARD BELOW: a heading, and beside
-        # it the verdict in the caption size the takes' "3/3 clean"
-        # line uses -- his ask after seeing the two one above the other
-        trow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        # Give the channel, icon and caption one tooltip target, including
+        # older maps with a measured range but no stop icon.
+        self._ladder_status = Gtk.Box(spacing=6, hexpand=True)
         self.ladder_title = Gtk.Label(xalign=0.0)
         self.ladder_title.add_css_class("heading")
-        # the verdict's icon says what the words say: nothing of its
-        # own for a screen reader to read out
         self.ladder_icon = Gtk.Image(
             accessible_role=Gtk.AccessibleRole.PRESENTATION)
         self.ladder_icon.set_visible(False)
         self._ladder_mark = None        # the LADDER_ICONS key it shows
-        self.ladder_word = Gtk.Label(xalign=0.0)
-        self.ladder_word.add_css_class("dim-label")
-        self.ladder_word.add_css_class("caption")
-        self.ladder_word.set_hexpand(True)
-        trow.append(self.ladder_title)
-        trow.append(self.ladder_icon)
-        trow.append(self.ladder_word)
-        heading = Adw.WrapBox(child_spacing=12, line_spacing=6)
-        trow.set_hexpand(True)
-        heading.append(trow)
-        heading.append(self._via)
+        self.ladder_word = Gtk.Label(xalign=0.0,
+                                      css_classes=["dim-label", "caption"])
+        # Keep the full verdict available to screen readers.
+        self._ladder_status.connect(
+            "notify::tooltip-text",
+            lambda row, _prop: self.ladder_word.update_property(
+                [Gtk.AccessibleProperty.DESCRIPTION], [row.get_tooltip_text() or ""]))
+        self._ladder_status.append(self.ladder_title)
+        self._ladder_status.append(self.ladder_icon)
+        self._ladder_status.append(self.ladder_word)
+        # On narrow windows only the routing can wrap. Keep Delete at
+        # the top trailing edge, even when it would wrap on its own.
+        heading = Gtk.Box(spacing=12)
+        routes = Adw.WrapBox(child_spacing=12, line_spacing=6, hexpand=True)
+        heading.append(routes)
+        routes.append(self._ladder_status)
+        routes.append(self._via)
         via = Gtk.Box(spacing=6)
         self._record_label = Gtk.Label(label="Record via", css_classes=["dim-label"])
         via.append(self._record_label)
@@ -1132,9 +1135,10 @@ class MeasureWindow(Adw.Window):
         via.append(Gtk.Image(icon_name="go-next-symbolic"))
         self._record_link = Gtk.Button(child=via, css_classes=["flat"])
         self._record_link.connect("clicked", self._focus_input)
-        heading.append(self._record_link)
+        routes.append(self._record_link)
         self._delete_map = Gtk.Button(icon_name="user-trash-symbolic",
                                       css_classes=["flat"], visible=False,
+                                      valign=Gtk.Align.START,
                                       tooltip_text="Delete Level Map")
         self._delete_map.connect("clicked", self._on_delete_map)
         heading.append(self._delete_map)
@@ -1404,15 +1408,22 @@ class MeasureWindow(Adw.Window):
         card -- a relayout must not chase its own tail."""
         name = self._key_of(self._selected_ch) or ""
         output = (self._ladder_record().get("conditions") or {}).get("output_channel")
-        if self._walk_live and self._walk_here():
+        walking = self._walk_live and self._walk_here()
+        if walking:
             output = self._run_output
-        if output:
+        if output and output != name:
             name += " · " + output
         if self.ladder_title.get_text() != name:
             self.ladder_title.set_text(name)
-        word, mark = self._ladder_verdict(self._map_rungs())
+        word, mark, tip = self._ladder_verdict(self._map_rungs())
         if self.ladder_word.get_text() != word:
             self.ladder_word.set_text(word)
+        # Sweep via can change without remeasuring the displayed map.
+        if output:
+            channel = ("Measuring via " if walking else "Measured via ") + output
+            tip = channel + "\n" + tip if tip else channel
+        if self._ladder_status.get_tooltip_text() != tip:
+            self._ladder_status.set_tooltip_text(tip)
         # BY THE VERDICT, NOT BY THE ICON'S NAME: a knee and a volume
         # that reached 100% share the loudspeaker and differ by colour
         if self._ladder_mark != mark:
@@ -1429,7 +1440,7 @@ class MeasureWindow(Adw.Window):
 
     def _ladder_verdict(self, rungs):
         """Report the knee, or how far the walk got without detecting one
-        and why it stopped. (words, mark): mark is a LADDER_ICONS
+        and why it stopped. (caption, mark, tooltip): mark is a LADDER_ICONS
         key -- "knee", or what ended a walk that found none -- or None
         while no end is written.
 
@@ -1441,24 +1452,35 @@ class MeasureWindow(Adw.Window):
         not known is not claimed."""
         if len(rungs) < 2:
             if rungs and rungs[-1].get("stopped_by") == "overlap":
-                return "Could not match the two microphone gains", "overlap"
+                return ("gain unverified", "overlap",
+                        "Could not match the two microphone gains")
             if rungs and rungs[-1].get("stopped_by") == "limit":
-                return "Sweep Limit reached before a second rung", "limit"
-            return "", None
+                return ("Sweep Limit", "limit",
+                        "Sweep Limit reached before a second rung")
+            return "", None, None
         ppo = ((((self.parent.store.get(self.edit_pid) or {})
                  .get("measurement", {}).get("grid") or {}).get("ppo"))
                if self.edit_pid else None)
-        knee = level_run.knee_of(rungs, ppo=ppo)
-        if knee is not None:
-            return "knee at %d%%" % round(100 * knee), "knee"
-        top = level_run.linear_top(rungs, ppo=ppo)
-        if top is None:
-            return "", None
         end = level_run.map_state(rungs)[1]
         if end not in LADDER_ENDS:
             end = None
-        words = "no knee detected up to %d%%" % round(100 * top)
-        return words + (LADDER_ENDS[end] if end else ""), end
+        knee = level_run.knee_of(rungs, ppo=ppo)
+        if knee is not None:
+            # The walk can continue past the knee. Its last rung need
+            # not be the first one that failed the linearity check.
+            failed = next(r["level"] for r in rungs if r["level"] > knee)
+            caption = "knee at %d%%" % round(100 * knee)
+            tip = (f"The knee is at {knee:.0%}, one step before the first "
+                   f"failed linearity check ({failed:.0%}).")
+            if end:
+                tip += f"\nMeasured to {rungs[-1]['level']:.0%}{LADDER_ENDS[end]}."
+            return caption, "knee", tip
+        top = level_run.linear_top(rungs, ppo=ppo)
+        if top is None:
+            return "", None, None
+        caption = "up to %d%%" % round(100 * top)
+        tip = "no knee detected " + caption + LADDER_ENDS.get(end, "")
+        return caption, end, tip
 
     def _ladder_first(self):
         """How many slots the search holds: the last probe's step."""
@@ -3548,19 +3570,24 @@ class MeasureWindow(Adw.Window):
         outputs = [out for out, pos in self.routing.positions.items()
                    if key and pos == key]
         self._via.set_visible(bool(key))
-        missing = (f"Assign {key} under Output" if key and self.routing.positions
-                   else "No output available")
-        self._via_label.set_text("Sweep via" if outputs else missing)
-        self._via_output.set_visible(len(outputs) == 1)
-        self._via_output.set_text(outputs[0] if len(outputs) == 1 else "")
+        # The header already explains how to assign a missing output.
+        # Keep Record via on the same line when switching targets.
+        hint = None
+        if key and not outputs:
+            hint = (self._output_hint(key) if self.routing.positions
+                    else "No output available")
+        self._via.set_tooltip_text(hint)
+        selected = self._mapped_targets.get(key)
+        self._via_label.set_visible(len(outputs) < 2 or bool(selected))
+        self._via_output.set_visible(len(outputs) < 2)
+        self._via_output.set_text(outputs[0] if len(outputs) == 1 else "—")
         self._via_picker.popdown()
         self._via_picker.set_visible(len(outputs) > 1)
         self._via_picker.set_sensitive(not self._busy)
         if len(outputs) < 2:
             self._via_picker.set_menu_model(None)
             return
-        selected = self._mapped_targets.get(key)
-        self._via_picker.set_label(selected or "Choose output…")
+        self._via_picker.set_label(selected or "Sweep via…")
         self._via_action.set_state(GLib.Variant(
             "(sss)", (self._sweep_device, key, selected or "")))
         menu = Gio.Menu()
