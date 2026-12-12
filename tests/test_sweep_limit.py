@@ -90,9 +90,38 @@ def rig(monkeypatch):
 
 @pytest.mark.parametrize("maximum, levels", [(.08, [.08]), (.25, [.15, .25])])
 def test_quiet_signal_never_promotes_a_failed_search(rig, maximum, levels):
-    with pytest.raises(io.RefusalError, match="No usable level"):
+    with pytest.raises(io.RefusalError, match="within the Sweep Limit"):
         lr.hunt("sink", {}, 1, limit=guard(maximum))
     assert rig.levels == levels and rig.stops == len(levels)
+
+
+@pytest.mark.parametrize("maximum", [1., .35])
+def test_search_keeps_moving_inside_the_peak_window(rig, maximum):
+    # A room sweep can clear the -11 dBFS threshold while still short
+    # of SNR. At -10.57 dBFS aiming for -10.5 moves the knob by less
+    # than 0.1 percentage point and used to abort the search.
+    x = np.pad(lr.mc.default_sweep().signal, (48000, 48000))
+    noise = np.random.default_rng(42).normal(0, .008, x.size)
+    noisy = x + noise
+    noisy /= np.max(np.abs(noisy))
+    captures = [noisy * 10 ** (p / 20) for p in (-29.93, -12.967, -10.57)]
+    captures.append(.75 * x + .02 * x**2 + .01 * noise)  # measurable H2
+    rig.capture = iter(captures).__next__
+    volume, probes = lr.hunt("sink", {}, 1, limit=guard(maximum))
+    assert [p.verdict for p in probes] == ["quiet"] * 3 + ["ok"]
+    third = .30 * 10 ** ((12.967 - 10.5) / 60)
+    fourth = min(third * lr.AUTO_RAMP_NEAR, maximum)
+    assert rig.levels == pytest.approx([.15, .30, third, fourth])
+    assert volume == pytest.approx(fourth)
+
+
+def test_replay_does_not_blame_the_limit_at_the_input_ceiling(rig):
+    old = [{"level": .461, "peak_dbfs": -2.014, "snr_db": 39.9}]
+    with pytest.raises(io.RefusalError, match="No usable level near") as error:
+        lr.hunt("sink", {}, 1, replay=old, limit=guard(1.))
+    assert "Sweep Limit" not in str(error.value)
+    assert "-2.01 dBFS" in str(error.value) and "39.90 dB" in str(error.value)
+    assert not rig.levels
 
 
 def test_room_noise_cannot_drive_the_search_up(rig):

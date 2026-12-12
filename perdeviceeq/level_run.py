@@ -288,15 +288,14 @@ class AutoLevel:
         # to want, so the ramp doubled 19% to 38% and the sweep hit
         # 0.0 dBFS. No step may predict a peak past the ceiling.
         head = AUTO_PEAK_CEIL - pk
-        # PAST the aim, not onto it: a step landing exactly on the aim
-        # leaves the probe a rounding error below it, judged quiet
-        # again, and the search asks for the same level forever.
-        want = (AUTO_PEAK_FLOOR + AUTO_PEAK_BAND + 0.5) - pk
-        if want > 0.0:
-            db = min(step_db, want, head)
+        # Cross the peak threshold with half a dB to spare. Once
+        # inside the window only SNR or THD can still be holding us
+        # back. Chasing the leftover fraction of that half dB can
+        # yield a step too small for the search to play.
+        threshold = AUTO_PEAK_FLOOR + AUTO_PEAK_BAND
+        if pk < threshold:
+            db = min(step_db, threshold + 0.5 - pk, head)
         else:
-            # already past the aim and still not accepted: creep,
-            # because whatever is refusing is not the level
             db = min(creep_db, head)
         return v * 10.0 ** (db / 60.0) if db > 0.0 else v
 
@@ -2236,31 +2235,42 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
     first = 1
     for r in replay or []:
         v = float(r["level"])
+        peak_db = float(r["peak_dbfs"])
+        snr = r.get("snr_db")
         if limit is not None:
             limit.check(v)
-            if r.get("snr_db") is None or not r["snr_db"] >= MIN_SWEEP_RISE_DB:
+            if snr is None or not snr >= MIN_SWEEP_RISE_DB:
                 raise RefusalError("A saved probe has no clear signal. "
                                    "Restart the level search from the beginning.")
-        ctl.observe(v, float(r["peak_dbfs"]), r.get("snr_db"),
-                    bool(r.get("clipped")), r.get("thd_bound"),
-                    r.get("margin_db"))
+        ctl.observe(v, peak_db, snr, bool(r.get("clipped")),
+                    r.get("thd_bound"), r.get("margin_db"))
         first += 1
 
-    def next_probe(v):
+    def next_probe(v, peak, snr):
         nv = ctl.next_volume(v)
         if limit is not None:
             nv = min(nv, limit.maximum)
-            if abs(nv - v) < 1e-3 and ctl.ok is None:
-                raise RefusalError("No usable level within the Sweep Limit. "
-                                   "Check the output and microphone.")
-        return nv
+        if abs(nv - v) >= 1e-3:
+            return nv
+        if limit is None or ctl.ok is not None:
+            return None
+        # The input ceiling and a tight bracket can also stop the
+        # search well below the user's output limit.
+        if nv == limit.maximum:
+            raise RefusalError("No usable level within the Sweep Limit. "
+                               "Check the output and microphone.")
+        snr_text = "unknown" if snr is None else f"{snr:.2f} dB"
+        raise RefusalError(
+            f"No usable level near {100 * v:.1f}% "
+            f"(input peak {peak:.2f} dBFS, SNR {snr_text}). "
+            "Check the microphone level and background noise.")
 
-    if replay:
+    if first > 1:
         # the record may already hold the answer; then nothing plays
         if ctl.settled():
             return _clamp(ctl.ok[0]), []
-        nv = next_probe(v)
-        if abs(nv - v) < 1e-3:            # nowhere left to go
+        nv = next_probe(v, peak_db, snr)
+        if nv is None:
             return _clamp(ctl.ok[0] if ctl.ok is not None else v), []
         v = nv
     outdir = tempfile.mkdtemp(prefix="pdeq-level-")
@@ -2340,8 +2350,8 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
 
             if ctl.settled():
                 return _clamp(ctl.ok[0]), probes
-            nv = next_probe(v)
-            if abs(nv - v) < 1e-3:            # nowhere left to go
+            nv = next_probe(v, peak_db, snr)
+            if nv is None:
                 break
             v = nv
     finally:
