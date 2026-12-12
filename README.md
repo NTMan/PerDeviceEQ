@@ -356,6 +356,8 @@ things:
   6 dB each, then up to 2 dB each. With adaptive input gain the ladder
   can exceed twelve rungs. Each gain change adds a repeat at the same
   output level. The two sweeps share one row marked *pair*.
+  The last step to the Sweep Limit can be shorter. If two levels round
+  to the same percentage, the map shows decimals to tell them apart.
   The loudest rung appears at the top. Each row shows the difference
   from the rung below after subtracting the overall rise. A flat line
   means the shape of the response held.

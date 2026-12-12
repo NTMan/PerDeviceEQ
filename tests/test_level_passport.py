@@ -299,6 +299,33 @@ def test_only_a_known_change_of_sweep_output_invalidates_the_level():
     assert mw.MeasureWindow._passport_drift(w, prof) == {}
 
 
+def test_sweep_status_counts_the_probes_and_kept_rungs(monkeypatch):
+    w = _walker([])
+    w._run_target, w._run_col = "FR", 1
+    w._run_gain_kind = "software"
+    w._run_limit = types.SimpleNamespace(maximum=.76)
+    w._walk_probes = [{"step": i} for i in range(1, 5)]
+    w._walk_keep = 20
+    w._walk_old = [{"level": i / 30} for i in range(1, 23)]
+    w._walk_map = mw.MeasureWindow._walk_map.__get__(w)
+    messages = []
+    w._post_status = messages.append
+    w._ladder_announce = lambda *a: None
+
+    def walk(*args, on_level, **kwargs):
+        on_level(.7550138068896523, 1)
+        on_level(.7550138068896523, "overlap")
+        on_level(.76, 2)
+        return []
+
+    monkeypatch.setattr(mw, "GLib", _Idle)
+    monkeypatch.setattr(level_run, "headroom_map", walk)
+    mw.MeasureWindow._hunt_level(w)
+    assert "75.5%" in messages[0] and "(step 25)" in messages[0]
+    assert "lower microphone gain" in messages[1]
+    assert "76%" in messages[2] and "(step 26)" in messages[2]
+
+
 def test_debug_raw_keeps_the_refused_probe_and_repeated_rung(monkeypatch, tmp_path):
     """Run the real capture writer, with only the hardware replaced."""
     import numpy as np

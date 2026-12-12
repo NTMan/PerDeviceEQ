@@ -874,7 +874,7 @@ def test_the_base_rung_has_to_be_heard_itself():
 
 
 MAP_METHODS = ("_map_rungs", "_arm_walk", "_map_steps", "_ladder_probes",
-               "_ladder_rows", "_draw_ladder", "_ladder_record",
+               "_ladder_labels", "_ladder_rows", "_draw_ladder", "_ladder_record",
                "_ladder_first", "_ladder_k", "_pick_rung", "_pick_step",
                "_on_ladder_pick", "_map_output_changed", "_ladder_verdict",
                "_show_ladder_heading", "_key_of", "_wrapped",
@@ -1154,6 +1154,30 @@ def test_the_passport_canvas_draws_every_row_it_has():
     # nothing at all is a sentence, not an error
     g = map_window([])
     g._draw_ladder(None, cairo.Context(surf), 700, 400)
+
+
+def test_last_short_step_to_the_sweep_limit_has_a_distinct_label():
+    rungs = map_rungs([2, 2, .17])
+    for r, level in zip(rungs, [.6476, .6992, .755, .76]):
+        r["level"] = level
+    rungs[-1]["stopped_by"] = "limit"
+    f = map_window(rungs, pick=None)
+    rows = f._ladder_rows()
+    assert [r[4] for r in rows] == ["76% (4)", "75.5% (3)", "70% (2)", "65% (1) pair"]
+    assert [r[2] for r in rows] == [.76, .755, .6992, .6476]
+    f = map_window(rungs[:-1], pick=None)
+    f._map_announce = (.76, "playing")
+    assert [r[4] for r in f._ladder_rows()[:2]] == ["76%", "75.5% (3)"]
+
+
+def test_search_and_map_use_their_own_precision_and_preserve_repeats():
+    rungs = map_rungs([6])
+    rungs[-1]["level"] = .1897
+    probes = [{"level": v, "step": i} for i, v in enumerate([.1897, .1898, .1898], 1)]
+    f = map_window(rungs, probes=probes, pick=None)
+    f._map_announce = (.1896508937, "overlap")
+    assert [r[4] for r in f._ladder_rows()] == [
+        "19%", "12% (4) pair", "(3) 18.98%", "(2) 18.98%", "(1) 18.97%"]
 
 
 def test_overlap_occupies_one_row_and_old_maps_label_the_same_pair():

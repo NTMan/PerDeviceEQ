@@ -971,7 +971,8 @@ class MeasureWindow(Adw.Window):
         # they stay on the canvas as what they are -- records.
         self._walk_replay = (level_run.probes_before(shown, st)
                              if st is not None else [])
-        self._walk_probes = list(self._walk_replay)
+        # A rebuild keeps the original search and its step numbers.
+        self._walk_probes = list(shown if keep is not None else self._walk_replay)
         self._walk_settled = None
         # A FRESH SEARCH STARTS WITH AN EMPTY BAND. Until its first
         # probe lands the canvas used to fall back to the record and
@@ -1190,6 +1191,26 @@ class MeasureWindow(Adw.Window):
             return list(live or [])
         return list(self._ladder_record().get("probes") or [])
 
+    @staticmethod
+    def _ladder_labels(records, *extra_levels):
+        """Use the passport's precision only where whole percentages collide."""
+        levels = [float(r.get("level") or 0) for r in records]
+        levels.extend(v for v in extra_levels if v is not None)
+        groups = {}
+        for level in levels:
+            # Announcements carry the unrounded request. A repeat at the
+            # same recorded level must not count as a different setting.
+            value = round(level, 4)
+            groups.setdefault(round(100 * value), {})[level] = value
+        labels = {}
+        for percent, group in groups.items():
+            precise = len(set(group.values())) > 1
+            for level, value in group.items():
+                number = (f"{100 * value:.2f}".rstrip("0").rstrip(".")
+                          if precise else str(percent))
+                labels[level] = number + "%"
+        return labels
+
     def _ladder_rows(self):
         """Every row of the canvas, top to bottom, as
         (kind, slot, level, row, label, note). kind is "rung", "probe"
@@ -1203,12 +1224,20 @@ class MeasureWindow(Adw.Window):
         steps = (self._map_steps(rungs) if len(rungs) >= 2
                  else [[None] * len(r.get("mag_db") or []) for r in rungs])
         first = max((int(p.get("step") or 0) for p in probes), default=0)
+        here = self._walk_here()
+        ann = getattr(self, "_map_announce", None) if here else None
+        searching = here and getattr(self, "_walk_phase", None) == "search"
+        # Include the cap before playing the penultimate rung so its
+        # label need not change when the final short step is announced.
+        limit = getattr(self, "_run_limit", None) if here and self._walk_live else None
+        labels = self._ladder_labels(rungs, ann[0] if ann and not searching else None,
+                                     limit.maximum if limit else None)
         out = []
         for k in range(len(rungs) - 1, -1, -1):
             r = rungs[k]
             slot = first + k + 1
             row = steps[k] if k < len(steps) else None
-            label = "%d%% (%d)" % (round(100 * r["level"]), slot)
+            label = "%s (%d)" % (labels[r["level"]], slot)
             if k == 0:
                 # THE BASE ROW IS THE PAIR. It has no step below it to
                 # be read against, so it drew nothing and its shelf
@@ -1226,17 +1255,13 @@ class MeasureWindow(Adw.Window):
                 # Older maps put the accepted offset only on the next rung.
                 label += " pair"
             out.append(("rung", slot, float(r["level"]), row, label, None))
-        here = self._walk_here()
-        ann = getattr(self, "_map_announce", None) if here else None
-        searching = here and getattr(self, "_walk_phase", None) == "search"
         if ann is not None and not searching:
             lv, what = ann
             if what == "overlap":
                 # A rebuild can repeat a *kept* rung on the new range.
                 # Replace that row for the duration of its second sweep.
                 out = [item for item in out if round(item[2], 4) != round(lv, 4)]
-            row = ("announce", None, float(lv), None,
-                   "%d%%" % round(100 * lv),
+            row = ("announce", None, float(lv), None, labels[lv],
                    what if isinstance(what, str) else "playing")
             at = 0
             while at < len(out) and out[at][2] > lv:
@@ -1260,11 +1285,12 @@ class MeasureWindow(Adw.Window):
         by_step = sorted(probes, key=lambda p: int(p.get("step") or 0))
         read = dict(zip((int(p.get("step") or 0) for p in by_step),
                         self._map_steps(by_step)))
+        labels = self._ladder_labels(probes, ann[0] if ann and searching else None)
         for p in reversed(probes):
             lv = float(p.get("level") or 0.0)
             step = int(p.get("step") or 0)
             out.append(("probe", step, lv, read.get(step),
-                        "(%d) %d%%" % (step, round(100 * lv)),
+                        "(%d) %s" % (step, labels[lv]),
                         p.get("verdict")))
         if ann is not None and searching:
             # THE SEARCH'S ANNOUNCE LIVES BELOW THE RULE, among the
@@ -1272,8 +1298,7 @@ class MeasureWindow(Adw.Window):
             # and was drawn as one, in the graph's band, with the old
             # probes sitting untouched underneath it
             lv, what = ann
-            row = ("announce", None, float(lv), None,
-                   "%d%%" % round(100 * lv),
+            row = ("announce", None, float(lv), None, labels[lv],
                    what if isinstance(what, str) else "playing")
             at = n_up
             while at < len(out) and out[at][2] > lv:
@@ -1356,7 +1381,15 @@ class MeasureWindow(Adw.Window):
             cr.stroke()
             cr.set_source_rgba(0.35, 0.35, 0.35, 0.3 if gone else 0.95)
             cr.move_to(4, mid + 3.5)
-            cr.show_text(label)
+            # A fractional level with a pair marker can exceed the gutter.
+            width = cr.text_extents(label).x_advance
+            if width > ml - 6:
+                cr.save()
+                cr.set_font_size(10 * (ml - 6) / width)
+                cr.show_text(label)
+                cr.restore()
+            else:
+                cr.show_text(label)
             if kind == "announce":
                 cr.set_source_rgba(0.20, 0.45, 0.85, 0.9)
                 cr.set_dash([4.0, 3.0])
@@ -1464,21 +1497,22 @@ class MeasureWindow(Adw.Window):
         end = level_run.map_state(rungs)[1]
         if end not in LADDER_ENDS:
             end = None
+        labels = self._ladder_labels(rungs)
         knee = level_run.knee_of(rungs, ppo=ppo)
         if knee is not None:
             # The walk can continue past the knee. Its last rung need
             # not be the first one that failed the linearity check.
             failed = next(r["level"] for r in rungs if r["level"] > knee)
-            caption = "knee at %d%%" % round(100 * knee)
-            tip = (f"The knee is at {knee:.0%}, one step before the first "
-                   f"failed linearity check ({failed:.0%}).")
+            caption = "knee at " + labels[knee]
+            tip = (f"The knee is at {labels[knee]}, one step before the first "
+                   f"failed linearity check ({labels[failed]}).")
             if end:
-                tip += f"\nMeasured to {rungs[-1]['level']:.0%}{LADDER_ENDS[end]}."
+                tip += f"\nMeasured to {labels[rungs[-1]['level']]}{LADDER_ENDS[end]}."
             return caption, "knee", tip
         top = level_run.linear_top(rungs, ppo=ppo)
         if top is None:
             return "", None, None
-        caption = "up to %d%%" % round(100 * top)
+        caption = "up to " + labels[top]
         tip = "no knee detected " + caption + LADDER_ENDS.get(end, "")
         return caption, end, tip
 
@@ -5658,10 +5692,11 @@ class MeasureWindow(Adw.Window):
             read as a stutter, or as one step played twice at two
             different volumes, which is what he saw.
             """
+            cap = self._run_limit.maximum if self._run_limit else None
+            label = MeasureWindow._ladder_labels((), v, cap)[v]
             self._post_status(
-                "%s: about to sweep at %d%%  (%s)"
-                % (self._run_target, round(100 * v),
-                   WHY.get(step, "step %s" % step)))
+                "%s: about to sweep at %s  (%s)"
+                % (self._run_target, label, WHY.get(step, "step %s" % step)))
             GLib.idle_add(self._ladder_announce, float(v), step)
 
         def said(p):
@@ -5779,6 +5814,14 @@ class MeasureWindow(Adw.Window):
             changed = True  # a write may land even if readback fails
             self._assert_capture_gain(value)
 
+        # headroom_map numbers only the new rungs. The canvas counts
+        # search probes and kept rungs too. Repeats have named phases.
+        probes = getattr(self, "_walk_probes", None) or []
+        first = max((int(p.get("step") or 0) for p in probes), default=0) + len(have or [])
+
+        def announce(v, step):
+            about_to(v, first + step if isinstance(step, int) else step)
+
         try:
             rungs = level_run.headroom_map(
                 self.session.sink, self.session.source,
@@ -5789,7 +5832,7 @@ class MeasureWindow(Adw.Window):
                 pre_silence=self.session.cfg.pre_silence,
                 post_silence=self.session.cfg.post_silence,
                 play_map=self.session._channel_map(self._run_target),
-                on_level=lambda v, i: about_to(v, i),
+                on_level=announce,
                 on_step=lambda rows: GLib.idle_add(self._map_live, rows),
                 have=have, limit=self._run_limit, raw_path=raw_path,
                 set_gain=set_gain if initial else None,
