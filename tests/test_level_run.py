@@ -382,13 +382,11 @@ def test_the_level_is_announced_before_the_sweep(monkeypatch, tmp_path):
                         lambda: FakeBack())
     monkeypatch.setattr(level_run, "write_sweep_files",
                         lambda *a, **k: str(tmp_path / "s.wav"))
-    # NOT SILENCE: a capture at the digital floor now ends the walk,
-    # because a microphone that hears nothing is not in the path and
-    # no volume fixes that. This court is about the ORDER of the
-    # announcement, so it hands back something audible.
+    # A quiet, identifiable response keeps the search running.
+    rec = np.pad(mc.default_sweep().signal * .01, (48000, 48000))
     monkeypatch.setattr(
         level_run, "run_take",
-        lambda *a, **k: (np.full((48000, 1), 0.01), {}))
+        lambda *a, **k: (rec[:, None], {}))
 
     level_run.hunt({"name": "s"}, {"name": "m"}, 1, sink_name="s",
                    on_level=lambda v, step: seen.append((round(v, 4),

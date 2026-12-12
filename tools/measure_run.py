@@ -113,7 +113,7 @@ def measure(a):
                       % (100 * p.volume, p.phase, p.peak_dbfs, p.step))
             vol, probes = level_run.hunt(
                 ses.sink, ses.source, cfg.channels,
-                sink_name=ses.sink_ident["name"],
+                sink_name=ses.sink_ident["name"], analyze=a.channel,
                 sweep=ses.sweep, freqs=ses.freqs,
                 pre_silence=cfg.pre_silence,
                 post_silence=cfg.post_silence, on_probe=said)

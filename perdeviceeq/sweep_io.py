@@ -199,18 +199,20 @@ def check_sink_identity(sink, dump):
 
 
 def require_complete_sweep(take, chan, sweep):
-    """Do not fit or climb on a truncated or interrupted sweep."""
+    """Reject a truncated or interrupted sweep and return the aligned audio."""
     start = round(take.delay_ms * sweep.fs / 1000)
     end = start + sweep.n_samples
     if end > len(chan):
         raise RefusalError("The recording ended before the sweep finished. "
                            "Check the output latency.")
-    score, pos = mc.sweep_gap_score(chan[start:end], sweep.fs)
+    active = chan[start:end]
+    score, pos = mc.sweep_gap_score(active, sweep.fs)
     if score >= mc.SWEEP_GAP_DB:
         raise RefusalError("Possible interruption %.3f s into the sweep "
                            "(%.3f s into the recording). "
                            "Check the audio path and retry."
                            % (pos / sweep.fs, (start + pos) / sweep.fs))
+    return active
 
 
 def props_param(obj):

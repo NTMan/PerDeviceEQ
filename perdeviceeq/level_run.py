@@ -34,6 +34,7 @@ from .sweep_io import (MeasureCancelled, MeasureError, RefusalError, require_com
                        run_take, write_sweep_files)
 
 MIN_SWEEP_RISE_DB = 3.0         # veto a walk at the background level
+MIN_SWEEP_MATCHES = 4           # allow band-limited outputs
 AUTO_RAMP = 2.0                 # coarse step while nothing is bracketed
 AUTO_RAMP_NEAR = 1.12           # ~3 dB, once the margin says the
                                 # crossing is close: doubling the CUBIC
@@ -2140,6 +2141,8 @@ def _play_rung(back, name, sink, source, wav, duration, channels,
     Shared by the search and the headroom map so a rung means the
     same thing in both.
     """
+    if not 0 <= analyze < channels:
+        raise RefusalError("The selected microphone channel is unavailable.")
     if limit is not None:
         limit.check(v)
     back.moratorium_begin(name, v, mute_others=True)
@@ -2150,21 +2153,22 @@ def _play_rung(back, name, sink, source, wav, duration, channels,
                                limit=limit, level=v)
     finally:
         back.moratorium_end()
-    chan = np.asarray(data)[:, min(analyze, data.shape[1] - 1)]
+    if analyze >= data.shape[1]:
+        raise RefusalError("The selected microphone channel was not recorded.")
+    chan = np.asarray(data)[:, analyze]
     peak = float(np.max(np.abs(chan))) if chan.size else 0.0
     peak_db = 20.0 * math.log10(peak) if peak > 0 else -120.0
     got = mc.analyze_take(chan, sweep, freqs)
     if limit is not None and limit.is_set():
         raise MeasureCancelled()
-    # A non-silent input can be room noise alone. Before an automatic
-    # walk can ask for more, require a 3 dB rise over the pre-roll
-    # in the sweep window. This test alone cannot identify the emitter.
-    if got.snr_db is not None and got.snr_db >= MIN_SWEEP_RISE_DB:
-        require_complete_sweep(got, chan, sweep)
-    elif limit is not None:
+    if got.snr_db is None or not got.snr_db >= MIN_SWEEP_RISE_DB:
         # Without a clear onset the peak can be anywhere in the noise.
         raise _NoSweepRise("No clear rise above background noise. "
                            "Check Sweep via and the microphone.")
+    active = require_complete_sweep(got, chan, sweep)
+    if mc.sweep_matches(active, sweep) < MIN_SWEEP_MATCHES:
+        raise _NoSweepRise("The microphone picked up sound but could not "
+                           "identify the sweep. Check the output and microphone.")
     return chan, peak_db, peak >= 0.999, got
 
 

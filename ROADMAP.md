@@ -119,7 +119,8 @@ listener, headroom that never lies.
     repeats and rebuilds. Ordinary takes check links as fresh snapshots
     arrive. Stop reaches the player during a level walk.
   - Measure rejects truncated sweeps and short, deep dropouts. Automatic
-    sweeps need a rise of at least 3 dB over the background. A failed
+    sweeps must rise at least 3 dB above the background and follow
+    the emitted frequency over time on the selected input. A failed
     search leaves the working level alone.
   - A level map can lower analogue input gain within the Sweep Limit.
     One repeat at unchanged output measures the gain difference. The
@@ -186,8 +187,9 @@ listener, headroom that never lies.
 - Verify the limit on hardware with a dummy load. Check stepped
   controls, delayed volume changes and loss of the device mid-sweep.
   The last PipeWire reading before playback cannot catch later changes.
-- Identify the sweep in the recording before going louder. A rise
-  above the background alone can come from an unrelated sound.
+- Check sweep recognition with a subwoofer and in a noisy room.
+  Check impulse alignment on band-limited responses. A sweep leaking
+  from the wrong earpiece can still pass the frequency check.
 - Test dropout detection on room recordings, especially at low
   frequencies where reflections and background noise can mask a gap.
 - Compare the bare sweep with normal playback after EQ and preamp,

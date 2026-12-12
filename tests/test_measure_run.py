@@ -386,7 +386,10 @@ def test_capture_glitch_probe_runs_against_shims(tmp_path):
 # --- the CLI runs the search BEFORE its takes -------------------------
 
 def test_auto_level_starts_quiet_and_lands_in_window(tmp_path):
-    proc, out, state = run_measure(tmp_path, ["--auto-level"])
+    # The search and the take must both use the selected column.
+    proc, out, state = run_measure(
+        tmp_path, ["--auto-level", "--channels", "2", "--channel", "1"],
+        env_extra={"PDE_SHIM_NAN_CH": "0", "PDE_SHIM_NAN_COUNT": "5000"})
     assert proc.returncode == 0, proc.stderr
     r = json.loads(out.read_text())
     auto = r["levels"]["auto_level"]
@@ -403,12 +406,24 @@ def test_auto_level_starts_quiet_and_lands_in_window(tmp_path):
     assert log[0]["cubic"] == pytest.approx(level_run.AUTO_START_VOLUME, abs=1e-3)
     assert log[-1]["cubic"] == pytest.approx(0.30, abs=1e-3)   # last = restore
 
-def test_auto_level_converges_on_a_nonlinear_gain(tmp_path):
-    # a BT-like law so steep near the top that the target window is only
-    # reached ABOVE the explore ceiling (Mikhail's Liberty 5): the soft
-    # ceiling must lift and the run converge, not stall at the ceiling
+
+def test_auto_level_refuses_to_climb_out_of_the_noise(tmp_path):
+    # At 15% the ninth-power law puts the signal well below the noise.
     proc, out, state = run_measure(tmp_path, ["--auto-level"],
-                                   env_extra={"PDE_SHIM_GAIN_EXP": "9"})
+                                  env_extra={"PDE_SHIM_GAIN_EXP": "9"})
+    assert proc.returncode == 2, proc.stderr
+    assert "background noise" in proc.stderr
+    assert not out.exists()
+    assert (state / "rec-counter").read_text().strip() == "1"
+
+
+def test_auto_level_converges_on_a_nonlinear_gain(tmp_path):
+    # A flat chain with a fourth-power law needs more than 80% to
+    # reach -12 dBFS, but still gives a clear response at 15%.
+    chain = tmp_path / "flat.json"
+    chain.write_text("[]")
+    proc, out, state = run_measure(tmp_path, ["--auto-level"], env_extra={
+        "PDE_SHIM_GAIN_EXP": "4", "PDE_SHIM_CHAIN": str(chain)})
     assert proc.returncode == 0, proc.stderr
     r = json.loads(out.read_text())
     assert r["levels"]["auto_level"]["in_window"] is True

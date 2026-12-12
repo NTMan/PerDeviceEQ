@@ -102,6 +102,65 @@ def test_room_noise_cannot_drive_the_search_up(rig):
     assert rig.levels == [.15] and rig.stops == 1
 
 
+def _burst():
+    # The rise test alone sees about +25 dB over the lead-in.
+    sw = lr.mc.default_sweep()
+    rng = np.random.default_rng(0)
+    x = rng.normal(0, .0001, 6 * sw.fs)
+    x[2*sw.fs:2*sw.fs + sw.n_samples] += .002 * rng.normal(size=sw.n_samples)
+    return x
+
+
+def test_a_loud_burst_does_not_count_as_a_probe(rig):
+    rig.capture = _burst
+    probes = []
+    with pytest.raises(io.RefusalError, match="identify the sweep"):
+        lr.hunt("sink", {}, 1, limit=guard(.8), on_probe=probes.append)
+    assert not probes and rig.levels == [.15] and rig.stops == 1
+
+
+def test_scatter_repeat_must_also_contain_the_sweep(rig):
+    rec = np.pad(lr.mc.default_sweep().signal * .01, (48000, 48000))
+    rig.capture = iter([rec, _burst()]).__next__
+    with pytest.raises(io.RefusalError, match="identify the sweep"):
+        lr.headroom_map("sink", {}, 1, .1, limit=guard(.25))
+    assert rig.levels == [.1, .1] and rig.stops == 2
+
+
+def test_unavailable_capture_column_cannot_fall_back_to_another(rig):
+    with pytest.raises(io.RefusalError, match="unavailable"):
+        lr.hunt("sink", {}, 1, analyze=1, limit=guard())
+    assert not rig.levels
+    # The rig returns one column even if two were requested.
+    with pytest.raises(io.RefusalError, match="was not recorded"):
+        lr.hunt("sink", {}, 2, analyze=1, limit=guard())
+    assert rig.levels == [.15] and rig.stops == 1
+
+
+def test_weak_inverted_sweep_above_background_is_usable(rig):
+    sw = lr.mc.default_sweep()
+    rng = np.random.default_rng(1)
+    x = rng.normal(.01, .0001, 6 * sw.fs)
+    x[2*sw.fs:2*sw.fs + sw.n_samples] -= .0003 * sw.signal
+    rig.capture = lambda: x
+    # Just over the 3 dB gate. A second request is allowed.
+    with pytest.raises(io.RefusalError, match="No usable level"):
+        lr.hunt("sink", {}, 1, limit=guard(.25))
+    assert rig.levels == [.15, .25] and rig.stops == 2
+
+
+@pytest.mark.parametrize("fs", [44100, 48000, 96000])
+def test_sweep_follows_the_emitted_signal(fs):
+    sw = lr.mc.default_sweep(fs)
+    assert lr.mc.sweep_matches(sw.signal, sw) >= lr.MIN_SWEEP_MATCHES
+    assert lr.mc.sweep_matches(sw.signal[::-1], sw) < lr.MIN_SWEEP_MATCHES
+    # A stationary tone can coincide with several windows in a narrow sweep.
+    sub = lr.mc.generate_sweep(fs=fs, f_start=40, f_end=120)
+    tone = np.sin(2*np.pi * 70 * np.arange(sub.n_samples) / fs)
+    assert lr.mc.sweep_matches(tone, sub) < lr.MIN_SWEEP_MATCHES
+    assert lr.mc.sweep_matches(sub.signal, sub) >= lr.MIN_SWEEP_MATCHES
+
+
 def test_replay_does_not_authorise_a_saved_louder_probe_or_seating(rig):
     old = [{"level": .25001, "peak_dbfs": -9., "snr_db": 60.}]
     with pytest.raises(io.RefusalError):

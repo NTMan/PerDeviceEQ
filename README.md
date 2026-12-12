@@ -301,6 +301,12 @@ stays below the header as you scroll through takes.
    tells the fit which frequencies to trust. Every take is saved the
    moment it completes, and the trash can on a take removes it.
 
+During level search and mapping, Measure checks that the recording rises
+at least 3 dB above the background and follows the sweep at several
+frequencies. A weak signal can stop the run. A sweep leaking from the
+other earpiece can still pass. Check **Sweep via** and **Record via**
+before starting.
+
 If Measure detects a short, deep dropout, it stops the run and discards
 that sweep. The message gives the approximate time from the start of
 the sweep and from the start of the recording. Very short clicks and

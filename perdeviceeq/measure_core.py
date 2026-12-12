@@ -324,6 +324,48 @@ def estimate_snr(recording, peak_index, sweep, guard_ms=50.0,
     return snr, sig_db, noise_db
 
 
+def sweep_matches(active, sweep):
+    """Count windows following the excitation in an aligned recording.
+
+    Check every 5% of the sweep after the first 10% (about half an
+    octave apart for 20 Hz to 20 kHz). Project onto both quadratures
+    of the local chirp so phase shifts do not cancel the match.
+    A fixed tone can coincide briefly. A burst can raise the RMS
+    throughout the sweep without following its frequency at all.
+    """
+    fs, n = sweep.fs, sweep.n_samples
+    if len(active) != n:
+        return 0
+    rate = sweep.sweep_rate_l
+    hits = 0
+    low, high = 0., math.inf
+    for i in range(2, 20):
+        mid = i * n // 20
+        freq = sweep.f_start * math.exp(mid / (fs * rate))
+        # About six periods. Keep the windows disjoint and short
+        # enough to tolerate room reflections and clock drift.
+        half = min(n // 40, round(fs * min(.05, max(.0075, 3 / freq))))
+        if half <= 0 or 2 * half * freq < 3 * fs:
+            continue
+        left, right = mid - half, mid + half
+        y = active[left:right]
+        y = y - y.mean()
+        power = y @ y
+        t = np.arange(left, right) / fs
+        phase = 2 * np.pi * sweep.f_start * rate * np.expm1(t / rate)
+        # A matched sinusoid puts about N² A² / 4 in this projection
+        # and N A² / 2 in the window. Require a fifth of its energy.
+        match = y @ np.exp(1j * phase)
+        if 2 * abs(match)**2 > .2 * len(y) * power:
+            hits += 1
+            # A narrow custom sweep can keep a fixed tone in several
+            # successive windows. Count only if no single frequency
+            # fits all matches within one bin of each window.
+            width = fs / len(y)
+            low, high = max(low, freq - width), min(high, freq + width)
+    return hits if low > high else 0
+
+
 def sweep_gap_score(active, fs):
     """Strongest short interruption in an aligned mono sweep.
 
