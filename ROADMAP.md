@@ -135,6 +135,8 @@ listener, headroom that never lies.
   - The playback fader updates when Taste changes. Grey marks levels
     beyond the map. Red shows a shortfall and turns striped where
     the map ends. Without a map the fader has no extra marks.
+    The line under the graph reports the largest shortfall, its
+    frequency and the separate affected bands.
   - The correction, the taste and the preamp are separate filter graphs
     on a node (hook protocol 5): a change of the taste or the preamp is
     one write, and every device that is playing hears it as the hand
@@ -208,8 +210,9 @@ listener, headroom that never lies.
   after a failed overlap. Lower gain cannot rule out capsule overload.
 - Establish an independent drive reference for uniform compression.
   A loss shared by all bands disappears from the relative comparison.
-- Check Floor advice against the actual high-pass response and Auto
-  Preamp. A loss in the treble should never suggest cutting the bass.
+- Before suggesting a Floor setting, predict the change in bass loss
+  with the actual high-pass filters and Auto Preamp. Check for new
+  losses elsewhere when Auto raises the level.
 - A first search probe has no neighbour to draw a difference against.
   Decide whether to repeat it or use the mirror rule. Judge the mirror
   mark on the iLoud when a step shows an event.

@@ -1857,6 +1857,12 @@ def test_volume_keeps_the_graphs_loss_above_the_last_rung(win, monkeypatch):
     assert start[0] == "loss" and start[1] == pytest.approx(.515, abs=.001)
     assert start[2] == .656
     assert overlap == ("both", .656, 1.)
+    assert w.view.advice.get_visible() and w.view._headroom
+
+    w.sinks[0]["gain"] = None
+    w._sync_loss()
+    assert w.view._loss is None and w.view._headroom is None
+    assert not w.view.advice.get_visible()
 
 
 def test_target_redo_never_discards_unconfirmed_measurements(win):

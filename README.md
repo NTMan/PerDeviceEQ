@@ -40,8 +40,8 @@ nothing — lives in [TRUST.md](TRUST.md).
   the level it measures at and records where the rig stops delivering
   what the correction asks of it. The volume strip shades the part of
   the knob it cannot follow, the curve turns red there and calls itself
-  *what you hear*, and a line says what floor would stop asking. Every
-  take also stores its harmonics and its own noise floor.
+  *what you hear*. A line shows the largest shortfall and its frequency.
+  Every take also stores its harmonics and its own noise floor.
 - **Per output device.** Each output, together with the port it plays
   through — built-in speakers, HDMI, a specific Bluetooth headset (by MAC)
   in Headphones and in Handsfree, a card's line out and its headphone
@@ -387,8 +387,9 @@ What the editor does with that map:
   red at the affected frequencies and becomes *what you hear*. Beyond
   the last measured level for a frequency it keeps the last known loss.
 * **Marks under the graph** show the thirds of an octave involved.
-* **A line under them** says how far past the rig this is and the floor
-  that would stop asking for it.
+* **A line under them** shows the largest shortfall and its frequency.
+  It lists up to three affected bands, or gives their count if there
+  are more. For bass loss, move Floor and watch how the curve changes.
 
 All of that is read at the level the rig actually RECEIVES, which is
 not the knob: the correction, its preamp, the floor and the taste layer

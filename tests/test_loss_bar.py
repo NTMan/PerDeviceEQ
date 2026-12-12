@@ -49,3 +49,26 @@ def test_a_loss_under_half_a_readable_step_paints_nothing():
     assert float(np.max(d[fq > 200.0])) == 0.0
     assert 2.5 < float(np.median(d[fq < 80.0])) < 3.5
     assert level_run.WORTH_A_LINE_DB == 0.5 * level_run.MIN_READABLE_STEP
+
+
+def test_loss_line_preserves_the_gaps_and_locates_the_peak():
+    w = _window([])
+    f = mc.log_grid()
+    loss = np.zeros(len(f))
+    loss[(f >= 1800) & (f <= 5000)] = 1.5
+    loss[np.argmin(abs(f - 3200))] = 2.94
+    loss[(f >= 12700) & (f <= 14400)] = 1.1
+    loss[-2:] = 1.8
+    line = gui.EqWindow._loss_advice(w, loss.tolist())
+    assert line == ("Shortfall up to 2.9 dB at 3.2 kHz · "
+                    "1.8–5 kHz, 12.7–14.4 kHz, 19.9–20 kHz")
+
+
+def test_loss_line_does_not_span_unmeasured_bins_or_prescribe_a_floor():
+    w = _window([])
+    advice = gui.EqWindow._loss_advice
+    assert advice(w, [None, .04, np.nan, np.inf]) is None
+    loss = [level_run.WORTH_A_LINE_DB, None, 2., np.inf, .04]
+    assert advice(w, loss) == "Shortfall up to 2.0 dB at 20.3 Hz · 20 Hz, 20.3 Hz"
+    assert advice(w, [.04, 1.]) == "Shortfall up to 1.0 dB at 20.1 Hz"
+    assert advice(w, [1., 0.] * 4) == "Shortfall up to 1.0 dB at 20 Hz · 4 affected bands"

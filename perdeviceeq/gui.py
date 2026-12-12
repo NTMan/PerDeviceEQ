@@ -92,6 +92,12 @@ def _resid_addr(fgd, des, bl, cap):
     e = e - e.mean()
     return float(f[int(_np.argmax(_np.abs(e)))])
 
+
+def _shortfall(db):
+    """One threshold for the volume strip, graph marks and text."""
+    return np.isfinite(db) & (db >= level_run.WORTH_A_LINE_DB)
+
+
 def _fmt_hz(f):
     """20, 512.5, 8.1k -- the plaque's band endpoints."""
     if f >= 1000:
@@ -591,11 +597,10 @@ class EqWindow(Adw.ApplicationWindow):
         n = len(a)
         freqs = np.array([lo * 2.0 ** (i / ppo) for i in range(n)])
         w = max(1, int(round(ppo / 3.0)))
-        floor = level_run.WORTH_A_LINE_DB
         cubes = []
         for k in range(0, n, w):
             seg = a[k:k + w]
-            hit = np.isfinite(seg) & (seg >= floor)
+            hit = _shortfall(seg)
             if not hit.any():
                 continue
             cubes.append((float(freqs[k]),
@@ -655,6 +660,8 @@ class EqWindow(Adw.ApplicationWindow):
             self._loss_vol = None
             self.level_strip.set_state(None)
             self.view.set_loss(None)
+            self.view.set_headroom()
+            self.view.set_advice()
             return
         if self.level_strip.holding():
             # Notifications only arrive on changes. Revisit a different
@@ -690,12 +697,16 @@ class EqWindow(Adw.ApplicationWindow):
         if adj is None:
             with np.errstate(all="ignore"):
                 adj = self._delivered_db(freqs)
-        if self._loss_advice(self._loss_at(1.0, adj)) is None:
+
+        def short_at(v):
+            return _shortfall(np.asarray(self._loss_at(v, adj), float)).any()
+
+        if not short_at(1.0):
             return None
         lo, hi = 0.0, 1.0
         for _ in range(10):
             mid = 0.5 * (lo + hi)
-            if self._loss_advice(self._loss_at(mid, adj)) is None:
+            if not short_at(mid):
                 lo = mid
             else:
                 hi = mid
@@ -755,45 +766,35 @@ class EqWindow(Adw.ApplicationWindow):
         self.view.set_advice(self._loss_advice(loss))
 
     def _loss_advice(self, loss):
-        """One line: how far past the rig this is, and the floor that
-        would fix it without giving up level.
-
-        BOTH NUMBERS COME OUT OF THE MAP, and neither is new work. How
-        far past is the worst loss on the curve. Where to cut is the
-        TOP of the band the loss lives in -- everything below it is
-        being asked for and not delivered, so a floor there stops
-        asking without touching anything the rig can still do.
-
-        Checked against his ear on the iLoud: the map put the loss in
-        40-92 Hz, he tried a floor at 60 Hz, and the noise went. The
-        top of the band is what the arithmetic offers, which is the
-        same neighbourhood he found by hand.
-        """
+        """Show separate shortfalls at this level. Their upper edges
+        say nothing about where a high-pass filter would help."""
         if not loss:
             return None
-        a = np.array([np.nan if x is None else float(x) for x in loss],
-                     float)
-        # AND IT HAS TO BE WORTH SAYING. A deficit can clear the
-        # scatter and still be nothing: his Tanchjim reads a few
-        # hundredths of a decibel around 35 Hz, which is a true
-        # measurement and an absurd sentence -- "short by up to
-        # 0.0 dB". Half a readable step is the smallest thing worth a
-        # line, and it is not a taste: below it two sweeps of one rig
-        # are already closer together than the claim.
-        bad = np.isfinite(a) & (a >= level_run.WORTH_A_LINE_DB)
-        if not bad.any():
+        db = np.asarray(loss, float)
+        bad = np.flatnonzero(_shortfall(db))
+        if not len(bad):
             return None
         grid = ((self.store.get(self.current_pid) or {})
-                .get("measurement") or {}).get("grid") or {}
+                .get("measurement") or {}).get("grid")
         if not grid:
             return None
         lo, ppo = float(grid["f_lo"]), float(grid["ppo"])
-        freqs = np.array([lo * 2.0 ** (i / ppo) for i in range(len(a))])
-        f_lo, f_hi = float(freqs[bad][0]), float(freqs[bad][-1])
-        return ("%s-%s Hz is short by up to %.1f dB; a floor at %s "
-                "asks for none of it"
-                % (_fmt_hz(f_lo), _fmt_hz(f_hi), float(np.nanmax(a)),
-                   _fmt_hz(f_hi)))
+
+        def span(first, last):
+            a, b = lo * 2 ** (first / ppo), lo * 2 ** (last / ppo)
+            scale, unit = (1000., " kHz") if a >= 1000 else (1., " Hz")
+            left, right = ("%g" % round(f / scale, 1) for f in (a, b))
+            return (left if left == right else left + "–" + right) + unit
+
+        peak = bad[db[bad].argmax()]
+        text = "Shortfall up to %.1f dB at %s" % (db[peak], span(peak, peak))
+        if len(bad) == 1:
+            return text
+        bands = np.split(bad, np.flatnonzero(np.diff(bad) > 1) + 1)
+        if len(bands) > 3:
+            # Keep the line short on a noisy map. The graph shows them all.
+            return text + " · %d affected bands" % len(bands)
+        return text + " · " + ", ".join(span(b[0], b[-1]) for b in bands)
 
     def _delivered_db(self, freqs, preamp=None):
         """What the correction adds at each frequency, in dB.

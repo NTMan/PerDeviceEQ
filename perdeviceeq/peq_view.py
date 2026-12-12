@@ -170,12 +170,7 @@ class PeqView(Gtk.Box):
         self.protect_strip.add_controller(pdrag)
         self.append(self.protect_strip)
 
-        # WHAT TO DO ABOUT IT, in one line under the strip. The strip
-        # and the curve say WHERE a rig runs out and HOW MUCH; a
-        # listener still has to decide what to do, and the two things
-        # worth knowing -- how far past this is, and the floor that
-        # would stop asking for it -- both come straight out of the
-        # map. It stays hidden while there is nothing to say.
+        # Peak shortfall and affected bands at the current volume.
         self.advice = Gtk.Label(xalign=0.0)
         self.advice.add_css_class("dim-label")
         self.advice.add_css_class("caption")
@@ -297,7 +292,7 @@ class PeqView(Gtk.Box):
     _CUBE_GAP = 1
 
     def set_advice(self, text=None):
-        """One line of what to do, or nothing."""
+        """Hide the line when the map has no shortfall to report."""
         self.advice.set_text(text or "")
         self.advice.set_visible(bool(text))
 
