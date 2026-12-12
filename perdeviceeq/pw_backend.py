@@ -1472,6 +1472,14 @@ def gain_of_node(o):
     return cubic, kind
 
 
+def capture_gain_of_node(o, routes, column):
+    """The recorded column and its control, from one capture snapshot."""
+    levels = _column_gains(o, routes)
+    if not 0 <= column < len(levels):
+        return None
+    return levels[column], fader_kind(routes, gain_of_node(o))
+
+
 def _column_gains(o, routes):
     """Every capture column's gain as a cubic, in the node's order.
 

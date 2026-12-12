@@ -210,14 +210,9 @@ class TakeRecord:
                               # 1.0 when the device does the volume
     noise_dbfs: object = None  # core pre-sweep noise-floor estimate
     capture_channel: object = None  # analyze column (which mic saw it)
-    capture_gain: object = None  # (cubic, "hardware"/"software"/None)
-                                 # of the capture column at sweep time:
-                                 # what the caller put on it, or the
-                                 # graph's reading for a caller that
-                                 # put nothing. Two takes measured at
-                                 # different input gains are not
-                                 # comparable, and the passport must
-                                 # be able to say so
+    # Capture column at sweep time. [cubic, "analog"/"attenuator"/"software"].
+    # Older records may have "hardware" or no kind at all.
+    capture_gain: object = None
     created_utc: object = None      # ISO 8601 UTC acceptance time
     h2_db: object = None            # harmonic confession, core axes
     h3_db: object = None
@@ -648,19 +643,7 @@ class MeasureSession:
                 "WARNING: mic source device.api is %r; measurement "
                 "mics are expected on USB/ALSA"
                 % src_p.get("device.api"))
-        self.source_ident = node_ident(self.source)
-        # which JACK the card is listening on: one node, several
-        # ports, and a passport must not be ambiguous about it
-        self.source_ident["route"] = pw_backend.active_input_route(
-            self.source_ident["name"], dump)
-        # and the same fact as an IDENTITY, which is what a rig is
-        # stored under. A CM106 answers to one node name on its
-        # microphone socket and its line socket, so a coupler's
-        # calibration and its working point were handed to whatever
-        # was plugged in beside it. Taken off this dump, already in
-        # hand here.
-        self.source_ident["key"] = pw_backend.device_key(
-            self.source_ident["name"], "Input", dump)
+        self._read_input(dump)
         self._read_outputs(dump)
 
         v0, raw0, muted = sink_volume_state(dump, self.sink["id"])
@@ -840,6 +823,15 @@ class MeasureSession:
             return self.output_keys.index(output)
         return output
 
+    def _read_input(self, dump):
+        # The CM106 mic and line jacks share a node. Read the jack's
+        # name, device key and gain from the same set of input routes.
+        self.source_ident = node_ident(self.source)
+        name = self.source_ident["name"]
+        self._input_routes = pw_backend.input_routes(name, dump)
+        self.source_ident["route"] = pw_backend.active_port(self._input_routes)
+        self.source_ident["key"] = pw_backend.key_from_routes(name, self._input_routes)
+
     def _read_outputs(self, dump):
         # These two lists can use different names for the same wire.
         # On the M62 the user chooses an AUX, pw-play may need e.g. SL.
@@ -891,19 +883,7 @@ class MeasureSession:
                 "capture device %r failed to open: it is not in "
                 "the graph" % cfg.source)
         self.sink_ident = check_sink_identity(self.sink, dump)
-        self.source_ident = node_ident(self.source)
-        # which JACK the card is listening on: one node, several
-        # ports, and a passport must not be ambiguous about it
-        self.source_ident["route"] = pw_backend.active_input_route(
-            self.source_ident["name"], dump)
-        # and the same fact as an IDENTITY, which is what a rig is
-        # stored under. A CM106 answers to one node name on its
-        # microphone socket and its line socket, so a coupler's
-        # calibration and its working point were handed to whatever
-        # was plugged in beside it. Taken off this dump, already in
-        # hand here.
-        self.source_ident["key"] = pw_backend.device_key(
-            self.source_ident["name"], "Input", dump)
+        self._read_input(dump)
         self._read_outputs(dump)
         return self._playback(channel, dump)
 
@@ -966,7 +946,8 @@ class MeasureSession:
         # neither once two differ. A caller that set nothing -- the
         # command line -- leaves the session to read the graph.
         self._gain_now = (list(capture_gain) if capture_gain
-                          else pw_backend.gain_of_node(self.source))
+                          else pw_backend.capture_gain_of_node(
+                              self.source, self._input_routes, a))
         self._pending = None                # a new sweep supersedes it
         self._cancel.clear()                # fresh; cancel() sets it to abort
         raw_path = (os.path.join(self.outdir,

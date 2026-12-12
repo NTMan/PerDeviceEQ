@@ -292,7 +292,21 @@ def test_a_take_records_the_gain_its_caller_put_on(shim_state, tmp_path):
         told = ses.take(0, capture_gain=[0.42, "hardware"])
         read = ses.take(0)
     assert told.take.capture_gain == [0.42, "hardware"]
-    assert tuple(read.take.capture_gain) == (1.0, None)
+    assert tuple(read.take.capture_gain) == (1.0, "software")
+
+
+def test_cli_take_uses_the_recorded_column_on_the_active_route(shim_state, tmp_path,
+                                                             monkeypatch):
+    ses = ms.MeasureSession(make_cfg(tmp_path, channels=2))
+    with ses:
+        # The shim's node reports unity. The jack has separate gains.
+        routes = [dict(name="line", description="Line", active=True,
+                       hw_volume=True, volume_base=.25, channel_volumes=[1., .125])]
+        monkeypatch.setattr(ms.pw_backend, "input_routes", lambda name, dump: routes)
+        rec = ses.take(0, analyze=1).take
+    assert tuple(rec.capture_gain) == (.5, "analog")
+    assert ses.source_ident["route"] == "Line"
+    assert ses.source_ident["key"] == "test_source#line"
 
 
 # --- Stop: the sweep is interruptible ------------------------------------

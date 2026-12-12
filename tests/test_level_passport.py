@@ -52,7 +52,7 @@ def _walker(saved):
     # what the pre-flight put on the two columns for this run: 10% and
     # 50%, which no average of the two is
     w._run_gains = [0.1, 0.5]
-    w._gain_kind = "hardware"
+    w._run_gain_kind = "analog"
     w._run_gain = lambda col: mw.MeasureWindow._run_gain(w, col)
     w._commit_name = lambda: None
     w._source_name = lambda: None
@@ -160,7 +160,7 @@ def test_a_walk_records_the_gain_of_the_column_that_heard_it(monkeypatch):
                           % (said,))
     assert len(fr["rungs"]) >= 2
     assert [r["capture_gain"] for r in fr["rungs"]] == \
-        [[0.5, "hardware"]] * len(fr["rungs"])
+        [[0.5, "analog"]] * len(fr["rungs"])
 
 
 def test_the_search_records_the_column_that_hears_it(monkeypatch):
@@ -177,7 +177,7 @@ def test_the_search_records_the_column_that_hears_it(monkeypatch):
     w._walk_replay = None
     w._run_target, w._run_col = "FR", 1
     mw.MeasureWindow._hunt_level(w)
-    assert asked == [[0.5, "hardware"]]
+    assert asked == [[0.5, "analog"]]
 
 
 def test_a_column_the_pre_flight_put_nothing_on_claims_nothing():

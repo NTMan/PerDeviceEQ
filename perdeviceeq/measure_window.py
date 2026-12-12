@@ -668,6 +668,7 @@ class MeasureWindow(Adw.Window):
         # what the pre-flight put on each capture column for the run
         # under way, or None (_assert_capture_gain)
         self._run_gains = None
+        self._run_gain_kind = None
         self.relevel_btn = self._pult_btn(
             "pde-level-symbolic", RELEVEL_TIP, self._on_relevel)
         self.relevel_btn.set_halign(Gtk.Align.CENTER)
@@ -1800,9 +1801,9 @@ class MeasureWindow(Adw.Window):
             parts.append("Swept via " + take["output_channel"])
         g = take.get("capture_gain") or None
         if g and g[0] is not None:
-            parts.append("input gain %d%%%s"
-                         % (round(float(g[0]) * 100.0),
-                            " (%s)" % g[1] if g[1] else ""))
+            kind = g[1] if len(g) > 1 else None
+            parts.append("input gain %d%%%s" % (
+                round(float(g[0]) * 100.0), " (%s)" % kind if kind else ""))
         sha = take.get("cal_sha")
         if sha:
             e = (m.get("cal_library") or {}).get(sha) or {}
@@ -4701,7 +4702,6 @@ class MeasureWindow(Adw.Window):
             # denial is worse than none, because the fields that still
             # work look authoritative.
             self._fader_kind = None
-            self._gain_kind = None
             self._gain_ok = False
             self._gain_seeded = None
             row.set_sensitive(False)
@@ -4721,7 +4721,6 @@ class MeasureWindow(Adw.Window):
         # rig sits.
         self._fader_kind = pw_backend.fader_kind(src.get("routes"),
                                                  src.get("gain"))
-        self._gain_kind = kind
         self._gain_ok = self._fader_kind == "analog"
         # IT RESTS WHILE A RUN IS ON -- a take, a level walk, a ladder.
         # A take and a walk are measured at what the pre-flight put on
@@ -4794,6 +4793,7 @@ class MeasureWindow(Adw.Window):
         after a write. A successful pw-cli exit alone proves nothing.
         """
         self._run_gains = None
+        self._run_gain_kind = None
         name = self._run_source["name"]
         col = self._run_col
         changing_range = target is not None
@@ -4808,15 +4808,17 @@ class MeasureWindow(Adw.Window):
             if src is None:
                 raise sweep_io.MeasureError("The measurement input changed. Check the microphone.")
             levels = src.get("gains") or []
+            kind = pw_backend.fader_kind(src.get("routes"), src.get("gain"))
             if changing_range:
                 route = src.get("route") or {}
                 if (src["id"] != self._run_source.get("id")
-                        or pw_backend.fader_kind(src.get("routes"), src.get("gain")) != "analog"
+                        or kind != "analog"
                         or col >= len(levels)
                         or (len(levels) > 1 and not route.get("channel_volumes"))):
                     raise sweep_io.MeasureError("The analogue microphone gain is unavailable.")
             if col < len(levels) and _same_gain(levels[col], target):
                 self._run_gains = list(levels)
+                self._run_gain_kind = kind
                 return
             if attempt == 0:
                 try:
@@ -4842,14 +4844,13 @@ class MeasureWindow(Adw.Window):
 
         The COLUMN's number, not the node's average a take used to
         record, which is true of neither column once two differ. The
-        kind is the one the window shows for this input -- the node's,
-        read as a take reads it.
+        active route in that same readback identifies the control even
+        at 100%, where the node's multipliers are both at unity.
         """
         gains = self._run_gains or []
         if not 0 <= col < len(gains):
             return None
-        return [round(float(gains[col]), 4),
-                getattr(self, "_gain_kind", None)]
+        return [round(float(gains[col]), 4), self._run_gain_kind]
 
     # ---- the working gain, found rather than guessed -----------------
     #
@@ -5717,7 +5718,7 @@ class MeasureWindow(Adw.Window):
         # to name the same wire
         col = self._run_col
         initial = None
-        if self._run_limit is not None and getattr(self, "_fader_kind", None) == "analog":
+        if self._run_limit is not None and self._run_gain_kind == "analog":
             route = next((r for r in self._run_source.get("routes", []) if r.get("active")), {})
             if len(self._run_gains or []) == 1 or route.get("channel_volumes"):
                 initial = self._run_gain(col)

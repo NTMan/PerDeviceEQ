@@ -88,3 +88,18 @@ def test_twin_models_are_told_apart_by_serial():
 
 def test_the_plain_native_case_stays_headerless():
     assert _group("8603052", EARS) is None
+
+
+@pytest.mark.parametrize("gain, label", [
+    ([1., "analog"], "100% (analog)"),
+    ([1., "attenuator"], "100% (attenuator)"),
+    ([1., "software"], "100% (software)"),
+    ([.42, "hardware"], "42% (hardware)"),
+    ([1., None], "100%"),
+    ([1.], "100%"),
+])
+def test_gain_tip_uses_the_saved_input(monkeypatch, gain, label):
+    take = PROFILE["measurement"]["takes"][0]
+    monkeypatch.setitem(take, "capture_gain", gain)
+    _, tip = mw.MeasureWindow._take_passport(_stub("", UMIK), "FL", _Rec())
+    assert "input gain " + label in tip.split(" · ")

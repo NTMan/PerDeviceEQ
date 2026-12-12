@@ -35,7 +35,6 @@ def _window(routes):
     w._take_gain = 0.3
     w.mic_col = 0
     w._gain_set = {}
-    w._gain_kind = "hardware"
     w._run_gains = None
     for name in ("_column_cubics", "_write_gain"):
         setattr(w, name, getattr(M, name).__get__(w))
@@ -60,7 +59,7 @@ def test_the_pre_flight_keeps_what_it_put_on_every_column(monkeypatch):
     wrote = []
     monkeypatch.setattr(pw_backend, "set_route_volumes",
                         lambda route, want: wrote.append(list(want)))
-    w = _window(ROUTE)
+    w = _window([dict(ROUTE[0], hw_volume=True, volume_base=.25)])
     w.mic_col = 1  # the editor moved after the press
     _readback(monkeypatch, w, [0.3, 0.5])
     M._assert_capture_gain(w)
@@ -68,8 +67,8 @@ def test_the_pre_flight_keeps_what_it_put_on_every_column(monkeypatch):
     assert w._run_gains == [0.3, 0.5], (
         "the pre-flight kept %r of the %r it put on"
         % (w._run_gains, wrote[0]))
-    assert w._run_gain(0) == [0.3, "hardware"]
-    assert w._run_gain(1) == [0.5, "hardware"]
+    assert w._run_gain(0) == [0.3, "analog"]
+    assert w._run_gain(1) == [0.5, "analog"]
 
 
 def test_a_node_volume_puts_one_number_on_every_column(monkeypatch):
@@ -82,6 +81,23 @@ def test_a_node_volume_puts_one_number_on_every_column(monkeypatch):
     assert wrote == [(41, 0.3)]
     assert w._run_gains == [0.3, 0.3], (
         "the pre-flight kept %r of the 0.3 it put on" % (w._run_gains,))
+
+
+@pytest.mark.parametrize("hardware, base, expected", [
+    (True, .25, "analog"), (True, 1., "attenuator"), (False, 1., "software"),
+])
+def test_unity_gain_uses_the_confirmed_route(monkeypatch, hardware, base, expected):
+    w = _window([])
+    w._take_gain = 1.
+    w._fader_kind = "software"  # the previous UI snapshot
+    route = dict(ROUTE[0], hw_volume=hardware, volume_base=base)
+    src = dict(w._run_source, gains=[1., 1.], gain=(1., None),
+               routes=[dict(route, active=False, hw_volume=not hardware), route])
+    readings = iter([[src]])
+    monkeypatch.setattr(pw_backend, "list_capture_entries", lambda: next(readings))
+    M._assert_capture_gain(w)
+    w._fader_kind = None  # a later update cannot change the run
+    assert w._run_gain(0) == [1., expected]
 
 
 def test_a_failed_write_claims_nothing(monkeypatch):
@@ -120,7 +136,7 @@ def test_a_take_is_told_the_gain_of_the_column_that_hears_it(monkeypatch):
     w = types.SimpleNamespace(
         ch_keys=["FL", "FR"],
         _run_limit=None, _run_target="FR", _run_col=1, _stop_asked=False, _level_only=False, _take_level=0.2,
-        _run_gains=[0.1, 0.5], _gain_kind="hardware",
+        _run_gains=[0.1, 0.5], _run_gain_kind="analog",
         _assert_entry_route=lambda: None,
         _assert_capture_gain=lambda: None,
         _measure_done=lambda result: None,
@@ -129,7 +145,7 @@ def test_a_take_is_told_the_gain_of_the_column_that_hears_it(monkeypatch):
     w._run_gain = lambda col: M._run_gain(w, col)
     w._key_of = lambda ch: M._key_of(w, ch)
     M._measure_worker(w)
-    assert told == [[0.5, "hardware"]], (
+    assert told == [[0.5, "analog"]], (
         "the take was told %r, the pre-flight put column 1 at 50%%"
         % told)
 
@@ -174,7 +190,8 @@ def test_adaptive_readback_preserves_the_other_column_on_restore_after_stop(monk
 def test_map_restores_initial_gain_even_if_the_range_write_fails(monkeypatch, cancel):
     w = _window(ROUTE)
     w._run_gains = [.1, .5]
-    w._fader_kind = "analog"
+    w._run_gain_kind = "analog"
+    w._fader_kind = "software"  # stale UI state must not override the confirmed route
     w._run_target = "FL"
     w._run_limit = object()
     w._map_live = lambda rows: None

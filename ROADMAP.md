@@ -100,8 +100,9 @@ listener, headroom that never lies.
     the node when necessary. Writes run in order and carry all columns.
     Before a take or a level walk, Measure checks the Record via input,
     corrects its gain if needed and refuses to play if it cannot verify
-    the setting. Each take, probe and rung records the gain set for
-    its capture column.
+    the setting. Each take, probe and rung records the gain and type
+    of control for its capture column. The take tooltip shows the
+    type even at 100%.
   - The selected target marks the input gain used by its level search
     on the Record via input. Click the mark to restore that gain.
     Moving away from it frees the sweep level. Returning to it restores
@@ -207,9 +208,6 @@ listener, headroom that never lies.
   A loss shared by all bands disappears from the relative comparison.
 - Check Floor advice against the actual high-pass response and Auto
   Preamp. A loss in the treble should never suggest cutting the bass.
-- Record the active Route's gain kind (analog, attenuator or software)
-  on the take and use it in the tooltip, including at 100%. The input
-  fader already uses this distinction.
 - A first search probe has no neighbour to draw a difference against.
   Decide whether to repeat it or use the mirror rule. Judge the mirror
   mark on the iLoud when a step shows an event.
