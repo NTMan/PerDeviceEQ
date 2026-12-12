@@ -297,3 +297,47 @@ def test_only_a_known_change_of_sweep_output_invalidates_the_level():
     assert mw.MeasureWindow._passport_drift(w, prof) == {"FL": {"output"}}
     w._mapped_targets["FL"] = "AUX6"
     assert mw.MeasureWindow._passport_drift(w, prof) == {}
+
+
+def test_debug_raw_keeps_the_refused_probe_and_repeated_rung(monkeypatch, tmp_path):
+    """Run the real capture writer, with only the hardware replaced."""
+    import numpy as np
+    import soundfile as sf
+    from perdeviceeq import sweep_io
+
+    w = _walker([])
+    w._run_target, w._run_col = "FR", 1
+    w._post_status = w._ladder_announce = lambda *a: None
+    w.session.outdir = tmp_path
+    w.session.sink = {"name": "sink", "id": 20}
+    w.session.source = {"id": 21}
+    assert mw._walk_raw_path(w.session, "FR") is None
+    assert not list(tmp_path.iterdir())
+    w.session.cfg.raw_capture_dump = True
+    sweep = level_run.mc.default_sweep()
+    chan = np.pad(sweep.signal * .01, (48000, 48000))
+    data = np.column_stack((chan, np.zeros_like(chan))).astype("float32")
+    back = types.SimpleNamespace(moratorium_begin=lambda *a, **k: None,
+                                 moratorium_end=lambda: None,
+                                 play=lambda *a, **k: types.SimpleNamespace(poll=lambda: 0))
+    cap = types.SimpleNamespace(wait_frames=lambda *a, **k: None,
+                                data=lambda: data, stop=lambda: None)
+    monkeypatch.setattr(level_run.pw_backend, "backend", lambda: back)
+    monkeypatch.setattr(sweep_io, "CaptureStream", lambda *a: cap)
+    monkeypatch.setattr(sweep_io, "CAPTURE_LEAD_S", 0)
+    monkeypatch.setattr(mw, "GLib", _Idle)
+
+    with pytest.raises(sweep_io.RefusalError):
+        mw.MeasureWindow._hunt_level(w)
+    first, = (tmp_path / "walk01-FR").glob("001-search-*.wav")
+    assert sf.info(first).subtype == "FLOAT"
+    np.testing.assert_array_equal(sf.read(first)[0], data)
+
+    data[:, 1] = chan
+    w._walk_keep, w._walk_old = 0, [{"level": .12}]
+    w._walk_map = mw.MeasureWindow._walk_map.__get__(w)
+    monkeypatch.setattr(level_run, "MAP_MAX_RUNGS", 1)
+    mw.MeasureWindow._hunt_level(w)
+    assert first.is_file()
+    assert sorted(p.name for p in (tmp_path / "walk02-FR").iterdir()) == [
+        "001-rung-0.12.wav", "002-scatter-0.12.wav"]

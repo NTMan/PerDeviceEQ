@@ -628,6 +628,16 @@ at write time, and those peaks are the whole point of the audit. Real
 captures (including copyrighted material) belong in `tests/fixtures-local/`
 (gitignored), never in the repository.
 
+### Debugging a level search
+
+Start the app with `env PDEQ_DEBUG_RAW=/tmp/pdeq ./per-device-eq.py`.
+Each session keeps ordinary takes (`raw01.wav`, …) and a separate folder
+for each level run. In `walk01-FR/001-search-0.15.wav`, the first probe
+played at 15%. The sequence continues through map steps (`rung`), base
+repeats (`scatter`), gain changes (`overlap`) and seating checks (`seating`).
+The app writes all recorded channels before analysis, so a rejected
+sweep remains available. A retry gets a new folder.
+
 ### Tests
 
 ```

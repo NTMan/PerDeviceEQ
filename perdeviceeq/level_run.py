@@ -1350,7 +1350,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                  on_step=None,
                  stop_peak_dbfs=AUTO_PEAK_CEIL, step_db=MAP_STEP_DB,
                  max_rungs=None, have=None, gain_of=None,
-                 limit=None, set_gain=None):
+                 limit=None, set_gain=None, raw_path=None):
     """Climb from the level the search settled at, keeping what each
     rung bought -- the map of where this rig stops answering.
 
@@ -1420,9 +1420,10 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             # final fractional step to the limit. Repeats are not rungs.
             max_rungs = max(max_rungs, 1 + math.ceil(travel_db / MAP_TOP_STEP_DB))
 
-    def play_at(at):
+    def play_at(at, kind="rung"):
         return _play_rung(back, name, sink, source, wav, duration, channels,
-                          sweep, freqs, analyze, at, play_map, limit)
+                          sweep, freqs, analyze, at, play_map, limit,
+                          **_capture_args(raw_path, kind, at))
 
     def match_range(row, peak, at, lower):
         nonlocal offset
@@ -1437,7 +1438,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
         if on_level is not None:
             on_level(at, "overlap")
         try:
-            _, new_peak, clipped, new = play_at(at)
+            _, new_peak, clipped, new = play_at(at, "overlap")
         except _NoSweepRise:
             return None
         if (clipped or new.snr_db is None or not np.isfinite(new.snr_db)
@@ -1525,7 +1526,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                 return []
             if on_level is not None:
                 on_level(v, "seating")
-            _, replay_peak, replay_clipped, again = play_at(v)
+            _, replay_peak, replay_clipped, again = play_at(v, "seating")
             if replay_clipped:
                 raise RefusalError("The seating check clipped. Check microphone gain.")
             if use_overlap and (again.snr_db is None or not np.isfinite(again.snr_db)
@@ -1591,7 +1592,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                     break
                 if on_level is not None:
                     on_level(v, "scatter")
-                repeat, repeat_peak, repeat_clipped, again = play_at(v)
+                repeat, repeat_peak, repeat_clipped, again = play_at(v, "scatter")
                 if repeat_clipped:
                     raise RefusalError("The base repeat clipped. Check microphone gain.")
                 # Both sweeps saw the same output. Budget the next
@@ -2156,8 +2157,12 @@ def _rung_response(chan, sweep, freqs, limit):
         return checked(peak)
 
 
+def _capture_args(raw_path, kind, level):
+    return {} if raw_path is None else {"raw_dump_path": raw_path(kind, level)}
+
+
 def _play_rung(back, name, sink, source, wav, duration, channels,
-               sweep, freqs, analyze, v, play_map, limit=None):
+               sweep, freqs, analyze, v, play_map, limit=None, raw_dump_path=None):
     """One sweep at volume `v`: claim, play, release, analyse.
 
     Shared by the search and the headroom map so a rung means the
@@ -2170,7 +2175,7 @@ def _play_rung(back, name, sink, source, wav, duration, channels,
     back.moratorium_begin(name, v, mute_others=True)
     try:
         data, _info = run_take(sink, source, wav, duration, channels,
-                               sweep.fs, verify=False,
+                               sweep.fs, verify=False, raw_dump_path=raw_dump_path,
                                channel_map=play_map, cancel=limit,
                                limit=limit, level=v)
     finally:
@@ -2190,7 +2195,7 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
          post_silence=mc.DEFAULT_POST_SILENCE, play_map=None,
          on_probe=None, on_level=None, should_stop=None,
          start=AUTO_START_VOLUME, max_adjust=AUTO_MAX_ADJUST,
-         replay=None, gain_of=None, limit=None):
+         replay=None, gain_of=None, limit=None, raw_path=None):
     """Sweep at rising levels until the rig can see under the device.
 
     Returns (volume, probes). The volume is the walk's whole product;
@@ -2302,7 +2307,8 @@ def hunt(sink, source, channels, sink_name=None, analyze=0,
             # two are not the same thing in this codebase
             chan, peak_db, clipped, got = _play_rung(
                 back, name, sink, source, wav, duration, channels,
-                sweep, freqs, analyze, v, play_map, limit)
+                sweep, freqs, analyze, v, play_map, limit,
+                **_capture_args(raw_path, "search", v))
             pct = bound = margin = None
             if not clipped:
                 at = mb.thd_at(freqs, got.thd_db, got.thd_noise_db)

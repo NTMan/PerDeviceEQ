@@ -13,6 +13,7 @@ back with GLib.idle_add, the same pattern meter.py uses for capture.
 """
 from collections import deque
 from dataclasses import replace
+from itertools import count
 import math
 import os
 import re
@@ -108,6 +109,27 @@ RELEVEL_TIP = ("Measure the playback level now: the search, then the "
                "level map. No takes are recorded.")
 LADDER_SPAN_DB = 2.0   # a shelf shows this much either way; beyond it
                        # a line is pinned to the shelf's edge
+
+
+def _walk_raw_path(session, target):
+    """Number actual captures, including repeats and rejected probes.
+    A retry may share the same session directory after a refusal.
+    """
+    if not getattr(session.cfg, "raw_capture_dump", False):
+        return None
+    channel = re.sub(r"[^\w.+-]+", "_", target)
+    for walk in count(1):
+        folder = os.path.join(session.outdir, f"walk{walk:02d}-{channel}")
+        try:
+            os.mkdir(folder)
+            break
+        except FileExistsError:
+            continue
+    seq = count(1)
+
+    def path(kind, level):
+        return os.path.join(folder, f"{next(seq):03d}-{kind}-{float(level)}.wav")
+    return path
 
 
 def _ctrl_down(gesture):
@@ -5637,6 +5659,7 @@ class MeasureWindow(Adw.Window):
         # sweeps on ground already walked -- and worse, it MOVES the
         # level, so the rungs kept and the rungs added would be about
         # two different settings of the knob.
+        raw_path = _walk_raw_path(self.session, self._run_target)
         keep = getattr(self, "_walk_keep", None)
         if keep is not None:
             old = getattr(self, "_walk_old", None) or []
@@ -5651,7 +5674,7 @@ class MeasureWindow(Adw.Window):
                 # already in the map; spending six sweeps to find it
                 # again is the full cycle he asked to be rid of.
                 return self._walk_map(
-                    about_to, min(r["level"] for r in old), None)
+                    about_to, min(r["level"] for r in old), None, raw_path)
             if got:
                 # AND IT IS STEPPED LIKE THE WALK IT CONTINUES,
                 # without being told how: coarse or fine is decided by
@@ -5662,7 +5685,7 @@ class MeasureWindow(Adw.Window):
                 # top, one read from the map -- and both were answering
                 # a question that a count does not raise.
                 keep_top = max(r["level"] for r in got)
-                return self._walk_map(about_to, keep_top, got)
+                return self._walk_map(about_to, keep_top, got, raw_path)
         replay = list(getattr(self, "_walk_replay", None) or [])
         self._walk_probes = list(replay)
         self._walk_phase = "search"
@@ -5676,7 +5699,7 @@ class MeasureWindow(Adw.Window):
             pre_silence=self.session.cfg.pre_silence,
             post_silence=self.session.cfg.post_silence,
             play_map=self.session._channel_map(self._run_target),
-            on_probe=said, on_level=about_to,
+            on_probe=said, on_level=about_to, raw_path=raw_path,
             should_stop=lambda: self._stop_asked,
             replay=replay, limit=self._run_limit,
             gain_of=lambda: self._run_gain(col))
@@ -5700,12 +5723,12 @@ class MeasureWindow(Adw.Window):
         if self._stop_asked:
             return None, None, None
         start = vol * 10.0 ** (-level_run.MAP_BELOW_DB / 60.0)
-        _, _, rungs = self._walk_map(about_to, start, None)
+        _, _, rungs = self._walk_map(about_to, start, None, raw_path)
         if not rungs:
             return None, None, None
         return vol, level_run.summary(vol, probes), rungs
 
-    def _walk_map(self, about_to, start, have):
+    def _walk_map(self, about_to, start, have, raw_path=None):
         """The map itself. Returns (level, summary, rungs) so the search's
         caller and the rebuild can share one exit.
 
@@ -5741,7 +5764,7 @@ class MeasureWindow(Adw.Window):
                 play_map=self.session._channel_map(self._run_target),
                 on_level=lambda v, i: about_to(v, i),
                 on_step=lambda rows: GLib.idle_add(self._map_live, rows),
-                have=have, limit=self._run_limit,
+                have=have, limit=self._run_limit, raw_path=raw_path,
                 set_gain=set_gain if initial else None,
                 should_stop=lambda: self._stop_asked,
                 gain_of=lambda: self._run_gain(col))
