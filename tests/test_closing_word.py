@@ -159,9 +159,21 @@ def test_a_seating_change_survives_to_the_line(monkeypatch):
     win._hunt_level = hunt
 
     mw.MeasureWindow._measure_worker(win)
-    assert _done(_win(), dict(seen, error=None)) == (
+    dialogs = []
+    win._error = dialogs.append
+    assert _done(win, seen) == (
         "FL: search stopped -- the level is unchanged  "
         "(the rig moved)")
+    assert len(dialogs) == 1
+    assert "FL level map unchanged" in dialogs[0]
+    assert "the rig moved" in dialogs[0]
+    assert "no row selected" in dialogs[0]
+
+    stopped = _win()
+    stopped._stop_asked = True
+    stopped._error = dialogs.append
+    _done(stopped, seen)
+    assert len(dialogs) == 1
 
 
 def test_failed_gain_check_shares_its_primary_step_number():

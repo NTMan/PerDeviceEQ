@@ -151,6 +151,25 @@ def test_rebuild_uses_the_kept_range_and_preserves_its_reference(monkeypatch):
     assert rows[-1]["mag_db"] == pytest.approx(original[-1]["mag_db"], abs=.02)
 
 
+def test_shape_change_stops_at_the_replay_on_the_saved_range(monkeypatch):
+    rig = Rig(monkeypatch)
+    kept = rig.walk()[:-2]
+    top = kept[-1]
+    assert top["capture_offset_db"] > 10
+    rig.gain = .1
+    rig.levels.clear()
+
+    def reseated(*args):
+        result = rig.record(*args)
+        result[-1].mag_db[rig.freqs > 8000] -= 1.3
+        return result
+
+    monkeypatch.setattr(lr, "_play_rung", reseated)
+    with pytest.raises(lr.SeatingChanged, match="shape"):
+        rig.walk(have=kept)
+    assert rig.levels == [(top["level"], top["capture_gain"][0])]
+
+
 def test_rebuild_can_make_the_kept_top_a_pair(monkeypatch):
     rig = Rig(monkeypatch)
     original = rig.walk()

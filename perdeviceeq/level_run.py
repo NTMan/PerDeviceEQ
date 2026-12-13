@@ -371,15 +371,7 @@ PASSPORT = "passport"    # where a map lives in a profile, one record
 
 
 class SeatingChanged(Exception):
-    """The rig is not sitting where the kept rungs were measured.
-
-    Raised when a walk is asked to rebuild from a chosen rung and the
-    one below it, played again, no longer answers as it did. Rungs
-    from two seatings look exactly like a rig that gave out, and a
-    map's rungs are never repeated -- so the spread that catches this
-    between takes does not exist here and nothing downstream could
-    notice.
-    """
+    """The replay differs too much to combine old and new rungs."""
 
 
 SEATING_K = 3.0          # how many times its own scatter a rung may
@@ -908,35 +900,14 @@ def _ppo_of(freqs):
     return max(1, int(round(1.0 / math.log2(f[1] / f[0]))))
 
 
-def _check_seating(base, again, k=SEATING_K, ppo=None, scatter=None):
-    """Raise SeatingChanged if the kept top rung no longer answers as
-    it did. Compared only where it was heard and only against the
-    map's own scatter -- a threshold of ours would be a number nobody
-    measured.
+def _check_seating(base, again, k=SEATING_K, ppo=None, scatter=None,
+                   replay_margin=None):
+    """Compare the highest kept rung with its replay at the same level.
 
-    BY THIRDS OF AN OCTAVE, not one median over the whole band. The
-    whole-band median was chosen to ignore the spikes one sweep
-    always has, and it does -- and it also ignores a shelf a quarter
-    of the band wide: his Liberty's leakage compensation put 3.9 dB
-    below 300 Hz into one state of the bud and not the other, and a
-    base replayed in the other state would have passed, with
-    three-quarters of its bins agreeing to a tenth. A region is what
-    an event or a state lasts; a bin is the spread between sweeps.
-
-    The scale is the base's own measured scatter in each band, not a
-    model of it by SNR: on the Origin the pair disagrees by 0.3 dB at
-    20 Hz and by 0.02 at a kilohertz with the margin over noise the
-    same in both, so a global floor would refuse every walk at the
-    bottom of the band. The map's tolerance, a readable step, stays
-    as the floor of the bar.
-
-    A map keeps one scatter, the base pair's, and every reading above
-    the base is judged against it; a rung above the base has none of
-    its own and is judged against that one (`scatter`). It used to be
-    taken for a rung that predates the second base sweep, so a
-    rebuild from any rung but the base was built on unchecked. A map
-    with no scatter at all does predate it: nothing can be checked
-    then and nothing is claimed.
+    Keep the full-step check for absolute drift. After removing the
+    common level shift, a smaller change of shape can already look like
+    a reportable loss across the join. Check that on frequencies heard
+    in both sweeps. Both checks use the base pair's scatter by band.
     """
     old = base.get("mag_db") or []
     sc = base.get("scatter_db") or scatter
@@ -944,22 +915,27 @@ def _check_seating(base, again, k=SEATING_K, ppo=None, scatter=None):
         return
     new_mag = np.asarray(getattr(again, "mag_db", again), float)
     n = min(len(old), len(sc), len(new_mag))
-    old_mag = np.asarray([np.nan if v is None else v
-                          for v in old[:n]], float)
-    own = np.asarray([np.nan if v is None else v for v in sc[:n]], float)
-    marg = margin_of(base, n)
+    diff = new_mag[:n] - _nan_array(old[:n])
+    own = _nan_array(sc[:n])
+    marg = margin_of(base, n)[:n]
     heard = np.isfinite(marg) & (marg >= HEARD_OVER_NOISE_DB)
-    bands = disagreement(new_mag[:n] - old_mag, heard, own,
-                         ppo or mc.GRID_PPO, k, floor=MIN_READABLE_STEP)
+    ppo = ppo or mc.GRID_PPO
+    bands = disagreement(diff, heard, own, ppo, k, floor=MIN_READABLE_STEP)
+    what = "The response"
+    if not bands:
+        valid = heard & np.isfinite(diff) & np.isfinite(own)
+        if replay_margin is not None:
+            margin = replay_margin[:n]
+            valid &= np.isfinite(margin) & (margin >= HEARD_OVER_NOISE_DB)
+        if not valid.any():
+            return
+        shape = diff - np.median(diff[valid])
+        bands = disagreement(shape, valid, own, ppo, k, floor=WORTH_A_LINE_DB)
+        what = "The response shape"
     if bands:
-        worst = max(bands, key=lambda b: abs(b[2]))
         raise SeatingChanged(
-            "the kept rungs answer %.1f dB differently at %s now, "
-            "against %.1f dB of their own scatter: the rig is not "
-            "sitting where they were measured, so nothing may be "
-            "built on top of them"
-            % (abs(worst[2]), band_words(bands), worst[3]))
-
+            "%s changed by up to %.2f dB in %s."
+            % (what, max(abs(b[2]) for b in bands), band_words(bands)))
 
 
 def sweep_record(v, peak_db, got, capture_gain=None):
@@ -1556,8 +1532,9 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             if use_overlap and (again.snr_db is None or not np.isfinite(again.snr_db)
                                 or again.snr_db < mc.SNR_WARN_DB):
                 raise RefusalError("Cannot verify seating at the saved microphone gain.")
+            ref = _map_record(v, replay_peak, again, gain_of() if adaptive else None, offset)
             _check_seating(top, np.asarray(again.mag_db) + offset, ppo=_ppo_of(freqs),
-                           scatter=base_sc)
+                           scatter=base_sc, replay_margin=margin_of(ref))
             if use_overlap:
                 exact = [(v, replay_peak)]
             max_rungs = max(0, int(max_rungs) - len(rungs))
@@ -1565,7 +1542,6 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                 if not use_overlap:
                     top.pop("overlap_offset_db", None)
                 # Use today's seating replay as the overlap reference.
-                ref = _map_record(v, replay_peak, again, gain_of(), offset)
                 v = advance(top, replay_peak, v, len(rungs), reference=ref)
                 if on_step is not None:
                     on_step(list(rungs))

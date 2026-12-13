@@ -5934,13 +5934,7 @@ class MeasureWindow(Adw.Window):
                 should_stop=lambda: self._stop_asked,
                 gain_of=lambda: self._run_gain(col))
         except level_run.SeatingChanged as e:
-            # NOT a failure and not a map: the rig moved between
-            # the kept rungs and now, so old and new would be
-            # about two different rigs. Say so and change nothing.
-            # THROUGH THE RUN'S REPORT, not straight at the line: said
-            # here it was posted one idle callback before
-            # _measure_done's own "Ready" and never survived to a
-            # frame.
+            # Report the mismatch after restoring gain. Keep the saved map.
             self._walk_why = str(e)
             rungs = None
         finally:
@@ -6114,8 +6108,14 @@ class MeasureWindow(Adw.Window):
                 # and the map's own reason, when it left one: a walk
                 # can refuse while the level stands, and it can be the
                 # whole reason there is no level at all
-                result["word"] = (said if not self._walk_why
-                                  else "%s  (%s)" % (said, self._walk_why))
+                result["word"] = said
+                if self._walk_why:
+                    result["word"] = "%s  (%s)" % (said, self._walk_why)
+                    result["notice"] = (
+                        "%s level map unchanged.\n\n%s\n\n"
+                        "Check the earpiece or microphone position. "
+                        "If either moved, start over with no row selected."
+                        % (self._run_target, self._walk_why))
             else:
                 self.session.set_level(self._take_level)
                 col = self._run_col
@@ -6148,7 +6148,7 @@ class MeasureWindow(Adw.Window):
             rec, samples, _notes = result["capture"]
             self.session.add_capture(rec, samples)
             self._commit_live_take(rec)
-        notice = None
+        notice = result.get("notice")
         if result.get("rungs") and result["error"] is None:
             if self._stop_asked:
                 result["word"] = "%s: search stopped -- the level is unchanged" % self._run_target
@@ -6197,7 +6197,7 @@ class MeasureWindow(Adw.Window):
             return False
         if err is not None:
             self._error("Measurement failed: %s" % err)
-        elif notice:
+        elif notice and not self._stop_asked:
             self._error(notice)
         self._refresh_all()
         return False

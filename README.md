@@ -399,10 +399,11 @@ the level button. Measure repeats the selected rung and all higher
 rungs. Even the first rung reuses the original search result.
 Selecting a search probe resumes the search from that step.
 
-If you keep any rungs, Measure repeats the highest one to check
-the setup. This check can miss a shift in a narrow resonance.
-The first new rung can then make a change in fit look like a
-change in response caused by increasing the volume.
+Measure repeats the highest rung you keep and checks both level and
+response shape. If the check fails, a dialog lists the affected bands
+and the saved map stays unchanged. A narrow resonance can still shift
+undetected. If you moved the earpiece or microphone, clear the selection
+and start over.
 
 What the editor does with that map:
 

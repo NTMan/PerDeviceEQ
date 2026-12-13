@@ -129,6 +129,9 @@ listener, headroom that never lies.
     dialog. The recording level stays unchanged. Stop cancels the run.
   - A fresh map uses the higher peak of its two base sweeps for the
     next step. A clipped base or failed seating check stops the walk.
+  - On resume the replay checks both level and response shape. A
+    mismatch leaves the saved map intact and opens a dialog listing
+    the affected bands.
   - A level map can lower analogue input gain within the Sweep Limit.
     One repeat at unchanged output measures the gain difference. The
     pair shares a row. A rebuild just above it resumes at the lower

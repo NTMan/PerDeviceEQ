@@ -2076,6 +2076,30 @@ def test_the_seating_check_reads_by_thirds():
     level_run._check_seating(base, np.zeros(n), ppo=96)
 
 
+def test_rebuild_checks_shape_under_a_common_level_shift():
+    # Hane FL after reseating. No third moved by a full 2 dB step.
+    freqs = np.asarray(mc.log_grid())
+    n = len(freqs)
+    base = {"mag_db": [0.0] * n, "heard_offset_db": -40.0}
+    scatter = [0.02] * n
+    replay = np.full(n, 0.26)
+    shifted = (freqs >= 8000) & (freqs < 10000)
+    replay[shifted] -= 1.28
+    with pytest.raises(level_run.SeatingChanged, match="shape.*1.28 dB.*8–10 kHz"):
+        level_run._check_seating(base, replay, scatter=scatter)
+
+    # Uniform drift still has the original limit.
+    level_run._check_seating(base, np.full(n, 1.5), scatter=scatter)
+    with pytest.raises(level_run.SeatingChanged):
+        level_run._check_seating(base, np.full(n, 2.5), scatter=scatter)
+
+    # Don't count a noisy band or one below the replay's noise margin.
+    level_run._check_seating(base, replay, scatter=[0.5] * n)
+    margin = np.where(shifted, 5.0, 40.0)
+    level_run._check_seating(base, replay, scatter=scatter, replay_margin=margin)
+    level_run._check_seating(base, replay, scatter=scatter, replay_margin=margin * 0)
+
+
 def test_the_running_median_is_the_loop_it_replaced():
     """A third-octave median bin by bin -- a Python loop over 958 bins
     calling np.median on a slice -- ran eleven thousand times on every
