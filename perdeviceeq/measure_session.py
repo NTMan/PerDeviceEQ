@@ -382,6 +382,63 @@ def canvas_rec(t):
         thd_noise_db=t.get("thd_noise_db"))
 
 
+def _bass_outliers(recs, mags, ref, ppo, thresh):
+    """Find a group with consistently less bass than a tight majority.
+
+    With several poor seals, leaving out one take still leaves the
+    others in the spread. Require the same split across two octaves
+    and comparable midrange levels. A split alone cannot tell what
+    caused it. Never prefer the louder group against a majority.
+    """
+    w = max(3, round(float(ppo) / 3))
+    bass = level_run.THIRDS_HZ.index(80.) * w
+    mid = slice(level_run.THIRDS_HZ.index(500.) * w,
+                level_run.THIRDS_HZ.index(2000.) * w)
+    if len(recs) < 5 or mags.shape[1] < mid.stop:
+        return {}
+    # Use only shared bins with an actual floor reading on every take.
+    heard = np.isfinite(mags[:, :mid.stop]).all(axis=0)
+    for r in recs:
+        floor = getattr(r, "thd_noise_db", None)
+        if floor is None or len(floor) < mid.stop:
+            return {}
+        margin = -_finite(floor[:mid.stop])
+        error = level_run.SEATING_K * level_run.noise_of(margin)
+        heard &= np.isfinite(margin) & (error < thresh)
+    need = max(2, w // 2)
+    if (heard[mid].reshape(-1, w).sum(axis=1) < need).any():
+        return {}
+    offsets = np.median((mags[:, mid] - ref[mid])[:, heard[mid]], axis=1)
+    if np.ptp(offsets) >= thresh:
+        return {}
+
+    # Propose one group, then check the gap to its nearest neighbour
+    # and the majority's own spread in every third from 20 to 80 Hz.
+    common = heard[:bass]
+    available = common.reshape(-1, w).sum(axis=1)
+    if (available < need).any():
+        return {}
+    diff = mags[:, :bass] - ref[:bass]
+    low = np.median(diff[:, common], axis=1) < -2 * thresh
+    if not 2 <= low.sum() < len(recs) / 2:
+        return {}
+    core = mags[~low, :bass]
+    gap = core.min(axis=0) - mags[low, :bass].max(axis=0)
+    bound = spread_trust_bound(core.std(axis=0, ddof=1), len(core))
+    ok = common & (gap > 2 * thresh) & (bound < thresh)
+    # A tie among the audible bins cannot establish the split.
+    votes = ok.reshape(-1, w).sum(axis=1)
+    if (votes < need).any() or (2 * votes <= available).any():
+        return {}
+    base = np.median(core, axis=0)
+    out = {}
+    for i in np.flatnonzero(low):
+        out[recs[i].id] = level_run.disagreement(
+            mags[i, :bass] - base, common, np.zeros(bass), ppo, k=0.,
+            floor=2 * thresh)
+    return out
+
+
 def odd_takes(takes, shifts=None, ppo=mc.GRID_PPO, thresh=SPREAD_MAX_DB):
     """{take id: [(f_lo, f_hi, dev_db, bar_db), ...]}: the takes that
     stand apart from the channel's others, and where.
@@ -416,6 +473,10 @@ def odd_takes(takes, shifts=None, ppo=mc.GRID_PPO, thresh=SPREAD_MAX_DB):
     band the fit's trust, now with the take's name on it. Takes are
     aligned onto the quietest recorded gain first, as the mean is.
 
+    Several takes with weak bass can mask one another. At known gains
+    check for this group against a stable majority before judging
+    individual takes on the remaining evidence.
+
     With two takes there is no consensus and no one is named: nothing
     says which is right until a third arrives. The consensus is made
     of the clean takes: a clipped take that wandered with a clean one
@@ -429,7 +490,16 @@ def odd_takes(takes, shifts=None, ppo=mc.GRID_PPO, thresh=SPREAD_MAX_DB):
                      for r in recs])
     ref = np.nanmedian(mags, axis=0)
     n = mags.shape[1]
+    # Only compare groups at known gains. Make one pass over the
+    # remainder so the missing bass cannot move the treble reference.
     out = {}
+    if all(r.id in shift for r in recs):
+        out = _bass_outliers(recs, mags, ref, ppo, thresh)
+    if out:
+        keep = [i for i, r in enumerate(recs) if r.id not in out]
+        recs = [recs[i] for i in keep]
+        mags = mags[keep]
+        ref = np.nanmedian(mags, axis=0)
     for i, r in enumerate(recs):
         floor = getattr(r, "thd_noise_db", None)
         marg = level_run.margin_of(

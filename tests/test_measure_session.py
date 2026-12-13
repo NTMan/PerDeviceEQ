@@ -1047,6 +1047,67 @@ def _rec(i, mag, freqs, soft=0.2, **kw):
     return r
 
 
+def _bass_series(losses, ppo=mc.GRID_PPO):
+    freq = mc.log_grid(ppo=ppo)
+    shape = -12.0 + 3.0 * np.sin(np.log(freq))
+    return [_rec(i, shape - np.where(freq < 80, loss, 0.), freq,
+                 thd_noise_db=np.full(len(freq), -45.))
+            for i, loss in enumerate(losses, 1)]
+
+
+@pytest.mark.parametrize("ppo", [48, 96])
+def test_several_poor_seals_cannot_mask_one_another(ppo):
+    # Origin FL with the four discarded captures added back.
+    recs = _bass_series([13, 0, 0, 0, 16, 0, 0, 19, 0, 25, 0], ppo)
+    # One poor seal also differs at the top. Include it in the
+    # treble spread and it hides a separate single-take outlier.
+    recs[0].mag_db[recs[0].freq_hz > 8000] += 15.
+    recs[2].mag_db[recs[2].freq_hz > 8000] += 4.
+    recs[4].mag_db -= 20 * np.log10(2)
+    recs[4].soft_vol /= 2
+    for batch in (recs, recs[::-1], recs[:3] + recs[4:]):
+        kept, odd = ms.judge(batch, ppo)
+        assert set(odd) == {1, 3, 5, 8, 10}
+        assert [r.id for r in kept] == [r.id for r in batch if r.id not in odd]
+        for i in (1, 5, 8, 10):
+            assert len(odd[i]) == 6 and odd[i][-1][1] == 80
+            assert all(band[2] < -6 for band in odd[i])
+        assert odd[3][0][0] >= 8000
+
+
+def test_bass_minority_requires_a_clear_split_and_common_evidence():
+    for losses in ([0, 0, 15, 15], [0, 0, 0, 15, 15, 15],
+                   [0, 0, 0, -15, -15], [0, 0, 0, 6, 6],
+                   [0, 2, 4, 15, 15]):
+        assert not ms.judge(_bass_series(losses))[1]
+
+    def batch():
+        return _bass_series([0, 0, 0, 15, 15])
+
+    recs = batch()
+    recs[0].soft_vol = None
+    assert not ms.judge(recs)[1]
+    recs = batch()
+    recs[0].thd_noise_db = None
+    assert not ms.judge(recs)[1]
+    recs = batch()
+    recs[0].thd_noise_db[:16] = -10.
+    recs[1].thd_noise_db[16:32] = -10.
+    assert not ms.judge(recs)[1]
+    recs = batch()
+    for r in recs[-2:]:
+        r.mag_db[r.freq_hz >= 80] -= 15.  # a broadband level change
+    assert not ms.judge(recs)[1]
+    recs = batch()
+    for r in recs[-2:]:
+        r.mag_db[:32] += 15.              # missing one of the six bands
+    assert not ms.judge(recs)[1]
+    recs = batch()
+    for r in recs[-2:]:
+        r.mag_db[:16] += 30.              # half the band points the other way
+    assert not ms.judge(recs)[1]
+
+
 def test_only_the_takes_that_count_are_measured_with():
     """A clipped take and a flagged one stayed out of the three clean
     takes and went into the mean and the spread all the same; a silent

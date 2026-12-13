@@ -302,7 +302,12 @@ stays below the header as you scroll through takes.
    not clean goes into no mean, spread or fit, and stays on the list until
    you delete it. With three or more takes, one that differs from the
    others by more than 3 dB over a third of an octave, where the others
-   agree, turns amber and is not clean either; the takes card says where.
+   agree, turns amber and is not clean either. The takes card shows where.
+   With at least five clean takes and known gains, Measure also checks
+   for two or more takes with consistently weaker bass. It excludes
+   them together if a stable majority has over 6 dB more bass in each
+   third of an octave from 20 to 80 Hz and midrange levels agree.
+   Check the seal or microphone position before repeating those takes.
    **Between ordinary takes**, reseat the earpiece or move the room
    microphone slightly. The spread between takes tells the fit which
    frequencies to trust. Each take is saved as it finishes. Use its
