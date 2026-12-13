@@ -383,6 +383,9 @@ def canvas_rec(t):
         thd_noise_db=t.get("thd_noise_db"))
 
 
+_BASS_MID_LO, _BASS_MID_HI = 500., 2000.
+
+
 def _bass_outliers(recs, mags, ref, ppo, thresh):
     """Find a group with consistently less bass than a tight majority.
 
@@ -390,11 +393,15 @@ def _bass_outliers(recs, mags, ref, ppo, thresh):
     others in the spread. Require the same split across two octaves
     and comparable midrange levels. A split alone cannot tell what
     caused it. Never prefer the louder group against a majority.
+
+    Return None only when the midrange spread blocks the comparison.
+    An empty dict rules out a retry, even if a single third elsewhere
+    in the response disagrees.
     """
     w = max(3, round(float(ppo) / 3))
     bass = level_run.THIRDS_HZ.index(80.) * w
-    mid = slice(level_run.THIRDS_HZ.index(500.) * w,
-                level_run.THIRDS_HZ.index(2000.) * w)
+    mid = slice(level_run.THIRDS_HZ.index(_BASS_MID_LO) * w,
+                level_run.THIRDS_HZ.index(_BASS_MID_HI) * w)
     if len(recs) < 5 or mags.shape[1] < mid.stop:
         return {}
     # Use only shared bins with an actual floor reading on every take.
@@ -411,7 +418,7 @@ def _bass_outliers(recs, mags, ref, ppo, thresh):
         return {}
     offsets = np.median((mags[:, mid] - ref[mid])[:, heard[mid]], axis=1)
     if np.ptp(offsets) >= thresh:
-        return {}
+        return None
 
     # Propose one group, then check the gap to its nearest neighbour
     # and the majority's own spread in every third from 20 to 80 Hz.
@@ -476,7 +483,9 @@ def odd_takes(takes, shifts=None, ppo=mc.GRID_PPO, thresh=SPREAD_MAX_DB):
 
     Several takes with weak bass can mask one another. At known gains
     check for this group against a stable majority before judging
-    individual takes on the remaining evidence.
+    individual takes on the remaining evidence. If a midrange outlier
+    blocked that check, try once more without it. The majority still
+    has to hold against the original set.
 
     With two takes there is no consensus and no one is named: nothing
     says which is right until a third arrives. The consensus is made
@@ -493,10 +502,12 @@ def odd_takes(takes, shifts=None, ppo=mc.GRID_PPO, thresh=SPREAD_MAX_DB):
     n = mags.shape[1]
     # Only compare groups at known gains. Make one pass over the
     # remainder so the missing bass cannot move the treble reference.
-    out = {}
-    if all(r.id in shift for r in recs):
-        out = _bass_outliers(recs, mags, ref, ppo, thresh)
-    if out:
+    known_gains = all(r.id in shift for r in recs)
+    out = _bass_outliers(recs, mags, ref, ppo, thresh) if known_gains else {}
+    retry_bass = out is None
+    if retry_bass:
+        out = {}
+    elif out:
         keep = [i for i, r in enumerate(recs) if r.id not in out]
         recs = [recs[i] for i in keep]
         mags = mags[keep]
@@ -520,6 +531,19 @@ def odd_takes(takes, shifts=None, ppo=mc.GRID_PPO, thresh=SPREAD_MAX_DB):
                                        floor=thresh)
         if bands:
             out[r.id] = bands
+
+    # One poor seal can also shift the mids enough to veto the group
+    # check. Only set aside takes independently identified in that
+    # same range. Never iterate or turn an original tie into a majority.
+    if (retry_bass and out and len(recs) - len(out) >= 5
+            and all(any(_BASS_MID_LO <= lo < _BASS_MID_HI for lo, *_ in bands)
+                    for bands in out.values())):
+        keep = [i for i, r in enumerate(recs) if r.id not in out]
+        rest = mags[keep]
+        more = _bass_outliers([recs[i] for i in keep], rest,
+                              np.nanmedian(rest, axis=0), ppo, thresh)
+        if more and 2 * (len(keep) - len(more)) > len(recs):
+            out.update(more)
     return out
 
 

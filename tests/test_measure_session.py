@@ -1075,6 +1075,43 @@ def test_several_poor_seals_cannot_mask_one_another(ppo):
         assert odd[3][0][0] >= 8000
 
 
+@pytest.mark.parametrize("ppo", [48, 96])
+def test_midrange_outlier_cannot_hide_a_bass_minority(ppo):
+    # Origin FR. The worst seal also moves the mids enough to block
+    # the group check. It stands apart there even with both leaks in.
+    recs = _bass_series([0, 0, 9, 13, 29, 0, 0, 0, 0, 0, 0, 0], ppo)
+    worst = recs[4]
+    worst.mag_db[(worst.freq_hz >= 500) & (worst.freq_hz < 2000)] += 4.
+    for batch in (recs, recs[::-1]):
+        kept, odd = ms.judge(batch, ppo)
+        assert set(odd) == {3, 4, 5}
+        assert [r.id for r in kept] == [r.id for r in batch if r.id not in odd]
+        assert any(lo == 500 for lo, *_ in odd[5])
+        assert all(len(odd[i]) == 6 and odd[i][-1][1] == 80 for i in (3, 4))
+
+    # Three of five agree without the outlier, but three of the
+    # original six is a tie. The independent finding stands.
+    assert set(ms.judge(recs[:6], ppo)[1]) == {5}
+    worst.soft_vol = None
+    assert set(ms.judge(recs, ppo)[1]) == {5}
+    worst.soft_vol = recs[0].soft_vol
+    # Even without take 5 the mids must agree on the second pass.
+    for r, delta in zip(recs[:2], (-1.6, 1.6)):
+        r.mag_db[(r.freq_hz >= 500) & (r.freq_hz < 2000)] += delta
+    assert set(ms.judge(recs, ppo)[1]) == {5}
+
+
+@pytest.mark.parametrize("lo, hi", [(630, 800), (8000, 16000)])
+def test_unrelated_outlier_cannot_create_a_bass_split(lo, hi):
+    # Take 5 bridges the gap in the bass. A narrow midrange peak
+    # or treble change does not prevent the mids from agreeing.
+    recs = _bass_series([0, 0, 9, 13, 4, 0, 0, 0, 0])
+    f = recs[4].freq_hz
+    recs[4].mag_db[(f >= lo) & (f < hi)] += 5.
+    assert set(ms.judge(recs)[1]) == {5}
+    assert set(ms.judge(recs[:4] + recs[5:])[1]) == {3, 4}
+
+
 def test_bass_minority_requires_a_clear_split_and_common_evidence():
     for losses in ([0, 0, 15, 15], [0, 0, 0, 15, 15, 15],
                    [0, 0, 0, -15, -15], [0, 0, 0, 6, 6],

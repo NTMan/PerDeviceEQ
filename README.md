@@ -307,6 +307,9 @@ stays below the header as you scroll through takes.
    for two or more takes with consistently weaker bass. It excludes
    them together if a stable majority has over 6 dB more bass in each
    third of an octave from 20 to 80 Hz and midrange levels agree.
+   If individual takes stand apart at 500–2000 Hz, Measure can repeat
+   the bass check once without them. More than half of the original
+   clean takes must still agree.
    Check the seal or microphone position before repeating those takes.
    **Between ordinary takes**, reseat the earpiece or move the room
    microphone slightly. The spread between takes tells the fit which
