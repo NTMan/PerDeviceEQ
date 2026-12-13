@@ -1418,6 +1418,55 @@ def test_interrupted_sweep_is_not_saved(shim_state, tmp_path, monkeypatch):
         assert not list(Path(session.outdir).glob("take*.wav"))
 
 
+def test_debug_retries_keep_each_refused_capture(shim_state, tmp_path,
+                                                monkeypatch, capsys):
+    import soundfile as sf
+
+    monkeypatch.setenv(ms.DEBUG_RAW_ENV, str(tmp_path / "debug"))
+    cfg = ms.SessionConfig(sink="test_sink", source="test_source",
+                           samples=131072, play_map={"FL": 0})
+    with ms.MeasureSession(cfg) as session:
+        folder = Path(session.outdir)
+
+        def capture(*args, raw_dump_path, **kwargs):
+            signal = session.sweep.signal.copy()
+            if gap:
+                signal[gap:gap + 1024] = 0
+            data = np.pad(signal, (96000, 24000))[:, None]
+            sf.write(raw_dump_path, data, session.sweep.fs, subtype="FLOAT")
+            return data, None
+
+        monkeypatch.setattr(ms, "run_take", capture)
+        refused = {}
+        for attempt, gap in enumerate((50880, 60000), 1):
+            with pytest.raises(ms.RefusalError, match="Possible interruption") as exc:
+                session.take("FL", analyze=0)
+            path = folder / f"rejected-raw01-FL-{attempt:02d}.wav"
+            assert str(path) in capsys.readouterr().err
+            assert str(path) not in str(exc.value)
+            refused[path] = path.read_bytes()
+            assert not (folder / "raw01.wav").exists()
+            assert not session.takes_of("FL")
+        gap = None
+        take = session.take("FL", analyze=0).take
+        assert Path(take.wav_path) == folder / "take01.wav"
+        assert (folder / "raw01.wav").is_file()
+        assert {p: p.read_bytes() for p in folder.glob("rejected-*")} == refused
+
+
+def test_debug_cancel_before_capture_leaves_no_wav(shim_state, tmp_path,
+                                                    monkeypatch, capsys):
+    def cancel(*args, **kwargs):
+        raise sweep_io.MeasureCancelled()
+
+    monkeypatch.setattr(ms, "run_take", cancel)
+    with ms.MeasureSession(make_cfg(tmp_path, raw_capture_dump=True)) as session:
+        with pytest.raises(sweep_io.MeasureCancelled):
+            session.take(0)
+        assert not list(Path(session.outdir).glob("*raw*.wav"))
+        assert "Rejected capture" not in capsys.readouterr().err
+
+
 def test_playback_tools_are_checked_only_when_arming(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     session = ms.MeasureSession(make_cfg(tmp_path), resolve=False)

@@ -74,6 +74,7 @@ import math
 import os
 import re
 from datetime import datetime
+from itertools import count
 import shutil
 import tempfile
 import threading
@@ -84,7 +85,7 @@ import numpy as np
 
 from scipy.stats import chi2
 
-from . import level_run
+from . import debug, level_run
 from . import measure_build as mb
 from . import measure_core as mc
 # THE FLOOR, imported by name so the call sites read the same as before
@@ -1008,6 +1009,41 @@ class MeasureSession:
                                "before measuring" % channel)
         if self.wav is None:
             raise MeasureError("session not entered (use `with session:`)")
+        if not cfg.raw_capture_dump:
+            return self._capture(channel, a, capture_gain, limit, None)
+
+        # A refusal does not consume a take number. Reserve a fresh name
+        # for each attempt and give only a successful one its take's ID.
+        stem = f"raw{self._take_seq + 1:02d}"
+        target = re.sub(r"[^\w.+-]+", "_", str(channel))
+        for attempt in count(1):
+            name = f"rejected-{stem}-{target}-{attempt:02d}.wav"
+            path = os.path.join(self.outdir, name)
+            try:
+                open(path, "xb").close()
+                break
+            except FileExistsError:
+                continue
+        try:
+            result = self._capture(channel, a, capture_gain, limit, path)
+        except Exception:
+            try:
+                if os.path.getsize(path):
+                    debug.log("Rejected capture saved to", path)
+                else:
+                    os.unlink(path)  # stopped before run_take wrote a capture
+            except OSError as e:
+                debug.log("Could not check the raw capture", path, e)
+            raise
+        try:
+            os.replace(path, os.path.join(self.outdir, stem + ".wav"))
+        except OSError as e:
+            # The take itself was already saved successfully.
+            debug.log("Could not rename accepted raw capture", path, e)
+        return result
+
+    def _capture(self, channel, a, capture_gain, limit, raw_path):
+        cfg = self.cfg
         played, output = self.prepare_sweep(channel)
         # what the card's input gain IS at this sweep. The window puts
         # it on the card right before calling in and says what it put:
@@ -1020,9 +1056,6 @@ class MeasureSession:
                               self.source, self._input_routes, a))
         self._pending = None                # a new sweep supersedes it
         self._cancel.clear()                # fresh; cancel() sets it to abort
-        raw_path = (os.path.join(self.outdir,
-                                 "raw%02d.wav" % (self._take_seq + 1))
-                    if cfg.raw_capture_dump else None)
         cmap = self._channel_map(channel)
         vol_arg = self._meas_volume_arg()
         if limit is not None:

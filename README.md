@@ -666,8 +666,13 @@ captures (including copyrighted material) belong in `tests/fixtures-local/`
 ### Debugging a level search
 
 Start the app with `env PDEQ_DEBUG_RAW=/tmp/pdeq ./per-device-eq.py`.
-Each session keeps ordinary takes (`raw01.wav`, …) and a separate folder
-for each level run. In `walk01-FL/016-rung-step14-0.33963627719329953.wav`,
+Accepted takes keep matching numbers (`raw01.wav` and `take01.wav`).
+When the app rejects a recording it prints the path to stderr, e.g.
+`rejected-raw01-FL-02.wav` for the second failed FL attempt at take 01.
+Retrying keeps each rejected recording.
+
+Each level run gets a separate folder.
+In `walk01-FL/016-rung-step14-0.33963627719329953.wav`,
 `016` is the capture order in this run and `step14` points to row (14)
 on the graph. The last number is the requested output level (about 34%).
 Search probes (`search`) and map steps (`rung`) get their own rows. Base
