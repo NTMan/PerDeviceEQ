@@ -226,11 +226,6 @@ listener, headroom that never lies.
 - A first search probe has no neighbour to draw a difference against.
   Decide whether to repeat it or use the mirror rule. Check reversal
   warnings on room measurements and real changes of device state.
-- Compare adjacent steps with a common reference built from several
-  well-heard, low-level sweeps. On Origin FR the last step from 75.69%
-  to 76% changed the shape by just 0.03 dB RMS while the relative
-  shortfall near 3.2 kHz stayed around 4.5 dB. Check the scale and
-  noise coverage before choosing a reference for other devices.
 - Investigate how to remeasure one suspect rung without replacing
   valid higher rungs. On Origin FL a 3.25 ms interruption in step
   (14) affected both (14) and (15) and produced an apparent 1.14 dB
@@ -244,6 +239,35 @@ listener, headroom that never lies.
 - The UMIK-2's analogue preamp over its vendor HID interface, with the
   M62 work, and only for rigs whose own chain already reaches their
   border.
+
+### Level map reference and display
+
+Discuss mockups on real measurements before changing the graph. On
+Origin FR the step from 75.69% to 76% changed the shape by just
+0.03 dB RMS while the relative shortfall near 3.2 kHz stayed around
+4.5 dB. Make the last step, the loss from a common reference and
+the scatter of a repeated sweep distinguishable. Keep the knee and
+playback calculations separate from this display experiment.
+
+- **Reference.** Try a per-frequency median of several quiet sweeps
+  after matching their levels. Require adequate signal above noise
+  and check for clipping, clicks, distortion and early compression
+  independently of the final knee. A median can retain a bias shared
+  by several rungs. Leave gaps where too few clean readings remain.
+- **Updates.** Compare freezing the reference after enough clean
+  rungs with updating it as eligible sweeps arrive. Show when the
+  reference is provisional. Whenever it changes, recompute all curves
+  and their numbers together, including after a rebuild or Undo.
+  Check that adding compressed rungs cannot hide an existing loss.
+- **Scale.** Compare taller rows on a common dB scale with one graph
+  overlaying selected levels. Show small changes and large losses
+  without silently clipping peaks or rescaling each row independently.
+  Keep the level, step number and suspect sweep easy to identify.
+
+Use the Origin FL click at (14) and its mirror at (15), the short
+last step on Origin FR and Hane resumes with and without reseating.
+Include ADAM D3V + iLoud Sub in the room from the first mockup.
+Check noise, deep nulls and changes of microphone gain there.
 
 ### Measurement time and decay
 
