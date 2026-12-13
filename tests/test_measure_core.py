@@ -36,11 +36,22 @@ def test_gap_in_a_noisy_sweep_with_dc(rate, duration):
 def test_sweep_gap_ignores_a_deep_acoustic_null():
     # Cascaded reflections, no missing samples. The null alone drops
     # more than 30 dB relative to the windows 24 ms either side.
-    x = mc.default_sweep().signal
+    sw = mc.default_sweep()
+    x = sw.signal
     for _ in range(4):
         x = .5 * (x + np.pad(x[:-24], (24, 0)))
     assert mc.sweep_gap_score(x, FS)[0] < mc.SWEEP_GAP_DB
     assert mc.sweep_jump(x, FS) is None
+    assert mc.sweep_tone_gap(x, sw) is None
+
+
+def test_short_gap_requires_the_tone_on_both_sides():
+    # An attenuated recording of loud, clipped hum has short flat
+    # spots even though the sweep continues uninterrupted.
+    sw = mc.default_sweep()
+    hum = 1.01 * np.sin(2 * np.pi * 50 * np.arange(sw.n_samples) / FS)
+    x = .8 * np.clip(.01 * sw.signal + hum, -1, 1)
+    assert mc.sweep_tone_gap(x, sw) is None
 
 
 @pytest.mark.parametrize("rate", [44100, 48000, 96000])

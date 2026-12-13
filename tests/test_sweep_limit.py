@@ -397,6 +397,41 @@ def test_short_gap_with_filtered_edges_is_rejected(clip_elsewhere):
         io.require_complete_sweep(SimpleNamespace(delay_ms=0), x, sw)
 
 
+@pytest.mark.parametrize("rate", [44100, 48000, 96000])
+def test_short_loss_of_the_sweep_tone_over_background(rate):
+    # Origin FL raw04. Less than a millisecond of quiet between
+    # transients near 19 kHz. Even there the mic still hears sound.
+    sw = lr.mc.default_sweep(rate)
+    start = round(rate * sw.sweep_rate_l * np.log(18500 / sw.f_start))
+    stop = start + round(.00095 * rate)
+    t = np.arange(sw.n_samples) / rate
+    background = .04 + .02 * np.sin(2 * np.pi * 1000 * t)
+    x = sw.signal.copy()
+    x[start:stop] = 0
+    x += background
+    assert lr.mc.sweep_jump(x, rate) is None
+    take = SimpleNamespace(delay_ms=1000)
+    with pytest.raises(io.RefusalError, match="Possible interruption") as caught:
+        io.require_complete_sweep(take, np.pad(x, (rate, 0)), sw)
+    centre = (start + stop) / (2 * rate)
+    assert f"{centre:.3f} s into the sweep" in str(caught.value)
+    assert f"{1 + centre:.3f} s into the recording" in str(caught.value)
+
+    # An abrupt 24 dB dip still carries the tone.
+    x[start:stop] += .063 * sw.signal[start:stop]
+    io.require_complete_sweep(take, np.pad(x, (rate, 0)), sw)
+
+
+def test_short_gap_ignores_quantization_in_the_stop_band():
+    # Near the end of a subwoofer sweep the last few nonzero samples
+    # can surround a window of digital silence.
+    sw = lr.mc.default_sweep(44100)
+    low = signal.butter(2, 40, fs=sw.fs, output="sos")
+    x = signal.sosfilt(low, sw.signal)
+    x = np.round(2 * x * 32768) / 32768
+    io.require_complete_sweep(SimpleNamespace(delay_ms=0), x, sw)
+
+
 def test_gap_outside_the_sweep_is_ignored():
     sweep = lr.mc.default_sweep()
     lead = np.ones(sweep.fs) * .01

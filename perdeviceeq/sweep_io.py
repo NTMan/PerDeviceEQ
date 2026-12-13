@@ -215,6 +215,8 @@ def require_complete_sweep(take, chan, sweep):
                                "Check microphone gain." % (pos / sweep.fs))
     else:
         pos = mc.sweep_jump(active, sweep.fs)
+        if pos is None:
+            pos = mc.sweep_tone_gap(active, sweep, fullscale=FULLSCALE)
     if pos is not None:
         raise RefusalError("Possible interruption %.3f s into the sweep "
                            "(%.3f s into the recording). "

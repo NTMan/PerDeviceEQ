@@ -89,6 +89,7 @@ DEFAULT_F_START = 20.0
 DEFAULT_F_END = 20000.0
 SNR_WARN_DB = 40.0
 SWEEP_GAP_DB = 30.0           # minimum abrupt loss on both sides of a gap
+SWEEP_TONE_FRACTION = .2      # minimum share of window energy in the excitation
 SNR_HP_HZ = 20.0              # level stats ignore below the grid floor
 JITTER_WARN_MS = 2.0          # ROADMAP Task 3 BT sanity threshold
 BT_JITTER_WARNING = "wireless link unstable, HF may be unreliable"
@@ -343,6 +344,13 @@ def estimate_snr(recording, peak_index, sweep, guard_ms=50.0,
     return snr, sig_db, noise_db
 
 
+def _sweep_phasor(sweep, samples):
+    """Both quadratures of the excitation at aligned sample indices."""
+    rate = sweep.sweep_rate_l
+    phase = 2 * np.pi * sweep.f_start * rate * np.expm1(samples / sweep.fs / rate)
+    return np.exp(1j * phase)
+
+
 def sweep_matches(active, sweep):
     """Count windows following the excitation in an aligned recording.
 
@@ -370,12 +378,10 @@ def sweep_matches(active, sweep):
         y = active[left:right]
         y = y - y.mean()
         power = y @ y
-        t = np.arange(left, right) / fs
-        phase = 2 * np.pi * sweep.f_start * rate * np.expm1(t / rate)
         # A matched sinusoid puts about N² A² / 4 in this projection
         # and N A² / 2 in the window. Require a fifth of its energy.
-        match = y @ np.exp(1j * phase)
-        if 2 * abs(match)**2 > .2 * len(y) * power:
+        match = y @ _sweep_phasor(sweep, np.arange(left, right))
+        if 2 * abs(match)**2 > SWEEP_TONE_FRACTION * len(y) * power:
             hits += 1
             # A narrow custom sweep can keep a fixed tone in several
             # successive windows. Count only if no single frequency
@@ -422,6 +428,20 @@ def sweep_jump(active, fs):
     return int(jumps[0]) + span + 1 if jumps.size else None
 
 
+def _gap_contrast(levels, centres, span, guard=0):
+    """Drop in dB relative to both sides, leaving guard hops for transients."""
+    db = 20 * np.log10(np.maximum(levels, 1e-12))
+
+    def flank(side):
+        # A smooth acoustic null can be 30 dB below both distant flanks.
+        # Discount the slope that continues outside the immediate drop.
+        near = db[centres + side * (span + guard)]
+        far = db[centres + side * (2 * span + guard)]
+        return near - np.abs(far - near)
+
+    return np.minimum(flank(-1), flank(1)) - db[centres]
+
+
 def _gap_at_scale(active, hop, fullscale=None):
     """Compare one window with the next two windows on either side."""
     span = 6                         # six hops per window (1.5 to 24 ms)
@@ -431,22 +451,60 @@ def _gap_at_scale(active, hop, fullscale=None):
     frames = np.lib.stride_tricks.sliding_window_view(active, width)[::hop]
     # A muted output can still leave DC on the input.
     rms = frames.std(axis=1, dtype=np.float64)
-    db = 20 * np.log10(np.maximum(rms, 1e-12))
-    centres = np.arange(2 * span, len(db) - 2 * span)
-
-    def flank(step):
-        # A smooth acoustic null can be 30 dB below both distant flanks.
-        # Discount the slope that continues outside the immediate drop.
-        near = db[centres + step]
-        far = db[centres + 2 * step]
-        return near - np.abs(far - near)
-
-    score = np.minimum(flank(-span), flank(span)) - db[centres]
+    centres = np.arange(2 * span, len(rms) - 2 * span)
+    score = _gap_contrast(rms, centres, span)
     if fullscale is not None:
         # Ignore only the flat top itself. A separate gap still counts.
         score[np.abs(frames[centres, width // 2]) >= fullscale] = 0.
     i = int(score.argmax())
     return float(score[i]), int(centres[i]) * hop + width // 2
+
+
+def sweep_tone_gap(active, sweep, *, fullscale=None):
+    """Centre sample of a brief loss of the sweep tone, or None.
+
+    An interruption near 19 kHz left just 0.83 ms between transients.
+    The mic still heard background in that window. Look for a tenfold
+    drop in RMS and require the full 30 dB drop in the excitation
+    itself. Restrict the test to windows with at least four cycles.
+    """
+    fs = sweep.fs
+    hop = max(1, round(.000125 * fs))
+    span, guard = 6, 3               # 0.75 ms window, half a window each side
+    width = span * hop
+    first = max(0, math.ceil(fs * sweep.sweep_rate_l
+                             * math.log(4 * fs / (width * sweep.f_start))))
+    margin = 2 * span + guard
+    if len(active) - first < width + 2 * margin * hop:
+        return None
+    windows = np.lib.stride_tricks.sliding_window_view
+    frames = windows(active[first:], width)[::hop]
+    centres = np.arange(margin, len(frames) - margin)
+    rms = frames.std(axis=1, dtype=np.float64)
+    # Quantization in a stop band can leave just a few isolated bits.
+    # A tenfold drop must start above 1% of the sweep's half-range.
+    rms = np.maximum(rms, .001 * np.ptp(active) / 2)
+    centres = centres[_gap_contrast(rms, centres, span, guard) >= 20.]
+    if fullscale is not None:
+        centres = centres[np.abs(frames[centres, width // 2]) < fullscale]
+    if not centres.size:
+        return None
+
+    ref = _sweep_phasor(sweep, np.arange(first, len(active)))
+    ac = frames - frames.mean(axis=1, keepdims=True)
+    tone = np.abs(np.einsum("ij,ij->i", ac, windows(ref, width)[::hop]))
+    # A pause in unrelated sound can pass the RMS test. Require the
+    # same evidence as sweep_matches on both sides of the gap.
+    heard = 2 * tone**2 > SWEEP_TONE_FRACTION * (width * rms)**2
+    offset = span + guard
+    centres = centres[heard[centres - offset] & heard[centres + offset]]
+    if not centres.size:
+        return None
+    score = _gap_contrast(tone, centres, span, guard)
+    i = int(score.argmax())
+    if score[i] >= SWEEP_GAP_DB:
+        return first + int(centres[i]) * hop + width // 2
+    return None
 
 
 # --- takes, averaging, result ------------------------------------------------
