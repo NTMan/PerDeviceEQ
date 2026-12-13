@@ -422,6 +422,35 @@ def test_short_loss_of_the_sweep_tone_over_background(rate):
     io.require_complete_sweep(take, np.pad(x, (rate, 0)), sw)
 
 
+@pytest.mark.parametrize("rate", [44100, 48000, 96000])
+@pytest.mark.parametrize("when", [.207, .608])
+def test_filtered_splice_in_the_bass(rate, when):
+    # Origin FL had a series of interruptions near 34 Hz. FR had
+    # a phase jump near 93 Hz without an appreciable loss of level.
+    mc = lr.mc
+    sw = mc.generate_sweep(n_samples=round(rate * mc.DEFAULT_N / 48000), fs=rate)
+    x = sw.signal.copy()
+    cut = round(when * rate)
+    if when == .207:
+        block = round(.010 * rate)
+        for i in (cut, cut + 2 * block):
+            x[i:i + block] *= .12
+    else:
+        shift = round(.00025 * rate)
+        x[:cut] = x[shift:cut + shift]
+    window = np.hanning(round(.000125 * rate) + 1)
+    x = np.convolve(x, window / window.sum(), mode="same")
+    x += .04 + np.random.default_rng(42).normal(0, .0001, len(x))
+    assert mc.sweep_gap_score(x, rate)[0] < mc.SWEEP_GAP_DB
+    assert mc.sweep_jump(x, rate) is None
+    assert mc.sweep_tone_gap(x, sw) is None
+    with pytest.raises(io.RefusalError, match="Possible interruption") as caught:
+        io.require_complete_sweep(SimpleNamespace(delay_ms=1000),
+                                  np.pad(x, (rate, 0)), sw)
+    assert f"{when:.3f} s into the sweep" in str(caught.value)
+    assert f"{1 + when:.3f} s into the recording" in str(caught.value)
+
+
 def test_short_gap_ignores_quantization_in_the_stop_band():
     # Near the end of a subwoofer sweep the last few nonzero samples
     # can surround a window of digital silence.

@@ -43,6 +43,7 @@ def test_sweep_gap_ignores_a_deep_acoustic_null():
     assert mc.sweep_gap_score(x, FS)[0] < mc.SWEEP_GAP_DB
     assert mc.sweep_jump(x, FS) is None
     assert mc.sweep_tone_gap(x, sw) is None
+    assert mc.sweep_bass_jump(x, sw) is None
 
 
 def test_short_gap_requires_the_tone_on_both_sides():
@@ -56,9 +57,27 @@ def test_short_gap_requires_the_tone_on_both_sides():
 
 @pytest.mark.parametrize("rate", [44100, 48000, 96000])
 def test_jump_ignores_normal_slopes_and_small_steps(rate):
-    x = mc.default_sweep(rate).signal.copy()
+    sw = mc.default_sweep(rate)
+    x = sw.signal.copy()
     x[len(x) // 4:] += .003
     assert mc.sweep_jump(x, rate) is None
+    assert mc.sweep_bass_jump(x, sw) is None
+
+
+@pytest.mark.parametrize("rate", [44100, 48000, 96000])
+def test_bass_jump_ignores_clipped_cycles_and_quantization(rate):
+    sw = mc.default_sweep(rate)
+    noise = np.random.default_rng(42).normal(0, .0001, sw.n_samples)
+    for gain in (2.1, 10, 40):
+        x = np.clip(gain * sw.signal, -1, 1)
+        assert mc.sweep_bass_jump(x + noise, sw) is None
+    assert mc.sweep_bass_jump(np.round(16 * sw.signal), sw) is None
+
+
+def test_bass_jump_requires_enough_bass_to_compare():
+    for start in (249.9, 500):
+        sw = mc.generate_sweep(f_start=start)
+        assert mc.sweep_bass_jump(sw.signal, sw) is None
 
 
 @pytest.fixture(scope="module")

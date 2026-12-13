@@ -428,6 +428,49 @@ def sweep_jump(active, fs):
     return int(jumps[0]) + span + 1 if jumps.size else None
 
 
+def sweep_bass_jump(active, sweep):
+    """Find a splice smeared over several samples in the bass.
+
+    The transducer can turn a phase jump into several steep slopes.
+    No single step stands out. Compare the change of slope across
+    about 60 us with both neighbouring 2 ms stretches, leaving half
+    a millisecond on either side for the transient. At 250 Hz each
+    stretch already spans half a cycle.
+    """
+    fs = sweep.fs
+    lag = max(1, round(fs / 16000))
+    guard = round(.0005 * fs)
+    span = max(1, round(.002 * fs))
+    margin = span + guard
+    end = int(fs * sweep.sweep_rate_l * math.log(250 / sweep.f_start))
+    if min(end, len(active)) <= 2 * (margin + lag):
+        return None
+    bass = active[:end]
+    slope = bass[lag:] - bass[:-lag]
+    bend = np.abs(slope[lag:] - slope[:-lag])
+    # A clipped sine changes slope abruptly, but by no more than
+    # the slope leading into the flat top. Require both a large
+    # change and a fivefold excess over the local curvature.
+    steep = np.maximum(np.abs(slope[:-lag]), np.abs(slope[lag:]))
+    limit = np.maximum(1.5 * steep, 5 * bend)
+    windows = np.lib.stride_tricks.sliding_window_view
+    peaks = windows(limit, span).max(axis=1)
+    offset = span + 2 * guard + 1
+    sides = np.maximum(peaks[:-offset], peaks[offset:])
+    middle = bend[margin:-margin]
+    edges = np.flatnonzero((middle > sides) & (middle > .01 * np.ptp(active)))
+    if not edges.size:
+        return None
+    # Severe clipping can put the entire crossing between two flat
+    # plateaus inside the guard. Look for an actual swing above the
+    # local noise on at least one side (a dropout can mute the other).
+    frames = windows(bass, span)
+    left = np.ptp(frames[edges + lag], axis=1)
+    right = np.ptp(frames[edges + lag + offset], axis=1)
+    jumps = edges[np.maximum(left, right) > sides[edges]]
+    return int(jumps[0]) + margin + lag if jumps.size else None
+
+
 def _gap_contrast(levels, centres, span, guard=0):
     """Drop in dB relative to both sides, leaving guard hops for transients."""
     db = 20 * np.log10(np.maximum(levels, 1e-12))
