@@ -45,7 +45,7 @@ def test_a_loss_under_half_a_readable_step_paints_nothing():
            "heard_offset_db": -50.0}
     got = gui.EqWindow._loss_prepared(_window([base, top]))
     fq, prepared = got
-    (_level, d), = prepared[0]
+    (_level, d), = prepared["FL"]
     assert float(np.max(d[fq > 200.0])) == 0.0
     assert 2.5 < float(np.median(d[fq < 80.0])) < 3.5
     assert level_run.WORTH_A_LINE_DB == 0.5 * level_run.MIN_READABLE_STEP
@@ -72,3 +72,14 @@ def test_loss_line_does_not_span_unmeasured_bins_or_prescribe_a_floor():
     assert advice(w, loss) == "Shortfall up to 2.0 dB at 20.3 Hz · 20 Hz, 20.3 Hz"
     assert advice(w, [.04, 1.]) == "Shortfall up to 1.0 dB at 20.1 Hz"
     assert advice(w, [1., 0.] * 4) == "Shortfall up to 1.0 dB at 20 Hz · 4 affected bands"
+
+
+def test_the_strip_reads_both_positions_but_the_curve_reads_its_own():
+    prepared = {"FL": [(.60, np.array([3.]))], "FR": [(.75, np.array([2.]))]}
+    w = types.SimpleNamespace(_loss_prepared=lambda: ([120.], prepared))
+    adj = {"FL": np.array([-12.]), "FR": np.array([0.])}
+    for ch, loss in (("FR", [2.]), ("FL", [0.])):
+        w.cur_ch = ch
+        assert gui.EqWindow._loss_at(w, .80, adj) == loss
+        assert gui.EqWindow._unsafe_from(w, adj) == .75
+    assert gui.EqWindow._loss_at(w, .80, {"FR": adj["FR"]}) is None

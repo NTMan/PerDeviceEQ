@@ -168,10 +168,13 @@ def test_the_meter_hears_each_channels_balance():
 
 
 def test_what_the_rig_receives_counts_the_balance():
-    win = _win({"FL": gui._slot_from({"bands": [], "balance": -1.0})},
-               bands=[], cur_ch="FL", preamp=-3.0, current_pid="p",
-               store=types.SimpleNamespace(
-                   get=lambda pid: {"floor_off": True}),
-               pref_layers=types.SimpleNamespace(active_bands=lambda: []))
-    got = gui.EqWindow._delivered_db(win, [100.0, 1000.0])
-    assert list(got) == pytest.approx([-4.0, -4.0])
+    p = {"passport": {"FL": {"rungs": [{"level": 0.1}]}}}
+    win = _win({}, cur_ch="FR", preamp=-3.0, current_pid="p",
+               store={"p": p}, node="sink", bypass_row=_Row(False),
+               _positions=lambda: {"AUX0": "FL"},
+               _applied_chains=lambda: [("AUX0", -1.0, [])])
+    deliver = gui.EqWindow._delivered_db
+    assert list(deliver(win, [100., 1000.])["FL"]) == pytest.approx([-4., -4.])
+    assert list(deliver(win, [100.], preamp=-2.)["FL"]) == [-3.]
+    win.bypass_row = _Row(True)
+    assert list(deliver(win, [100.], preamp=-2.)["FL"]) == [0.]

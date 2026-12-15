@@ -153,7 +153,10 @@ listener, headroom that never lies.
     beyond the map. Red shows a shortfall and turns striped where
     the map ends. Without a map the fader has no extra marks.
     The line under the graph reports the largest shortfall, its
-    frequency and the separate affected bands.
+    frequency and the separate affected bands. Each map uses the
+    chain of its measured output. The strip takes the first loss
+    across matching positions, even if a later rung recovers. The
+    curve and advice stay with the selected position.
   - The correction, the taste and the preamp are separate filter graphs
     on a node (hook protocol 5): a change of the taste or the preamp is
     one write, and every device that is playing hears it as the hand

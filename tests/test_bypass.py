@@ -52,18 +52,20 @@ def test_a_press_is_written_under_its_own_key_and_kept():
         view=types.SimpleNamespace(
             set_active=lambda a: seen.append(("view", a))),
         _update_meter=lambda: seen.append("meter"),
-        _update_headroom=lambda: seen.append("headroom"))
+        _update_headroom=lambda: seen.append("headroom"),
+        _sync_loss=lambda force: seen.append(("loss", force)))
     win._publish_bypass = types.MethodType(
         _method("_publish_bypass", **names), win)
     on_bypass(win)
     assert seen == [("view", False), ("publish", "@bypass", "1"),
-                    "meter", "headroom"]
+                    "meter", "headroom", ("loss", True)]
     assert saved == [{"device_card": True, "bypass": True}]
     seen.clear()
     win.bypass_row.on = False
     on_bypass(win)
     assert ("publish", "@bypass", "") in seen
     assert saved[-1] == {"device_card": True, "bypass": False}
+    assert ("loss", True) in seen
 
 
 def test_only_its_button_releases_it():

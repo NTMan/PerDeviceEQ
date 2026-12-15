@@ -674,10 +674,16 @@ class EqWindow(Adw.ApplicationWindow):
         if not force and self._loss_vol is not None and abs(vol - self._loss_vol) < 1e-4:
             return
         self._loss_vol = vol
-        loss = self._loss_at(vol)
+        got = self._loss_prepared()
+        if got:
+            adj = self._delivered_db(got[0])
+            loss = self._loss_at(vol, adj)
+            self.level_strip.set_state(vol, self._unsafe_from(adj),
+                                       self._unknown_from(adj))
+        else:
+            loss = None
+            self.level_strip.set_state(vol, None, self._unknown_from())
         self.view.set_loss(loss)
-        self.level_strip.set_state(vol, self._unsafe_from(),
-                                   self._unknown_from())
         self.view.set_headroom(*self._headroom_cubes(loss))
         self.view.set_advice(self._loss_advice(loss))
 
@@ -690,7 +696,8 @@ class EqWindow(Adw.ApplicationWindow):
         if adj is None:
             with np.errstate(all="ignore"):
                 adj = self._delivered_db(freqs)
-        limits = (level_run.first_shortfall(steps, adj) for steps in prepared)
+        limits = (level_run.first_shortfall(steps, adj[key])
+                  for key, steps in prepared.items() if key in adj)
         return min((v for v in limits if v is not None), default=None)
 
     def _unknown_from(self, adj=None):
@@ -703,13 +710,10 @@ class EqWindow(Adw.ApplicationWindow):
         m = (p.get("measurement") or {})
         grid = m.get("grid") or {}
         maps = level_run.maps_of(p)
-        ends = [max(rungs, key=lambda r: r["level"])
-                for rungs in maps.values() if rungs]
-        # A completed walk on one channel cannot clear a capture
-        # limit on another, even when they ended on the same rung.
-        top = min((r["level"] for r in ends if r.get("stopped_by") != "rungs"),
-                  default=None)
-        if top is None or not grid:
+        ends = {key: max(rows, key=lambda r: r["level"])
+                for key, rows in maps.items() if rows}
+        if not grid or not any(r.get("stopped_by") != "rungs"
+                               for r in ends.values()):
             return None
         # Convert delivered level back to the knob, including the
         # prospective preamp while dragging the protection floor.
@@ -719,9 +723,15 @@ class EqWindow(Adw.ApplicationWindow):
             freqs = np.array([lo * 2.0 ** (i / ppo) for i in range(n)])
             with np.errstate(all="ignore"):
                 adj = self._delivered_db(freqs)
-        worst = float(np.nanmax(adj)) if len(adj) else 0.0
-        knob = top * 10.0 ** (-worst / 60.0)
-        return None if knob >= 1.0 else max(0.0, min(1.0, knob))
+        limits = []
+        for key, end in ends.items():
+            if end.get("stopped_by") == "rungs" or key not in adj:
+                continue
+            peak = float(np.nanmax(adj[key]))
+            knob = end["level"] * 10.0 ** (-peak / 60.0)
+            if knob < 1.0:
+                limits.append(max(0.0, knob))
+        return min(limits, default=None)
 
     def _level_dragged(self, volume):
         """The strip is a duplicate of the system knob, so it writes
@@ -778,53 +788,27 @@ class EqWindow(Adw.ApplicationWindow):
         return text + " · " + ", ".join(span(b[0], b[-1]) for b in bands)
 
     def _delivered_db(self, freqs, preamp=None):
-        """What the correction adds at each frequency, in dB.
+        """Gain at each frequency on the output of each measured position.
 
-        The preamp takes decibels off everywhere and the filters give
-        some back where they lift, so this is a CURVE and not a
-        number. At a frequency lifted by 10 dB against a preamp of
-        -10 it is zero -- the rig gets exactly what the sweep gave it
-        -- and two octaves up it is -10.
+        The playback meter already resolves the assignments, the common
+        correction of a one-channel profile, the floor and the taste.
+        Only the preamp can differ while previewing a floor drag.
         """
-        # THE TASTE IS PART OF WHAT THE RIG RECEIVES. It is not part
-        # of a profile -- it composes over the correction, after it,
-        # for every chain -- and this reading had been leaving it out
-        # entirely. His own layer lifts 50 Hz by twelve decibels, so
-        # the arithmetic was crediting the driver with twelve it never
-        # got to keep, and reported clean at levels where his ear and
-        # a multitone probe both say the rig is four decibels short.
-        bands = [eq.Band.from_dict(b) if isinstance(b, dict) else b
-                 for b in (self.bands or [])]
-        # THE FLOOR IS IN THE CHAIN TOO, and it was the one part of it
-        # this reading could not see. floor_bands() never enters a
-        # profile's band lists -- it is assembled when the graph is
-        # built -- so cutting the floor lower did nothing here except
-        # let the automatic preamp off its leash, which made
-        # EVERYTHING read louder and walked the safe level backwards.
-        # His words: the harder he cut, the less volume he was
-        # allowed.
-        try:
-            prof = self.store.get(self.current_pid) or {}
-            bands += [eq.Band.from_dict(b)
-                      for b in (eq.floor_bands(prof) or [])]
-        except Exception:
-            pass
-        try:
-            bands += [eq.Band.from_dict(b) if isinstance(b, dict) else b
-                      for b in (self.pref_layers.active_bands() or [])]
-        except Exception:
-            pass
-        pre = (float(getattr(self, "preamp", 0.0) or 0.0)
-               if preamp is None else float(preamp))
-        # and the channel plays at its own level: its balance rides on
-        # the preamp
-        pre += float((self.slots.get(self.cur_ch) or {})
-                     .get("balance") or 0.0)
-        try:
-            return np.asarray(eq.response_db(pre, bands, list(freqs)),
-                              float)
-        except Exception:
-            return np.full(len(freqs), pre)
+        p = self.store.get(self.current_pid) or {}
+        outputs = level_run.mapped_outputs(p, self.node, self._positions())
+        if not outputs:
+            return {}
+        if self.bypass_row.get_active():
+            return {key: np.zeros(len(freqs)) for key in outputs}
+        pre = self.preamp if preamp is None else preamp
+        chains = {ch: (bal, bands) for ch, bal, bands in self._applied_chains()}
+        delivered = {}
+        for key, out in outputs.items():
+            if out in chains:
+                balance, bands = chains[out]
+                delivered[key] = np.asarray(
+                    eq.response_db(pre + balance, bands, freqs), float)
+        return delivered
 
     def _loss_prepared(self):
         """Everything the loss reading needs that does NOT depend on
@@ -847,15 +831,15 @@ class EqWindow(Adw.ApplicationWindow):
         p = self.store.get(self.current_pid) or {}
         m = (p.get("measurement") or {})
         grid = m.get("grid") or {}
-        maps = []
-        for rungs in level_run.maps_of(p).values():
+        maps = {}
+        for key, rungs in level_run.maps_of(p).items():
             if len(rungs or []) >= 2:
-                maps.append(sorted(rungs, key=lambda r: r["level"]))
+                maps[key] = sorted(rungs, key=lambda r: r["level"])
         if not maps or not grid:
             self._loss_cache = ()
             return self._loss_cache
         lo, ppo = float(grid["f_lo"]), float(grid["ppo"])
-        n = max(len(r["mag_db"]) for rungs in maps for r in rungs)
+        n = max(len(r["mag_db"]) for rungs in maps.values() for r in rungs)
         freqs = np.array([lo * 2.0 ** (i / ppo) for i in range(n)])
         # THE MAP CARRIES ITS OWN SCATTER, measured by playing its
         # base rung twice, in the same conditions as the loss it
@@ -863,7 +847,7 @@ class EqWindow(Adw.ApplicationWindow):
         # which is where this number used to come from -- and which
         # tied a map to a measurement it has nothing to do with.
         own = None
-        for rungs in maps:
+        for rungs in maps.values():
             sc = rungs[0].get("scatter_db")
             if sc:
                 a = np.array([np.nan if x is None else float(x)
@@ -886,8 +870,8 @@ class EqWindow(Adw.ApplicationWindow):
         # visibly moved. One bar for everything the loss feeds, and
         # it is the bar three of the four already used.
         gate = np.fmax(gate, level_run.WORTH_A_LINE_DB)
-        prepared = []
-        for rungs in maps:
+        prepared = {}
+        for key, rungs in maps.items():
             # THE BASE IS THE QUIETEST RUNG THAT IS ITSELF HEARD, not
             # simply the quietest. Everything is read against it, so
             # its own noise enters every reading: on a walk whose base
@@ -937,7 +921,7 @@ class EqWindow(Adw.ApplicationWindow):
                     d = np.where(d > gate, d, 0.0)
                 steps.append((float(r["level"]), np.nan_to_num(d)))
             if steps:
-                prepared.append(steps)
+                prepared[key] = steps
         # THE CORRECTION'S OWN CURVE IS NOT CACHED WITH THE MAP. The
         # map is a property of the rig and costs a sixth of a second
         # to work out; the correction changes whenever a handle moves
@@ -975,17 +959,18 @@ class EqWindow(Adw.ApplicationWindow):
         if adj is None:
             with np.errstate(all="ignore"):
                 adj = self._delivered_db(freqs)
-        with np.errstate(all="ignore"):
-            here = float(volume) * 10.0 ** (adj / 60.0)
-        worst = None
-        for steps in prepared:
-            take = np.zeros(len(freqs))
-            for level, d in steps:
-                take = np.where(here >= level - 1e-9, d, take)
-            worst = take if worst is None else np.fmax(worst, take)
-        if worst is None:
+        # The graph subtracts this curve from the visible target's
+        # response. Another target can warn on the shared slider, but
+        # it cannot change the measured response of this one.
+        key = self.cur_ch
+        if key not in prepared or key not in adj:
             return None
-        return [None if not np.isfinite(v) else float(v) for v in worst]
+        with np.errstate(all="ignore"):
+            here = float(volume) * 10.0 ** (np.asarray(adj[key]) / 60.0)
+        take = np.zeros(len(freqs))
+        for level, d in prepared[key]:
+            take = np.where(here >= level - 1e-9, d, take)
+        return [None if not np.isfinite(v) else float(v) for v in take]
 
     def _spread(self, ppo, n):
         """How much two sweeps of one rig disagree, per frequency --
@@ -2691,6 +2676,7 @@ class EqWindow(Adw.ApplicationWindow):
         self._dress_routing()
         self._label_targets()
         self._apply_chain_change()
+        self._sync_loss(force=True)
 
     def _replay_routing(self, change, redo):
         """Follow the original device and jack without switching the UI.
@@ -3308,6 +3294,7 @@ class EqWindow(Adw.ApplicationWindow):
         self._publish_bypass()
         self._update_meter()
         self._update_headroom()
+        self._sync_loss(force=True)
 
     def _publish_bypass(self):
         """Bypass as the window shows it, to the hook, through the one

@@ -1811,10 +1811,10 @@ def test_volume_capture_limit_is_independent_of_map_order(win, monkeypatch, orde
     p = {"measurement": {"grid": {"f_lo": 20, "ppo": 12},
                          "sessions": {"headroom": maps}}}
     monkeypatch.setattr(w.store, "get", lambda pid: p)
-    monkeypatch.setattr(w, "_delivered_db", lambda f: [0.])
+    monkeypatch.setattr(w, "_delivered_db", lambda f: {"FR": [0.], "FL": [0.]})
     assert w._unknown_from() == .8
-    assert w._unknown_from([6.]) == pytest.approx(.8 * 10 ** (-.1))
-    assert w._unknown_from([-12.]) is None
+    assert w._unknown_from({"FR": [6.], "FL": [-12.]}) == pytest.approx(.8 * 10 ** (-.1))
+    assert w._unknown_from({"FR": [-12.], "FL": [6.]}) is None
     maps["FR"][0]["stopped_by"] = "rungs"
     assert w._unknown_from() is None
 
@@ -1849,9 +1849,9 @@ def test_volume_keeps_the_graphs_loss_above_the_last_rung(win, monkeypatch):
     last = {"level": .656, "mag_db": [0., 0.], "stopped_by": "capture"}
     p = {"measurement": {"grid": grid, "sessions": {"headroom": {"FL": [last]}}}}
     monkeypatch.setattr(w.store, "get", lambda pid: p)
-    monkeypatch.setattr(w, "_delivered_db", lambda f: gui.np.zeros(len(f)))
+    monkeypatch.setattr(w, "_delivered_db", lambda f: {"FL": gui.np.zeros(len(f))})
     steps = [(.515, gui.np.array([2., 0.])), (.656, gui.np.array([10.7, 0.]))]
-    w._loss_cache = (gui.np.array([20., 21.2]), [steps])
+    w._loss_cache = (gui.np.array([20., 21.2]), {"FL": steps})
     w._sync_loss()
     assert w.view._loss == [10.7, 0.]
     strip = w.level_strip

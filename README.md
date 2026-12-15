@@ -432,7 +432,11 @@ What the editor does with that map:
   continues to 100%. **Grey** means the map ends before any loss was
   found. **Striped red** means the output already falls short and the
   map cannot tell how much worse it gets. Hover over the slider to
-  see both limits in percent.
+  see both limits in percent. The slider uses the earliest limit
+  across matched outputs. The graph and the line below it follow
+  the selected position. Each map uses the EQ on its own output.
+  A different device name or output breaks the match. For an older
+  map with no output name the position must have exactly one output.
 * **The green curve** (*predicted*, visible with the eye button) turns
   red at the affected frequencies and becomes *what you hear*. Beyond
   the last measured level for a frequency it keeps the last known loss.

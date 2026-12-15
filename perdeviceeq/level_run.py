@@ -1123,6 +1123,27 @@ def maps_of(prof):
     return out
 
 
+def mapped_outputs(profile, sink, positions):
+    """Match a map to the output that played the sweep at this position.
+
+    Older walks have no output name. Only infer one when the position
+    has a single route. A correction can serve two outputs without the
+    measurement of one describing the other.
+    """
+    passport = passport_of(profile)
+    out = {}
+    for key in maps_of(profile):
+        cond = (passport.get(key) or {}).get("conditions") or {}
+        if cond.get("sink") and cond["sink"] != sink:
+            continue
+        named = cond.get("output_channel")
+        choices = [ch for ch, pos in positions.items()
+                   if pos == key and (not named or ch == named)]
+        if len(choices) == 1:
+            out[key] = choices[0]
+    return out
+
+
 PASSPORT_LEGACY_SID = "headroom"
 
 

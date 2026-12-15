@@ -2216,3 +2216,17 @@ def test_rebuild_stops_if_the_recorder_fails_during_the_seating_check(monkeypatc
     with pytest.raises(OSError, match="capture lost"):
         level_run.headroom_map("sink", {}, 1, .4, have=kept)
     assert played == [.4]
+
+
+def test_the_map_follows_the_measured_output_and_position():
+    walks = {"FL": {"rungs": [{"level": .4}]},
+             "FR": {"rungs": [{"level": .5}]}}
+    p = {"passport": walks}
+    positions = {"AUX0": "FL", "AUX1": "FR", "AUX2": "FL", "AUX3": None}
+    assert level_run.mapped_outputs(p, "sink", positions) == {"FR": "AUX1"}
+    walks["FL"]["conditions"] = {"sink": "sink", "output_channel": "AUX2"}
+    assert level_run.mapped_outputs(p, "sink", positions) == {
+        "FL": "AUX2", "FR": "AUX1"}
+    assert level_run.mapped_outputs(p, "other", positions) == {"FR": "AUX1"}
+    positions["AUX2"] = None
+    assert level_run.mapped_outputs(p, "sink", positions) == {"FR": "AUX1"}
