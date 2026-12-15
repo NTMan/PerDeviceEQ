@@ -149,10 +149,17 @@ python3 tools/convert_v8.py
 
 It converts every profile in `~/.config/per-device-eq/profiles` and
 keeps each schema 7 file beside it as `<id>.json.v7`, which the app does
-not read; what a device plays does not change. A package exported
-earlier is converted when named: `python3 tools/convert_v8.py
-buds.pdeq` writes `buds.v8.pdeq` beside it. With `-n` it shows what
-would change and writes nothing.
+not read. Conversion preserves the channel filters and balance.
+For an earlier export, `python3 tools/convert_v8.py buds.pdeq` writes
+`buds.v8.pdeq` beside it. With `-n` it shows what would change and
+writes nothing.
+
+**Check AUX outputs before playback.** Version 5.2.0 could guess
+positions from the order of the buses. After the update, manual
+assignments remain, but those guesses become **Unassigned**. Expand
+**Device** and assign each AUX output you use according to its wiring.
+An unassigned output keeps Taste and Preamp but gets no device
+correction, Balance or protective high-pass filter (Floor).
 
 ### Run from source
 
