@@ -5,10 +5,10 @@
 
 import json, sys
 
-from .config import CLEAN_ID
+from .config import CLEAN_ID, PROTOCOL
+from .integration import seed_hook
 from .profiles import ProfileStore
-from .pw_backend import (list_sinks, list_sources, node_params,
-                         backend)
+from .pw_backend import list_sinks, list_sources, node_params
 
 
 def cmd_list():
@@ -48,13 +48,11 @@ def cmd_apply():
     """Push every bound device's value and the listener's record into the
     'per-device-eq' metadata (ProfileStore.wire_state); the WP hook applies
     them. Requires the hook to be installed (run --install once)."""
-    up, ver = backend().wait_for_hook()
-    if not up:
-        print("the hook is not listening -- nothing was sent. Wait a "
-              "moment and try again, or run --install once.",
-              file=sys.stderr)
+    error, sent, total = seed_hook()
+    if error:
+        print("%s. Nothing was sent. Check the hook with --install."
+              % error, file=sys.stderr)
         return 1
-    sent, total = backend().publish_state(ProfileStore().wire_state())
     print("sent %d of %d entries (hook protocol %s)"
-          % (sent, total, ver))
+          % (sent, total, PROTOCOL))
     return 0 if sent == total else 1

@@ -9,7 +9,8 @@ No GTK; filesystem + a couple of best-effort CLI refreshes via pw_backend._run.
 
 import os, re, sys
 
-from .config import (HOOK_SRC_CANDIDATES, WP_SCRIPT, WP_SCRIPT_STALE, WP_CONF,
+from .config import (PROTOCOL, HOOK_SRC_CANDIDATES, WP_SCRIPT,
+                     WP_SCRIPT_STALE, WP_CONF,
                      HOOK_CONF, SYS_DESKTOP_FILE, ICON_SRC_CANDIDATES,
                      DESKTOP_SRC_CANDIDATES, USER_ICON_FILE, USER_DESKTOP_FILE)
 from .pw_backend import _run
@@ -62,7 +63,7 @@ def install_hook():
     return lua_changed or conf_changed
 
 def seed_hook():
-    """Feed a hook that has just been installed. Returns (up, sent, total).
+    """Feed the loaded hook. Returns (error or None, sent, total).
 
     It starts with nothing: its own state is empty, the window
     publishes only the device it has open, and the bindings file it
@@ -74,11 +75,17 @@ def seed_hook():
     """
     from .profiles import ProfileStore
     from .pw_backend import backend
-    up, _ver = backend().wait_for_hook()
+    server = backend()
+    up, ver = server.wait_for_hook()
     if not up:
-        return False, 0, 0
-    sent, total = backend().publish_state(ProfileStore().wire_state())
-    return True, sent, total
+        return "the hook is not listening", 0, 0
+    # A stamp proves that a hook is listening. Protocol 4 would
+    # store a protocol 5 device record as a single filter graph.
+    if ver is not None and str(ver) != PROTOCOL:
+        return ("the loaded hook speaks protocol %s, expected %s"
+                % (ver, PROTOCOL)), 0, 0
+    sent, total = server.publish_state(ProfileStore().wire_state())
+    return None, sent, total
 
 
 def install_full():
@@ -113,12 +120,13 @@ def install_full():
     # and then, three seconds later, "the hook never came up" is the
     # same lie in two acts. Wait for the stamp, feed the hook, and
     # let the caller narrate ONE outcome.
-    up, sent, total = (True, 0, 0)
+    error, sent, total = (None, 0, 0)
     if restarted is not False:
-        up, sent, total = seed_hook()
+        error, sent, total = seed_hook()
     return {"hook": changed, "desktop": desk,
             "restarted": restarted,
-            "hook_up": up, "sent": sent, "total": total}
+            "hook_up": error is None, "hook_error": error,
+            "sent": sent, "total": total}
 
 
 def hook_installed():

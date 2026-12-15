@@ -118,8 +118,8 @@ def main():
             print(str(e), file=sys.stderr)
             return 2
         if not res["hook_up"]:
-            print("the hook did not come up: installation did not "
-                  "finish. Wait a moment and run --install again.",
+            print("%s. Nothing was sent. Check WirePlumber on the host "
+                  "and run --install again." % res["hook_error"],
                   file=sys.stderr)
             return 2
         print("hook + config installed; WirePlumber restarted once..."
