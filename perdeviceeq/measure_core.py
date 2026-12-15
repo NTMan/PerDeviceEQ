@@ -1026,8 +1026,8 @@ def main(argv=None):
     g.add_argument("--fs", type=int, default=DEFAULT_FS)
     g.add_argument("--f-start", type=float, default=DEFAULT_F_START)
     g.add_argument("--f-end", type=float, default=DEFAULT_F_END)
-    g.add_argument("--pre-silence", type=float, default=1.0)
-    g.add_argument("--post-silence", type=float, default=0.5)
+    g.add_argument("--pre-silence", type=float, default=DEFAULT_PRE_SILENCE)
+    g.add_argument("--post-silence", type=float, default=DEFAULT_POST_SILENCE)
     g.set_defaults(func=_cli_gen)
 
     r = sub.add_parser("process", help="recorded take wavs -> result JSON")

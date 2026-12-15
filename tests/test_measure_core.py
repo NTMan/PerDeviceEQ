@@ -467,6 +467,25 @@ def test_the_sweep_and_its_lead_come_from_one_place():
     assert mc.DEFAULT_PRE_SILENCE >= need
 
 
+@pytest.mark.parametrize("options,lead,tail", [
+    ([], mc.DEFAULT_PRE_SILENCE, mc.DEFAULT_POST_SILENCE),
+    (["--pre-silence", "2", "--post-silence", "1"], 2., 1.),
+])
+def test_command_line_sweeps_share_the_session_padding(
+        tmp_path, monkeypatch, options, lead, tail):
+    from tools import measure_run
+
+    wav = tmp_path / "sweep.wav"
+    mc.main(["gen", str(wav)] + options)
+    sidecar = json.loads((tmp_path / "sweep.wav.json").read_text())
+    assert (sidecar["pre_silence_s"], sidecar["post_silence_s"]) == (lead, tail)
+
+    monkeypatch.setattr(measure_run, "measure",
+                        lambda a: (a.pre_silence, a.post_silence))
+    assert measure_run.main(["--sink", "s", "--source", "m"] + options) == (
+        lead, tail)
+
+
 def test_the_standalone_tracker_follows_the_measurement_sweep():
     """tools/sweep_track.py stays free of imports so it can be dropped
     on a machine with nothing installed, which means its copy of the
