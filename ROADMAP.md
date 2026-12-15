@@ -124,6 +124,10 @@ listener, headroom that never lies.
     the emitted frequency over time on the selected input. If the
     impulse fails to locate a sweep, Measure tries correlation on
     the same recording. A failed search leaves the working level alone.
+  - Before accepting a take or a level step, Measure also checks for
+    brief losses of the sweep tone over background and filtered jumps
+    in the bass. In debug runs a failed take keeps its raw recording
+    across retries. The error names the file.
   - When a sweep fails after a new rung was accepted, Measure saves
     the partial map as one undoable edit and reports both steps in a
     dialog. The recording level stays unchanged. Stop cancels the run.
@@ -185,6 +189,10 @@ listener, headroom that never lies.
     on the canvas, shown and deletable, and goes into no mean, spread
     or count -- in the window, the fit, the export and the trust score
     alike.
+  - At known gains Measure can exclude several takes with weaker bass
+    together. If the midrange spread blocks the comparison, it can
+    try once more after individual midrange outliers drop out. A strict
+    majority of the original clean takes must still agree.
   - A known change of output device or channel, microphone, jack or
     capture column releases the measurement level fader. The line under
     it names the passport and the difference. Select a probe to resume
@@ -235,6 +243,13 @@ listener, headroom that never lies.
   especially after a gain change (tools/scatter_probe.py).
 - Decide when takes from different sittings on one canvas can be
   averaged together if the measurement conditions changed.
+- Check a whole sitting against a repeatable reference for the same
+  device, channel, rig and levels. On Origin, 14 of 18 takes counted
+  despite a drop of over 20 dB in the bass across the sitting. Test
+  both directions with a known seal and an open vent. More bass can
+  also mean a covered vent. Warn about a change without diagnosing
+  its cause or dropping takes. With no comparable reference leave
+  the result unknown.
 - Find a common level axis for carrying a map to another amplifier.
 - The UMIK-2's analogue preamp over its vendor HID interface, with the
   M62 work, and only for rigs whose own chain already reaches their
