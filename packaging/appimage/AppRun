@@ -6,6 +6,9 @@
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PYLIB="$(ls -d "$HERE"/usr/lib64/python3.* 2>/dev/null | head -1)"
 
+# A desktop entry must survive the unmount. An extracted tree
+# needs this wrapper to set up its Python and GTK environment.
+export PDEQ_APPIMAGE="${APPIMAGE:-$HERE/AppRun}"
 export PYTHONHOME="$HERE/usr"
 export PYTHONPATH="$PYLIB/site-packages:$HERE/usr/share/per-device-eq${PYTHONPATH:+:$PYTHONPATH}"
 export LD_LIBRARY_PATH="$HERE/usr/lib64:$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

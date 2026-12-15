@@ -195,7 +195,23 @@ def _first_existing(paths):
             return p
     return None
 
+def _exec_arg(value):
+    """Quote one Exec argument, then escape it for the desktop key file."""
+    arg = "".join("\\" + c if c in '\\$"`' else c for c in value)
+    arg = (arg.replace("\\", "\\\\").replace("%", "%%")
+           .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t"))
+    return '"' + arg + '"'
+
 def _launcher_exec():
+    image = os.environ.get("PDEQ_APPIMAGE")
+    if image:
+        # Exec forbids '=' in the executable. GIO checks that file
+        # before expanding %% to %. Pass either name as an argument,
+        # keeping the command itself constant.
+        if "=" in image or "%" in image:
+            return "/bin/sh -c %s %s" % (_exec_arg('exec "$0"'),
+                                         _exec_arg(image))
+        return _exec_arg(image)
     launcher = os.path.abspath(sys.argv[0])
     if os.access(launcher, os.X_OK):
         return launcher
@@ -228,7 +244,8 @@ def install_desktop_integration():
     # take the shipped .desktop but point Exec= at how we were actually launched
     # (so it works when run from a source checkout, not only when in PATH)
     with open(dsrc, encoding="utf-8") as f:
-        text = re.sub(r"(?m)^Exec=.*$", "Exec=" + _launcher_exec(), f.read())
+        text = re.sub(r"(?m)^Exec=.*$", lambda _: "Exec=" + _launcher_exec(),
+                      f.read())
     changed |= _write_if_changed(USER_DESKTOP_FILE, text)
     if changed:                            # best-effort cache refresh (ignore if absent)
         _run(["gtk-update-icon-cache", "-f", "-t",
