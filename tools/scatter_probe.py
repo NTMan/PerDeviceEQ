@@ -49,7 +49,9 @@ BEFORE RUNNING IT: sweeps play at and above the starting level. This
 is a calibration, not a measurement -- it answers how many sweeps a
 rung needs, once, and is not meant to be run again.
 
-Runs from any directory. The volume is left where the walk stopped.
+The backend restores the output volume after each sweep. Each reading
+includes the selected input column's gain just before playback, if
+available. The last rung can contain fewer than the requested repeats.
 """
 
 import argparse
@@ -67,7 +69,7 @@ from perdeviceeq.audio_backend import end_on_signals         # noqa: E402
 from perdeviceeq import level_run                            # noqa: E402
 from perdeviceeq import measure_core as mc                   # noqa: E402
 from perdeviceeq import pw_backend                           # noqa: E402
-from perdeviceeq.sweep_io import write_sweep_files           # noqa: E402
+from perdeviceeq import sweep_io                             # noqa: E402
 
 
 def find(items, needle):
@@ -89,7 +91,19 @@ def current_volume(sink):
     return g[0] if isinstance(g, (tuple, list)) else g
 
 
-def main():
+def capture_gain(source, column):
+    """Read the selected column and its active route in one snapshot."""
+    dump = sweep_io.pw_dump()
+    node = sweep_io.resolve_node(dump, source["id"], "Audio/Source")
+    ident = sweep_io.node_ident(node)
+    if (ident["name"] != source["name"]
+            or ident["media_class"] != "Audio/Source"):
+        raise sweep_io.RefusalError("The measurement input changed.")
+    routes = pw_backend.input_routes(source["name"], dump)
+    return pw_backend.capture_gain_of_node(node, routes, column)
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sink", required=True)
     ap.add_argument("--mic", required=True)
@@ -122,8 +136,13 @@ def main():
                          "--below")
     ap.add_argument("--stop-peak", type=float,
                     default=level_run.AUTO_PEAK_CEIL,
-                    help="stop before a capture peak above this")
-    a = ap.parse_args()
+                    help="stop after the first capture at or above "
+                         "this peak in dBFS")
+    a = ap.parse_args(argv)
+    if a.rungs < 1 or a.repeats < 1:
+        ap.error("--rungs and --repeats must be positive")
+    if not np.isfinite(a.stop_peak):
+        ap.error("--stop-peak must be finite")
 
     sink = find(pw_backend.list_sinks(), a.sink)
     src = find(pw_backend.list_sources(), a.mic)
@@ -138,7 +157,7 @@ def main():
                   "--column 0..%d" % (src["name"], width, width - 1))
             return 1
         column = 0
-    if column >= width:
+    if not 0 <= column < width:
         print("that source has %d capture channels" % width)
         return 1
 
@@ -162,7 +181,7 @@ def main():
     outdir = os.path.join(os.path.dirname(os.path.abspath(a.out)) or ".",
                           ".pdeq-scatter-sweep")
     os.makedirs(outdir, exist_ok=True)
-    wav = write_sweep_files(outdir, sweep, pre, post)
+    wav = sweep_io.write_sweep_files(outdir, sweep, pre, post)
     back = pw_backend.backend()
 
     print("output : %s" % name)
@@ -181,19 +200,22 @@ def main():
            "play": a.play, "step_db": a.step_db, "repeats": a.repeats,
            "grid": {"f_lo": mc.GRID_F_LO, "f_hi": mc.GRID_F_HI,
                     "ppo": mc.GRID_PPO},
-           "rungs": []}
+           "stop_peak_dbfs": a.stop_peak, "rungs": []}
 
     v = level_run._clamp(start)
+    status = 0
     try:
         for i in range(a.rungs):
             sweeps = []
             for k in range(a.repeats):
                 print("  rung %d at %.0f%%, sweep %d of %d ..."
                       % (i, 100 * v, k + 1, a.repeats))
+                gain = capture_gain(source, column)
                 chan, peak_db, clipped, got = level_run._play_rung(
                     back, name, sink, source, wav, duration, width,
                     sweep, freqs, column, v, a.play)
                 sweeps.append({
+                    "capture_gain": gain,
                     "peak_dbfs": round(peak_db, 2),
                     "clipped": bool(clipped),
                     "noise_dbfs": (round(float(got.noise_dbfs), 2)
@@ -201,33 +223,44 @@ def main():
                     "mag_db": [None if not np.isfinite(x)
                                else round(float(x), 3)
                                for x in got.mag_db]})
-                if clipped:
-                    print("    clipped; the ladder stops here")
-            out["rungs"].append({"index": i, "level": round(float(v), 6),
-                                 "sweeps": sweeps})
-            if any(s["clipped"] for s in sweeps):
-                break
-            if max(s["peak_dbfs"] for s in sweeps) > a.stop_peak:
-                print("  the capture is near full scale; the ladder "
-                      "stops here")
+                # Keep the first sweep even if the second one is refused.
+                if len(sweeps) == 1:
+                    out["rungs"].append({"index": i, "level": round(v, 6),
+                                          "sweeps": sweeps})
+                if clipped or peak_db >= a.stop_peak:
+                    out["stopped_by"] = "clipped" if clipped else "peak"
+                    print("    capture clipped" if clipped else
+                          "    peak limit reached")
+                    break
+            if "stopped_by" in out:
                 break
             nv = level_run._clamp(v * 10.0 ** (a.step_db / 60.0))
             if nv <= v:
                 print("  the knob is at its top")
                 break
             v = nv
-    except KeyboardInterrupt:
-        print("\nstopped -- what was played is written anyway.")
+    except (KeyboardInterrupt, sweep_io.MeasureCancelled):
+        status = 130
+        out["stopped_by"] = "interrupted"
+        print("\ninterrupted", file=sys.stderr)
+    except sweep_io.RefusalError as exc:
+        status = 2
+        out["stopped_by"] = "refused"
+        print("sweep refused: %s" % exc, file=sys.stderr)
+    except sweep_io.MeasureError as exc:
+        status = 1
+        out["stopped_by"] = "error"
+        print("measurement failed: %s" % exc, file=sys.stderr)
 
+    if not out["rungs"]:
+        return status
     with open(a.out, "w") as fh:
         json.dump(out, fh)
     n = sum(len(r["sweeps"]) for r in out["rungs"])
-    print("\n  %d sweeps over %d rungs -> %s"
-          % (n, len(out["rungs"]), a.out))
-    print("  every sweep is kept whole; nothing is reduced to a "
-          "scatter here,\n  because the model that reads them is not "
-          "chosen yet.")
-    return 0
+    count = len(out["rungs"])
+    print("\n  %d sweep%s over %d rung%s -> %s"
+          % (n, "" if n == 1 else "s", count, "" if count == 1 else "s", a.out))
+    return status
 
 
 if __name__ == "__main__":
