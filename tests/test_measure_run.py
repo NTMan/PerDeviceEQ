@@ -50,6 +50,7 @@ def _rig(tmp_path, extra=(), env_extra=None, seed_meta=True):
             json.dumps({"test_sink": GRAPH}))
     (state / "volume.json").write_text(json.dumps({"cubic": 0.30}))
     env = os.environ.copy()
+    env["HOME"] = str(tmp_path)  # the child takes its own measurement lock
     env["PDE_SHIM_DIR"] = str(state)
     env["PDE_SHIM_REPO"] = str(ROOT)
     env["PDE_SHIM_PLAY_SECONDS"] = "0.9"
@@ -365,6 +366,7 @@ def test_capture_glitch_probe_runs_against_shims(tmp_path):
     state.mkdir()
     (state / "volume.json").write_text(json.dumps({"cubic": 0.30}))
     env = os.environ.copy()
+    env["HOME"] = str(tmp_path)  # the child takes its own measurement lock
     env["PDE_SHIM_DIR"] = str(state)
     env["PDE_SHIM_REPO"] = str(ROOT)
     env["PDE_SHIM_PLAY_SECONDS"] = "0.5"
