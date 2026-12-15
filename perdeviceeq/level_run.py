@@ -1802,6 +1802,31 @@ WORTH_A_LINE_DB = 0.5 * MIN_READABLE_STEP
 #                             the cubes and the curve all read it.
 
 
+def first_shortfall(steps, adjustment_db):
+    """First knob position reaching a loss on one prepared map.
+
+    Each frequency reaches a rung at its own knob position after EQ.
+    A later rung can lose the flag again. At equal levels the last
+    reading wins, just as when drawing the loss at the current level.
+    """
+    adj = np.asarray(adjustment_db, float)
+    first = None
+    following = None
+    for level, loss in reversed(steps):
+        if level == following:
+            continue
+        following = level
+        hit = np.isfinite(loss) & (loss >= WORTH_A_LINE_DB) & np.isfinite(adj)
+        if not hit.any():
+            continue
+        # The largest lift reaches this level first.
+        peak = float(np.max(adj[hit]))
+        knob = level * 10.0 ** (-peak / 60.0)
+        if knob <= 1.0 and (first is None or knob < first):
+            first = knob
+    return first
+
+
 def asked_db(prev, cur):
     """How much louder a rung ACTUALLY got, in decibels: the rise of
     its own curve.

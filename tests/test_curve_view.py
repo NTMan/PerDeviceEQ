@@ -750,31 +750,29 @@ def test_the_half_step_rule_is_not_the_test_for_a_loss_curve():
     assert missing > 2.0 * 0.34             # the scatter at 50 Hz says yes
 
 
-def _unsafe_from(speaks_at):
-    """The bisection the level strip shades from: the quietest knob
-    position at which the rig is already short somewhere. Monotone in
-    level, because every mechanism here gets worse with drive and
-    never better."""
-    if not speaks_at(1.0):
-        return None
-    lo, hi = 0.0, 1.0
-    for _ in range(10):
-        mid = 0.5 * (lo + hi)
-        if speaks_at(mid):
-            hi = mid
-        else:
-            lo = mid
-    return hi
-
-
 def test_the_strip_shades_from_where_the_rig_stops_following():
-    """His iLoud is short from about 70% of the knob upward, with his
-    correction and his taste; he settled at 60% by ear on the
-    orchestral passage. A rig that never runs short gets no shading at
-    all, which is his Tanchjim at every position."""
-    edge = _unsafe_from(lambda v: v >= 0.70)
-    assert 0.69 < edge < 0.71
-    assert _unsafe_from(lambda v: False) is None
+    from perdeviceeq.level_run import first_shortfall
+    clean = np.zeros(2)
+    loss = np.array([0., 2.])
+    # A quiet last rung must not hide an earlier shortfall. Nor may a
+    # second loss at the top hide the one below the midpoint.
+    steps = [(.42, loss), (.46, clean), (.70, loss)]
+    assert first_shortfall(steps, [0., 0.]) == .42
+    assert first_shortfall(steps[:2], [0., 0.]) == .42
+    assert first_shortfall(steps[1:], [0., 0.]) == .70
+    assert first_shortfall([(.70, clean)], [0., 0.]) is None
+
+
+def test_the_strip_uses_the_lift_only_where_a_step_falls_short():
+    from perdeviceeq.level_run import first_shortfall, WORTH_A_LINE_DB
+    loss = np.array([np.nan, 0.2, WORTH_A_LINE_DB])
+    steps = [(.8, loss)]
+    edge = first_shortfall(steps, [12., 9., 6.])
+    assert abs(edge - .8 * 10 ** (-.1)) < 1e-10
+    assert first_shortfall(steps, [12., 9., -12.]) is None
+    assert first_shortfall(steps + [(.8, np.zeros(3))], [0.] * 3) is None
+    assert first_shortfall(steps + [(.9, np.array([0., 3., 0.]))],
+                           [0., 6., 0.]) < .8
 
 
 def test_coverage_depends_on_why_the_walk_ended():

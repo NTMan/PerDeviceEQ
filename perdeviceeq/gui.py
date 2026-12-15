@@ -682,35 +682,16 @@ class EqWindow(Adw.ApplicationWindow):
         self.view.set_advice(self._loss_advice(loss))
 
     def _unsafe_from(self, adj=None):
-        """The quietest knob position at which this rig is already
-        short somewhere, or None when it never is.
-
-        Bisected rather than swept: _loss_at is cheap, the answer is
-        monotone in level -- every mechanism here gets worse with
-        drive, never better -- and ten halvings put it inside a tenth
-        of a percent.
-        """
+        """The strip starts at the first measured loss, even a local one."""
         got = self._loss_prepared()
         if not got:
             return None
-        freqs, _prepared = got
+        freqs, prepared = got
         if adj is None:
             with np.errstate(all="ignore"):
                 adj = self._delivered_db(freqs)
-
-        def short_at(v):
-            return _shortfall(np.asarray(self._loss_at(v, adj), float)).any()
-
-        if not short_at(1.0):
-            return None
-        lo, hi = 0.0, 1.0
-        for _ in range(10):
-            mid = 0.5 * (lo + hi)
-            if not short_at(mid):
-                lo = mid
-            else:
-                hi = mid
-        return hi
+        limits = (level_run.first_shortfall(steps, adj) for steps in prepared)
+        return min((v for v in limits if v is not None), default=None)
 
     def _unknown_from(self, adj=None):
         """First knob position where the map no longer covers every band.
