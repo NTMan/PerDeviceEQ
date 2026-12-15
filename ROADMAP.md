@@ -200,6 +200,12 @@ listener, headroom that never lies.
     capture column releases the measurement level fader. The line under
     it names the passport and the difference. Select a probe to resume
     the search there, or a rung to repeat it and the rungs above it.
+  - The AppImage includes the WirePlumber hook. Its menu entry runs
+    the image after the temporary mount has gone away.
+  - The command-line sweep generator and recorder use the same lead
+    as Measure. The map fan reads the passport. The scatter probe
+    checks each peak before repeating a sweep and keeps the readings
+    of an interrupted step with their input gain when available.
   - A launch while the program is already running says so, with the
     running one's pid, instead of ending without a word.
 - A reference profile and a comparison of desktop speakers (iLoud Micro

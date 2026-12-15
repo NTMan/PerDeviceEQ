@@ -138,11 +138,12 @@ Bluetooth headset playing at that moment drops; reconnect it if it does
 not come back by itself.
 
 The next release also moves a channel's balance out of its bands
-(profile schema 8), and the app reads schema 8 only. After updating,
-quit the app and convert the profiles once, from a checkout of the
-release:
+(profile schema 8). The app reads schema 8 only. If you have schema 7
+profiles, quit the app and convert them from a checkout of the new
+release before starting the updated app. Preview the changes first.
 
 ```
+python3 tools/convert_v8.py -n
 python3 tools/convert_v8.py
 ```
 
@@ -161,7 +162,7 @@ sudo dnf install gtk4 libadwaita python3-gobject python3-cairo \
     python3-numpy python3-scipy python3-soundfile \
     pipewire pipewire-utils wireplumber
 git clone https://github.com/NTMan/PerDeviceEQ.git
-cd per-device-eq
+cd PerDeviceEQ
 chmod +x per-device-eq.py
 ./per-device-eq.py
 ```
@@ -310,7 +311,9 @@ stays below the header as you scroll through takes.
    If individual takes stand apart at 500–2000 Hz, Measure can repeat
    the bass check once without them. More than half of the original
    clean takes must still agree.
-   Check the seal or microphone position before repeating those takes.
+   If a whole sitting loses bass, the takes can still agree. Compare
+   with a known good sitting at the same levels. Check the seal and
+   the vent on the earpiece, or the microphone position in the room.
    **Between ordinary takes**, reseat the earpiece or move the room
    microphone slightly. The spread between takes tells the fit which
    frequencies to trust. Each take is saved as it finishes. Use its
@@ -491,7 +494,9 @@ The tool does not choose; it shows what each choice costs.
 * **Every rung but the first is one sweep.** The first is played twice
   and its scatter judges the rest. Over Bluetooth one rung once came
   back 0.78 dB down across a few dozen hertz that two other runs did not
-  see. Wired rigs have not shown it.
+  see. On a wired Origin, an interruption at step (14) also changed
+  the difference at (15). A reversal is reason to check the sweep
+  shared by the two steps.
 
 ### Speakers with a UMIK
 
