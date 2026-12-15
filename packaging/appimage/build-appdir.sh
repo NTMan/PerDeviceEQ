@@ -56,6 +56,8 @@ dnf -y install --installroot="$APPDIR" \
 mkdir -p "$APPDIR/usr/share/per-device-eq"
 cp -r ../../perdeviceeq "$APPDIR/usr/share/per-device-eq/"
 cp -r ../../data "$APPDIR/usr/share/per-device-eq/"
+install -Dm644 ../../wireplumber/90-per-device-eq.lua \
+    "$APPDIR/usr/share/per-device-eq/wireplumber/90-per-device-eq.lua"
 install -m 755 ../../per-device-eq.py \
     "$APPDIR/usr/share/per-device-eq/per-device-eq.py"
 mkdir -p "$APPDIR/usr/share/applications"
