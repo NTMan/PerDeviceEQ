@@ -56,3 +56,30 @@ def test_current_hook_receives_the_store(hook, option, monkeypatch):
     assert _run(option, monkeypatch) == 0
     hook.publish_state.assert_called_once_with({"sink": "record"})
     integration.restart_wireplumber.assert_not_called()
+
+
+def test_restart_failure_never_reports_success(hook, monkeypatch, capsys):
+    monkeypatch.setattr(integration, "install_hook", lambda: True)
+    integration.restart_wireplumber.return_value = False
+    assert _run("--install", monkeypatch) != 0
+    integration.restart_wireplumber.assert_called_once_with()
+    hook.wait_for_hook.assert_not_called()
+    hook.publish_state.assert_not_called()
+    out, err = capsys.readouterr()
+    assert "restarted" not in out
+    assert "systemctl --user restart wireplumber" in err
+    assert "--install" in err
+
+
+def test_flatpak_exports_the_desktop_entry(hook, monkeypatch, capsys):
+    monkeypatch.setenv("FLATPAK_ID", config.APP_ID)
+    assert _run("--install", monkeypatch) == 0
+    assert "Flatpak" in capsys.readouterr().out
+
+
+def test_install_reports_a_partial_feed(hook, monkeypatch, capsys):
+    monkeypatch.setattr(integration, "install_hook", lambda: True)
+    hook.publish_state.return_value = (2, 3)
+    assert _run("--install", monkeypatch) != 0
+    integration.restart_wireplumber.assert_called_once_with()
+    assert "sent 2 of 3" in capsys.readouterr().out

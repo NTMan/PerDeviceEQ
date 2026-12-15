@@ -32,7 +32,7 @@ for _cand in (_HERE,
             sys.path.insert(0, _cand)
         break
 
-from perdeviceeq.config import SYS_DESKTOP_FILE
+from perdeviceeq.config import APP_ID, SYS_DESKTOP_FILE
 from perdeviceeq.pw_backend import (backend,
                                     missing_tools_message)
 from perdeviceeq.integration import (install_full, uninstall_hook,
@@ -118,8 +118,8 @@ def main():
             print(str(e), file=sys.stderr)
             return 2
         if not res["hook_up"]:
-            print("%s. Nothing was sent. Check WirePlumber on the host "
-                  "and run --install again." % res["hook_error"],
+            print("%s. Nothing was sent. Once the new hook is running, "
+                  "run --install again." % res["hook_error"],
                   file=sys.stderr)
             return 2
         print("hook + config installed; WirePlumber restarted once..."
@@ -129,10 +129,17 @@ def main():
                   % (res["sent"], res["total"]))
         print({"packaged": "desktop entry: provided by the system "
                            "package",
+               "exported": "desktop entry: exported by Flatpak",
                "installed": "desktop entry + icon installed",
                "missing": "desktop entry skipped: assets not found"}
               [res["desktop"]])
-        print("uninstall everything with: per-device-eq.py --uninstall")
+        launcher = ("flatpak run " + APP_ID if res["desktop"] == "exported"
+                    else "per-device-eq.py")
+        print("remove integration with: %s --uninstall" % launcher)
+        if res["sent"] != res["total"]:
+            print("Incomplete hook update. Retry with --apply.",
+                  file=sys.stderr)
+            return 1
         return 0
     if args.uninstall:
         if uninstall_hook():

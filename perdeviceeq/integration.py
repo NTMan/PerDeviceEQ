@@ -93,8 +93,11 @@ def install_full():
     hook (with one WirePlumber restart when it changed), then the
     desktop entry unless a system package owns it. Returns
     {"hook": changed, "desktop": "packaged"|"installed"|"missing"
-    |"exported", "restarted": True|False|None} for the caller to
-    narrate its own way -- restarted False means the hook landed
+    |"exported", "restarted": True|False|None, "hook_up": bool,
+    "hook_error": reason or None, "sent": int, "total": int}.
+    hook_up means the feed could start. Compare sent and total
+    to check whether the writes succeeded.
+    A false restart result means the hook landed
     but the service kept running the old world (a sandbox, or a
     system without systemd --user), and the caller MUST say so: a
     silently unloaded hook is the app doing nothing. Inside a
@@ -120,8 +123,11 @@ def install_full():
     # and then, three seconds later, "the hook never came up" is the
     # same lie in two acts. Wait for the stamp, feed the hook, and
     # let the caller narrate ONE outcome.
-    error, sent, total = (None, 0, 0)
-    if restarted is not False:
+    if restarted is False:
+        error = ("Hook files installed but WirePlumber did not restart. "
+                 "Run 'systemctl --user restart wireplumber' on the host")
+        sent = total = 0
+    else:
         error, sent, total = seed_hook()
     return {"hook": changed, "desktop": desk,
             "restarted": restarted,
