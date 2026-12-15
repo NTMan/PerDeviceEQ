@@ -1,33 +1,23 @@
 #!/usr/bin/env python3
-"""Draw a level map as one line per rung, and look at it.
-
-The map has been stored whole since the day it was written -- every
-rung keeps its response across the grid, not a verdict -- and nothing
-has ever drawn it. It reaches a hand as one number: the percentage
-where the walk stopped. That number said "the rig gave out at 89%"
-and could not say HOW, and the difference matters: rungs that spread
-apart evenly are compression, rungs that part in one place are a
-port, a resonance or a limiter. One evening was spent arguing about
-which of those a stall at 15.5 dB was, with nothing to look at.
-
-So this is a looking-glass, not a feature. It writes an SVG next to
-nothing and changes no behaviour; what the window should eventually
-draw is a question to answer AFTER seeing what these lines do.
+"""Draw each channel's stored level map as one SVG line per rung.
 
     tools/map_fan.py PROFILE.json [-o fan.svg] [--channel FL]
 
-Each rung is drawn as its response MINUS the base rung, so a rig that
-follows its knob draws flat lines stacked by the level asked for, and
-every departure from that is the rig failing to follow. The base is
-the quietest rung, which is what the map itself reads everything
-against.
+Read the same maps as Measure, including older walks in sessions.
+The fan shows the rise from the quietest rung at each frequency.
+The walk already put all magnitudes on the same input range when
+it measured the overlap at a change of microphone gain.
 """
 
 import argparse
+from html import escape
 import json
 import math
 import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from perdeviceeq import level_run                            # noqa: E402
 
 W, H = 900, 520
 MUTE_DB = 1.0        # base disagreeing with itself by more than
@@ -38,30 +28,6 @@ PAD_L, PAD_R, PAD_T, PAD_B = 64, 78, 22, 44
 def _grid_freqs(grid, n):
     lo, ppo = float(grid["f_lo"]), float(grid["ppo"])
     return [lo * 2.0 ** (i / ppo) for i in range(n)]
-
-
-def _maps(prof):
-    """(channel, rungs) for every map in the profile, in order.
-
-    Sessions are walked rather than indexed because a profile can
-    carry several, and because one of them may be the pseudo session
-    keyed 'headroom' that an older cut wrote -- it holds a real map
-    and the reader in the window steps straight over it.
-    """
-    m = prof.get("measurement") or {}
-    out = []
-    for sid, blk in sorted((m.get("sessions") or {}).items()):
-        blk = blk or {}
-        hr = blk.get("headroom")
-        if isinstance(hr, dict):
-            for ch, rungs in sorted(hr.items()):
-                if rungs:
-                    out.append((ch, rungs, sid))
-        elif isinstance(blk, dict) and sid == "headroom":
-            for ch, rungs in sorted(blk.items()):
-                if rungs:
-                    out.append((ch, rungs, sid))
-    return out
 
 
 def _smooth(vals, freqs, oct_frac=3.0):
@@ -140,7 +106,7 @@ def _svg(lines, freqs, title, path, scatter=None):
          'height="%d" viewBox="0 0 %d %d">' % (W, H, W, H),
          '<rect width="%d" height="%d" fill="#fbfbfb"/>' % (W, H),
          '<text x="%d" y="16" font-family="sans-serif" font-size="12" '
-         'fill="#333">%s</text>' % (PAD_L, title)]
+         'fill="#333">%s</text>' % (PAD_L, escape(title))]
     for f in (20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000):
         if not freqs[0] <= f <= freqs[-1]:
             continue
@@ -212,7 +178,7 @@ def _svg(lines, freqs, title, path, scatter=None):
                  'font-size="9" fill="%s">%d%%%s</text>'
                  % (W - PAD_R + 5, py(last) + 3, col,
                     round(level * 100),
-                    (" %s" % stopped) if stopped else ""))
+                    (" %s" % escape(stopped)) if stopped else ""))
     p.append('</svg>')
     with open(path, "w") as fh:
         fh.write("\n".join(p))
@@ -235,7 +201,7 @@ def main(argv=None):
     with open(args.profile) as fh:
         prof = json.load(fh)
     grid = (prof.get("measurement") or {}).get("grid") or {}
-    found = _maps(prof)
+    found = level_run.maps_of(prof)
     if not found:
         print("no map in %s -- the profile carries takes or nothing, "
               "but no walk" % os.path.basename(args.profile))
@@ -244,10 +210,12 @@ def main(argv=None):
         print("the profile has a map but no grid, so its rungs cannot "
               "be placed on a frequency axis")
         return 1
-    made = 0
-    for ch, rungs, sid in found:
-        if args.channel and ch != args.channel:
-            continue
+    if args.channel and args.channel not in found:
+        print("no map for channel %s" % args.channel)
+        return 1
+    channels = [args.channel] if args.channel else sorted(found)
+    for ch in channels:
+        rungs = found[ch]
         n = max(len(r["mag_db"]) for r in rungs)
         base = sorted(rungs, key=lambda r: r["level"])[0]
         sc = base.get("scatter_db")
@@ -258,8 +226,7 @@ def main(argv=None):
         lines = _fan(rungs, _grid_freqs(grid, n),
                      mute_db=None if args.no_mask else sc)
         out = args.out or ("map-fan-%s.svg" % ch)
-        if args.out and len([c for c, _, _ in found
-                             if not args.channel or c == args.channel]) > 1:
+        if args.out and len(channels) > 1:
             root, ext = os.path.splitext(args.out)
             out = "%s-%s%s" % (root, ch, ext or ".svg")
         _svg(lines, _grid_freqs(grid, n),
@@ -269,10 +236,6 @@ def main(argv=None):
         print("%s: %d rungs %.0f%%..%.0f%% -> %s"
               % (ch, len(rungs), 100 * min(r["level"] for r in rungs),
                  100 * max(r["level"] for r in rungs), out))
-        made += 1
-    if not made:
-        print("no map for channel %s" % args.channel)
-        return 1
     return 0
 
 
