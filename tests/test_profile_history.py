@@ -1304,9 +1304,10 @@ def test_routing_after_a_device_switch_replays_on_the_original_jack(win, monkeyp
 
 def test_routing_tags_group_select_and_clear_without_editing_default(win):
     w = win
-    w.sinks[0].update(desc="M62", channels=["AUX5", "AUX6", "AUX8"])
+    w.sinks[0].update(desc="M62", channels=["AUX5", "AUX6", "AUX8"],
+                      gain=(.3, "hardware"))
+    w._pw.sinks = w.sinks
     w._load_profile(gui.CLEAN_ID)
-    w.level_strip.set_state(.3)
     r = w.routing
     assert not r.panel.get_reveal_child() and w.level_strip.get_visible()
     r.toggle.emit("clicked")
@@ -1334,6 +1335,7 @@ def test_routing_tags_group_select_and_clear_without_editing_default(win):
     r.buttons["AUX6"].emit("clicked")
     r.toggle.emit("clicked")
     assert not r.panel.get_reveal_child() and w.level_strip.get_visible()
+    assert w.level_strip.get_value() == 30
     assert not gui.load_ui_state()["routing_card"]
     r.toggle.emit("clicked")
     assert not r.destinations.get_sensitive()
