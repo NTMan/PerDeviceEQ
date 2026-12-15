@@ -396,6 +396,10 @@ def test_level_move_between_takes_is_compensated(shim_state, tmp_path):
     assert lv["take_channel_volumes"] == lv["take_soft_volumes"]
     assert lv["gain_comp_db"][0] == pytest.approx(0.0, abs=1e-6)
     assert lv["gain_comp_db"][1] == pytest.approx(-18.062, abs=0.05)
+    blocks = r["takes"]["linear_ir"]
+    assert blocks == [out1.take.linear_ir, out2.take.linear_ir]
+    a, b = [max(abs(mc.linear_ir_samples(block))) for block in blocks]
+    assert b / a == pytest.approx(8., rel=.02)
     # the reference is the quietest take: its cubic, not the last level
     assert lv["sink_volume"] == pytest.approx(0.30, abs=1e-3)
     med_r = float(np.median(np.asarray(r["data"]["mag_db_raw"])))

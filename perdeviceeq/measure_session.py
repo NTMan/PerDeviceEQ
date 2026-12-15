@@ -222,6 +222,7 @@ class TakeRecord:
     hohd_db: object = None          # harmonics of order 8..40 as one
     hohd_floor_db: object = None    # group, and its own noise floor
     output_channel: str = None      # sink channel at the time of the sweep
+    linear_ir: dict = None          # optional, at the original capture gain
 
 
 def spread_trust_bound(spread, n_takes):
@@ -1168,7 +1169,7 @@ class MeasureSession:
 
     def _accept(self, channel, data, chan, pk, clipped, repaired, notes,
                 gains=(None, None), capture=None, output=None):
-        t = mc.analyze_take(chan, self.sweep, self.freqs)
+        t = mc.analyze_take(chan, self.sweep, self.freqs, keep_ir=True)
         require_complete_sweep(t, chan, self.sweep)
         self._take_seq += 1
         path = save_take_wav(self.outdir, self._take_seq, data,
@@ -1196,7 +1197,7 @@ class MeasureSession:
                          thd_db=t.thd_db,
                          thd_noise_db=t.thd_noise_db,
                          hohd_db=t.hohd_db,
-                         hohd_floor_db=t.hohd_floor_db)
+                         hohd_floor_db=t.hohd_floor_db, linear_ir=t.linear_ir)
         # whether the headline figure is a measurement or a bound is
         # a fact about the take, so it rides with the take rather than
         # a status line the next sweep wipes
@@ -1232,10 +1233,8 @@ class MeasureSession:
         """Seed the accumulation with a take from a previous session
         (the profile's canvas): the take list, the counts, the
         spread statistics and the quality gates treat it as one of
-        their own. Adopted takes carry no samples and no wav -- only
-        magnitudes, exactly what the mag-domain machinery consumes;
-        finalize() therefore refuses a channel holding them (the
-        canvas re-fit path never needs raw samples)."""
+        their own. An optional impulse cannot replace a raw recording.
+        Only a canvas re-fit can use these takes."""
         rec.freq_hz = np.asarray(rec.freq_hz, float)
         rec.mag_db = np.asarray(rec.mag_db, float)
         entries = self._takes.setdefault(channel, [])
@@ -1577,7 +1576,10 @@ class MeasureSession:
             rig=self.cfg.rig, mic=self.cfg.mic,
             sink_api=self.sink_ident.get("device_api"),
             eq_profile_state=self.eq_state, levels=levels,
-            path_clean=self.path_clean, foreign_streams=self.foreign)
+            path_clean=self.path_clean, foreign_streams=self.foreign,
+            # Keep each impulse at its measured level, before the
+            # compensation applied to the recordings for the mean.
+            linear_irs=[r.linear_ir for r, _ in entries])
         if out_path:
             mc.save_result(result, out_path)
         return result

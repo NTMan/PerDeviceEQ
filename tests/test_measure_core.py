@@ -481,3 +481,59 @@ def test_the_standalone_tracker_follows_the_measurement_sweep():
     src = open(os.path.join(here, "tools", "sweep_track.py")).read()
     n = int(re.search(r"^N_SWEEP = (\d+)", src, re.M).group(1))
     assert n == mc.DEFAULT_N
+
+
+@pytest.mark.parametrize("rate", [44100, 48000, 96000])
+def test_keep_the_untapered_impulse_of_each_take(rate, tmp_path):
+    sw = mc.generate_sweep(fs=rate, fade_in_ms=12., fade_out_ms=6.)
+    # A quiet, inverted echo in the final taper must survive storage.
+    echo = round(.331 * rate)
+    delay = 12345
+    rec = np.pad(sw.signal, (delay, rate // 2))
+    rec[delay + echo:delay + echo + sw.n_samples] -= sw.signal * 2e-5
+    later = np.pad(rec, (113, 0))
+    result = mc.process_takes([rec, later], sw, cal=([20, 20000], [7, 7]))
+    path = tmp_path / "result.json"
+    mc.save_result(result, path)
+    result = json.loads(path.read_text())
+    assert result["sweep"]["fade_in_samples"] == round(.012 * rate)
+    assert result["sweep"]["fade_out_samples"] == round(.006 * rate)
+    a, b = result["takes"]["linear_ir"]
+    assert a["lag"] == delay and b["lag"] == delay + 113
+    assert a["fs"] == rate and a["reg"] == 1e-8
+    zero = 2 * round(.01 * rate)
+    assert a["zero"] == b["zero"] == zero
+    assert a["count"] == zero + round(.350 * rate)
+    assert max(map(len, a["f32le"])) <= 1024
+    raw = mc.deconvolve(rec, sw)
+    samples = mc.linear_ir_samples(a)
+    expected = raw[delay - zero:delay + round(.350 * rate)]
+    np.testing.assert_array_equal(samples, expected.astype("f4"))
+    # At higher sample rates a 20 kHz sweep spreads both peaks.
+    assert samples[zero + echo] / samples[zero] < -1.5e-5
+    windowed, _ = mc.extract_linear_ir(samples.astype(float), rate,
+                                       peak_index=zero)
+    recovered = mc.ir_to_magnitude(windowed, rate, mc.log_grid())
+    baseline = mc.analyze_take(rec, sw, mc.log_grid())
+    np.testing.assert_allclose(recovered, baseline.mag_db, atol=.0001)
+    assert baseline.linear_ir is None  # level search and map steps
+    assert mc.linear_ir_samples(dict(a, f32le=a["f32le"][:-1])) is None
+    assert mc.linear_ir_samples(dict(a, f32le=["!"])) is None
+    assert mc.linear_ir_samples(dict(a, zero=a["count"])) is None
+    assert mc.linear_ir_samples(dict(a, zero=.5)) is None
+    assert mc.linear_ir_samples(dict(a, fs=0)) is None
+    assert mc.linear_ir_samples(None) is None
+
+
+def test_impulse_only_keeps_lags_covered_by_the_recording(sweep):
+    rec = np.pad(sweep.signal, (57, 123))
+    opts = dict(keep_ir=True, pre_taper_ms=6., pre_flat_ms=2., post_ms=90.)
+    t = mc.analyze_take(rec, sweep, mc.log_grid(), **opts)
+    block = t.linear_ir
+    assert (block["pre"], block["post"], block["taper"]) == (384, 4320, 288)
+    assert block["zero"] == 57
+    expected = mc.deconvolve(rec, sweep)[:57 + 123 + 1]
+    np.testing.assert_array_equal(mc.linear_ir_samples(block), expected.astype("f4"))
+    short = mc.analyze_take(rec[:-124], sweep, mc.log_grid(), peak_index=57,
+                            **opts)
+    assert short.linear_ir is None

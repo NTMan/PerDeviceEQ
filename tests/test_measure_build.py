@@ -18,7 +18,7 @@ from perdeviceeq import measure_build, measure_session as ms
 from perdeviceeq import measure_core as mc
 from perdeviceeq import profiles
 from perdeviceeq import profiles as profiles_mod
-from perdeviceeq import refit
+from perdeviceeq import pdeq, refit
 from perdeviceeq.profiles import ProfileStore
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -84,6 +84,7 @@ def test_take_dict_resamples_onto_profile_grid():
                         5.0, 40.0, -6.0, 0, 0, None,
                         capture_channel=1, created_utc="t")
     d = measure_build.take_dict(rec, "s1", "FL", freqs)
+    assert "linear_ir" not in d
     assert len(d["mag_db_uncal"]) == len(freqs)
     assert d["channel"] == "FL" and d["session"] == "s1"
     assert d["capture_channel"] == 1 and d["created_utc"] == "t"
@@ -143,10 +144,13 @@ def test_commit_take_builds_the_canvas(shim_state, store, tmp_path):
     assert m["cal_library"][flat_sha]["file"] == "flat.txt"
     assert sess["sink"]["node_name"] == "test_sink"
     assert sess["sweep"]["fs"] == ses.sweep.fs
+    assert sess["sweep"]["fade_in_samples"] == ses.sweep.fade_in_samples
+    assert sess["sweep"]["fade_out_samples"] == ses.sweep.fade_out_samples
     n = len(mc.log_grid())
     assert len(m["takes"]) == 3
     for t in m["takes"]:
         assert t["session"] == sid
+        assert mc.linear_ir_samples(t["linear_ir"]).size == 17760
         assert len(t["mag_db_uncal"]) == n
         assert isinstance(t["created_utc"], str)
         assert t["capture_channel"] == {"FL": 0, "FR": 1}[t["channel"]]
@@ -165,6 +169,14 @@ def test_commit_take_builds_the_canvas(shim_state, store, tmp_path):
     assert fit["inputs_sha256"] == measure_build.fit_fingerprint(
         p["measurement"], fit["takes"], fit["params"])
     assert fit["output_sha256"] == profiles.playback_sha256(p)
+    reread = ProfileStore().get(pid)
+    unpacked, _ = pdeq.pdeq_unpack(pdeq.pdeq_pack(reread))
+    for saved, original in zip(unpacked["measurement"]["takes"], m["takes"]):
+        assert saved["linear_ir"] == original["linear_ir"]
+    # A mixed canvas still has the same inputs to the magnitude fit.
+    del unpacked["measurement"]["takes"][0]["linear_ir"]
+    assert not refit.fit_is_stale(unpacked)
+    assert profiles.playback_sha256(unpacked) == fit["output_sha256"]
     for key in ("FL", "FR"):
         assert p["channels"][key]["bands"]
     fr = [e[0] for e in events]
@@ -698,9 +710,7 @@ def test_the_session_carries_the_headroom_map():
     would have thrown the measurements away with each."""
     class S:
         sink_ident = {"name": "n", "description": "d", "device_api": "a"}
-        sweep = type("W", (), {"n_samples": 131072, "fs": 48000,
-                               "f_start": 20.0, "f_end": 20000.0,
-                               "level_dbfs": -6.0, "duration_s": 2.73})()
+        sweep = mc.default_sweep()
         started_utc = None
         eq_state = None
         path_clean = None
@@ -728,9 +738,7 @@ def test_a_map_carries_when_and_through_what_it_was_walked():
     the two stopped matching."""
     class S:
         sink_ident = {"name": "n", "description": "d", "device_api": "a"}
-        sweep = type("W", (), {"n_samples": 131072, "fs": 48000,
-                               "f_start": 20.0, "f_end": 20000.0,
-                               "level_dbfs": -6.0, "duration_s": 2.73})()
+        sweep = mc.default_sweep()
         started_utc = None
         eq_state = None
         path_clean = None

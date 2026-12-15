@@ -33,6 +33,7 @@ Method notes (worth not re-deriving):
   the schema carries it from day one.
 """
 import argparse
+import base64
 import json
 import math
 import sys
@@ -106,6 +107,8 @@ class Sweep:
     f_start: float
     f_end: float
     level_dbfs: float
+    fade_in_samples: int = 0
+    fade_out_samples: int = 0
 
     @property
     def n_samples(self):
@@ -138,7 +141,7 @@ def generate_sweep(n_samples=DEFAULT_N, fs=DEFAULT_FS, f_start=DEFAULT_F_START,
     if n_out:
         x[-n_out:] *= 0.5 + 0.5 * np.cos(np.pi * (np.arange(n_out) + 1) / n_out)
     return Sweep(10 ** (SWEEP_LEVEL_DBFS / 20) * x, fs, f_start, f_end,
-                 SWEEP_LEVEL_DBFS)
+                 SWEEP_LEVEL_DBFS, n_in, n_out)
 
 
 def inverse_sweep(sweep):
@@ -206,6 +209,12 @@ def correlation_peak(recording, sweep):
     return None
 
 
+def _ir_span(fs, pre_flat_ms, pre_taper_ms, post_ms):
+    taper = round(pre_taper_ms * fs / 1000)
+    pre = taper + round(pre_flat_ms * fs / 1000)
+    return pre, round(post_ms * fs / 1000), taper
+
+
 def extract_linear_ir(ir, fs, pre_flat_ms=10.0, pre_taper_ms=10.0,
                       post_ms=350.0, *, peak_index=None):
     """Window the linear impulse out of the deconvolution buffer.
@@ -223,15 +232,60 @@ def extract_linear_ir(ir, fs, pre_flat_ms=10.0, pre_taper_ms=10.0,
     """
     ir = np.asarray(ir)
     peak = int(np.argmax(np.abs(ir))) if peak_index is None else peak_index
-    taper = int(round(pre_taper_ms * fs / 1000))
-    pre = taper + int(round(pre_flat_ms * fs / 1000))
-    post = int(round(post_ms * fs / 1000))
+    pre, post, taper = _ir_span(fs, pre_flat_ms, pre_taper_ms, post_ms)
     seg = ir[(peak + np.arange(-pre, post)) % len(ir)].copy()
     if taper:
         seg[:taper] *= 0.5 - 0.5 * np.cos(np.pi * np.arange(taper) / taper)
     fall = max(1, post // 5)
     seg[-fall:] *= 0.5 + 0.5 * np.cos(np.pi * (np.arange(fall) + 1) / fall)
     return seg, peak
+
+
+def _save_linear_ir(ir, peak, sweep, recorded, span, reg):
+    """Keep the linear response before the magnitude window tapers it.
+
+    At lag i the sweep needs samples [i, i + n) in the recording.
+    Never offer a wrapped prefix or a zero-padded tail as decay.
+    """
+    pre, post, taper = span
+    start = max(0, peak - pre)
+    stop = min(peak + post, recorded - sweep.n_samples + 1)
+    if not start <= peak < stop:
+        return None
+    # Keep quiet tails below the JSON curve rounding floor. Split the
+    # text so the .pdeq preview never lays out a 95,000-character line.
+    raw = np.asarray(ir[start:stop], dtype="<f4").tobytes()
+    text = base64.b64encode(raw).decode("ascii")
+    return {"fs": int(sweep.fs), "lag": int(peak), "zero": int(peak - start),
+            "count": int(stop - start), "reg": float(reg),
+            "pre": pre, "post": post, "taper": taper,
+            "f32le": [text[i:i + 1024] for i in range(0, len(text), 1024)]}
+
+
+def linear_ir_samples(block):
+    """Read an optional canvas or result IR. Time is (i - zero) / fs.
+
+    Decode on demand. A missing or unreadable IR must not prevent a
+    magnitude-only take from playing or fitting.
+    """
+    if not isinstance(block, dict):
+        return None
+    try:
+        if any(type(block[k]) is not int for k in ("fs", "zero", "lag", "count")):
+            return None
+        if (block["fs"] <= 0 or not 0 <= block["zero"] < block["count"]
+                or block["lag"] < block["zero"]):
+            return None
+        chunks = block["f32le"]
+        if not isinstance(chunks, list):
+            return None
+        raw = base64.b64decode("".join(chunks), validate=True)
+        samples = np.frombuffer(raw, dtype="<f4")
+        if len(samples) == block["count"] and np.isfinite(samples).all():
+            return samples
+    except (KeyError, TypeError, ValueError):
+        pass
+    return None
 
 
 GRID_F_LO, GRID_F_HI, GRID_PPO = 20.0, 20000.0, 96   # the analysis grid
@@ -568,6 +622,7 @@ class Take:
     hohd_db: object = None    # harmonics of order 8..40 as one group
     hohd_floor_db: object = None  # and the same window from the IR's
     #                            tail: zero margin means nothing there
+    linear_ir: dict = None
 
 
 def extract_harmonics(ir, sweep, freqs, peak, main_mag_db,
@@ -739,7 +794,8 @@ def high_order_group(ir, sweep, freqs, peak, main_mag_db,
 
 
 def analyze_take(recording, sweep, freqs, pre_flat_ms=10.0,
-                 pre_taper_ms=10.0, post_ms=350.0, reg=1e-8, *, peak_index=None):
+                 pre_taper_ms=10.0, post_ms=350.0, reg=1e-8, *, peak_index=None,
+                 keep_ir=False):
     """One recording of one sweep -> raw magnitude curve + per-take stats."""
     ir = deconvolve(recording, sweep, reg)
     seg, peak = extract_linear_ir(ir, sweep.fs, pre_flat_ms, pre_taper_ms,
@@ -748,9 +804,13 @@ def analyze_take(recording, sweep, freqs, pre_flat_ms=10.0,
     snr, sig_db, noise_db = estimate_snr(recording, peak, sweep)
     h2, h3, thd, nfl = extract_harmonics(ir, sweep, freqs, peak, mag)
     hi, hi_floor = high_order_group(ir, sweep, freqs, peak, mag)
+    linear = None
+    if keep_ir:
+        span = _ir_span(sweep.fs, pre_flat_ms, pre_taper_ms, post_ms)
+        linear = _save_linear_ir(ir, peak, sweep, len(recording), span, reg)
     return Take(freqs, mag, 1000.0 * peak / sweep.fs, snr, sig_db, noise_db,
                 h2_db=h2, h3_db=h3, thd_db=thd, thd_noise_db=nfl,
-                hohd_db=hi, hohd_floor_db=hi_floor)
+                hohd_db=hi, hohd_floor_db=hi_floor, linear_ir=linear)
 
 
 def average_takes(takes):
@@ -770,8 +830,11 @@ def process_takes(recordings, sweep, cal=None, smoothing_fraction=6,
                   pre_flat_ms=10.0,
                   pre_taper_ms=10.0, post_ms=350.0, reg=1e-8, device=None, rig=None, mic=None, cal_file=None,
                   sink_api=None, eq_profile_state=None, levels=None,
-                  path_clean=None, foreign_streams=None):
+                  path_clean=None, foreign_streams=None, *, linear_irs=None):
     """Full offline pipeline: N recordings of the same sweep -> result dict.
+
+    When the session matches gains before averaging, it supplies the
+    original `linear_irs` in recording order at their measured levels.
 
     `cal` is a path or a (freq, db) pair; both raw and smoothed output curves
     are cal-corrected ("raw" = unsmoothed). The increment-2 metadata
@@ -792,7 +855,12 @@ def process_takes(recordings, sweep, cal=None, smoothing_fraction=6,
         cal_file = cal_file or cal
         cal = load_mic_cal(cal)
     takes = [analyze_take(r, sweep, freqs, pre_flat_ms, pre_taper_ms,
-                          post_ms, reg) for r in recordings]
+                          post_ms, reg, keep_ir=linear_irs is None)
+             for r in recordings]
+    if linear_irs is None:
+        linear_irs = [t.linear_ir for t in takes]
+    elif len(linear_irs) != len(takes):
+        raise ValueError("one impulse response per recording required")
     avg, spread = average_takes(takes)
     uncal = np.asarray(avg).copy()          # before any cal: lets a different
     #                                         cal (HEQ/IDF/RAW/HPN) be applied
@@ -840,6 +908,8 @@ def process_takes(recordings, sweep, cal=None, smoothing_fraction=6,
         "sample_rate": sweep.fs,
         "sweep": {"n_samples": sweep.n_samples, "f_start": sweep.f_start,
                   "f_end": sweep.f_end, "level_dbfs": sweep.level_dbfs,
+                  "fade_in_samples": sweep.fade_in_samples,
+                  "fade_out_samples": sweep.fade_out_samples,
                   "duration_s": round(sweep.duration_s, 6)},
         "grid": {"f_lo": f_lo, "f_hi": f_hi, "ppo": ppo},
         "smoothing": {"type": "fractional-octave",
@@ -869,7 +939,10 @@ def process_takes(recordings, sweep, cal=None, smoothing_fraction=6,
                  "mag_db_smoothed": smoothed, "mag_db_uncal": uncal,
                  "spread_db": spread},
     }
-    return _jsonable(result)
+    result = _jsonable(result)
+    # Keep exact sample coordinates and the small regularisation term.
+    result["takes"]["linear_ir"] = linear_irs
+    return result
 
 
 def _jsonable(obj):

@@ -316,6 +316,14 @@ stays below the header as you scroll through takes.
    frequencies to trust. Each take is saved as it finishes. Use its
    trash button to remove it.
 
+New takes also keep the linear impulse response in the profile and
+its .pdeq package. The command-line result keeps one per take too.
+It is stored at the original capture gain, before microphone
+calibration and windowing, for up to 20 ms before the peak and
+350 ms after it (about 95 kB per take at 48 kHz). Older takes still
+work, but their magnitude curves cannot recover the decay. Level
+searches and maps do not store impulses.
+
 During level search and mapping, Measure checks that the recording rises
 at least 3 dB above the background and follows the sweep at several
 frequencies. A weak signal can stop the run. A sweep leaking from the

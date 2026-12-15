@@ -73,7 +73,7 @@ def take_dict(rec, session_id, key, freqs):
     """One canvas take: the record's UNCALIBRATED magnitude resampled
     onto the profile grid (log-f interp; a no-op on the session's own
     grid) plus the vitals needed to re-align, re-judge and re-fit it
-    later. Rounding: 0.01 dB keeps a take at ~7 KB of JSON."""
+    later. The optional time-domain response keeps its original rate."""
     mag = np.asarray(rec.mag_db, float)
     if (len(rec.freq_hz) != len(freqs)
             or not np.allclose(rec.freq_hz, freqs)):
@@ -93,6 +93,8 @@ def take_dict(rec, session_id, key, freqs):
             "repaired": int(rec.repaired),
             "chan_vol": _num(rec.chan_vol, 6),
             "soft_vol": _num(rec.soft_vol, 6)}
+    if getattr(rec, "linear_ir", None) is not None:
+        out["linear_ir"] = rec.linear_ir
     for key in ("h2_db", "h3_db", "thd_db", "thd_noise_db",
                 "hohd_db", "hohd_floor_db"):
         arr = getattr(rec, key, None)
@@ -383,6 +385,8 @@ def _session_block(session):
                   "f_start": session.sweep.f_start,
                   "f_end": session.sweep.f_end,
                   "level_dbfs": session.sweep.level_dbfs,
+                  "fade_in_samples": session.sweep.fade_in_samples,
+                  "fade_out_samples": session.sweep.fade_out_samples,
                   "duration_s": round(session.sweep.duration_s, 6)},
         "sink": {"node_name": sink.get("name"),
                  "description": sink.get("description"),

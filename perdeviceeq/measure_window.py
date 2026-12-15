@@ -6377,6 +6377,7 @@ class MeasureWindow(Adw.Window):
                 thd_db=conf(t.get("thd_db")),
                 thd_noise_db=conf(t.get("thd_noise_db")),
                 hohd_db=conf(t.get("hohd_db")),
+                linear_ir=t.get("linear_ir"),
                 hohd_floor_db=conf(t.get("hohd_floor_db")))
             self.session.adopt_take(key, rec)
             self._canvas_ids[(key, rec.id)] = rec.id

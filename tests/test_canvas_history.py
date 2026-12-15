@@ -27,12 +27,12 @@ def ready(rig, monkeypatch):
     return m
 
 
-def _record(m, number):
+def _record(m, number, linear_ir=None):
     f = m.session.freqs
     rec = ms.TakeRecord(number, "FL", f, np.zeros_like(f) + number + 0.001,
                         0.3, 60., -10., 0, 0, None, capture_channel=0,
                         capture_gain=(0.1, "hardware"), output_channel="AUX5",
-                        hohd_db=np.full_like(f, -80.))
+                        hohd_db=np.full_like(f, -80.), linear_ir=linear_ir)
     m._run_cal, m._run_info = m.cal.get(0), m._source_info()
     m._measure_done(dict(error=None, capture=(rec, None, [])))
 
@@ -86,16 +86,20 @@ def test_record_and_delete_keep_identity_and_order(ready, tmp_path):
 
 def test_replay_after_reopening_the_rig_and_after_close(ready, monkeypatch):
     m, w = ready, ready.parent
-    _record(m, 1)
+    block = {"fs": 48000, "zero": 0, "lag": 4, "count": 1,
+             "f32le": ["AACAPw=="]}
+    _record(m, 1, linear_ir=block)
     original = deepcopy(w.store.get("b"))
     cid = m._canvas_ids["FL", 1]
     monkeypatch.setattr(m, "_source_present", lambda: False)
     m._rebuild_session()
     assert m.session.takes_of("FL")[0].id == cid
+    assert m.session.takes_of("FL")[0].linear_ir == block
     w._undo()
     assert not m.session.takes_of("FL")
     w._redo()
     assert m._canvas_ids == {("FL", cid): cid}
+    assert m.session.takes_of("FL")[0].linear_ir == block
     m._make_discard_cb("FL", cid)(None)
     assert not w.store.get("b")["measurement"]["sessions"]
     history._close_measure(m)

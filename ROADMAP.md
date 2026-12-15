@@ -128,6 +128,9 @@ listener, headroom that never lies.
     brief losses of the sweep tone over background and filtered jumps
     in the bass. In debug runs a failed take keeps its raw recording
     across retries. The error names the file.
+  - Each new take keeps its linear impulse before windowing, its time
+    origin, sample rate and sweep settings in the profile and in the
+    command-line result. Older takes still fit without an impulse.
   - When a sweep fails after a new rung was accepted, Measure saves
     the partial map as one undoable edit and reports both steps in a
     dialog. The recording level stays unchanged. Stop cancels the run.
@@ -286,9 +289,6 @@ Check noise, deep nulls and changes of microphone gain there.
 
 ### Measurement time and decay
 
-- Keep the linear impulse response of each take with its sample rate,
-  time origin and sweep parameters. Keep old takes usable without it.
-  The stored magnitude and delay alone cannot recover the decay.
 - Add waterfall and cumulative spectral decay views. Compare decay
   across driver types after matching level and frequency response,
   and check how much changes with seating and the measurement rig.
