@@ -197,6 +197,13 @@ def _ctrl_down(gesture):
                 & Gdk.ModifierType.CONTROL_MASK)
 
 
+def _shortcut_blocked(window):
+    focus = window.get_focus()
+    return (window.get_visible_dialog() is not None or
+            isinstance(focus, (Gtk.Editable, Gtk.TextView)) or
+            (focus is not None and focus.get_ancestor(Gtk.Popover) is not None))
+
+
 SPEAKER_NAMES = {
     "FL": "Front Left", "FR": "Front Right", "FC": "Front Center",
     "LFE": "Subwoofer", "RL": "Rear Left", "RR": "Rear Right",
@@ -660,10 +667,7 @@ class MeasureWindow(Adw.Window):
     def _history_key(window, _args, name):
         # An entry with an empty undo stack can let the key bubble up.
         # Don't let a second Ctrl+Z undo a routing edit behind it.
-        focus = window.get_focus()
-        if (window.get_visible_dialog() is not None or
-                isinstance(focus, (Gtk.Editable, Gtk.TextView)) or
-                (focus is not None and focus.get_ancestor(Gtk.Popover))):
+        if _shortcut_blocked(window):
             return False
         return window.activate_action("measure." + name, None)
 
@@ -1815,7 +1819,7 @@ class MeasureWindow(Adw.Window):
         header.set_hexpand(True)
         trow.append(header)
         actions = self._plot_actions(
-            lambda: ("face", self._key_of(self._selected_ch)))
+            lambda: ("face", self._key_of(self._selected_ch)), scope=face)
         trow.append(actions)
         chev = Gtk.Button(css_classes=["flat"], valign=Gtk.Align.CENTER,
                           visible=False)
@@ -2138,8 +2142,9 @@ class MeasureWindow(Adw.Window):
                 "remeasure." % driver[1])
         head.append(lbl)
         subject = ("take", self._key_of(ch), rec.id)
+        row = Gtk.ListBoxRow()
         canvas = take_plots.Canvas(self._decay_worker, self._take_plots)
-        canvas.actions = self._plot_actions(lambda: subject, canvas)
+        canvas.actions = self._plot_actions(lambda: subject, canvas, scope=row)
         head.append(canvas.actions)
         head.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL,
                                   margin_top=6, margin_bottom=6))
@@ -2171,7 +2176,6 @@ class MeasureWindow(Adw.Window):
 
         # wrap in an explicit row: add_row auto-wraps a bare widget in a
         # GtkListBoxRow, and then remove() cannot drop it, so rows pile up
-        row = Gtk.ListBoxRow()
         row.set_activatable(False)
         row.set_child(body)
         row._canvas = canvas
@@ -2909,11 +2913,11 @@ class MeasureWindow(Adw.Window):
         canvas.bind(plot, getattr(rec, "linear_ir", None), session.get("sweep"),
                     defer=folded)
 
-    def _plot_actions(self, subject, canvas=None, *, large=False):
+    def _plot_actions(self, subject, canvas=None, *, scope, large=False):
         """Keep the controls out of the graph and reachable by keyboard."""
         bar = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
         copy = Gtk.Button(icon_name="edit-copy-symbolic", css_classes=["flat"],
-                          tooltip_text="Copy this picture to the clipboard")
+                          tooltip_text="Copy this picture to the clipboard (Ctrl+C)")
         # A button owns its callbacks. Do not retain the whole canvas
         # through an action after GTK removes the row.
         chart = weakref.ref(canvas) if canvas else None
@@ -2931,6 +2935,21 @@ class MeasureWindow(Adw.Window):
 
         copy.connect("clicked", lambda b: self._copy_canvas(painter(), b))
         bar.append(copy)
+
+        # A local shortcut sees only its own row or expanded window.
+        def copy_key(widget, _args):
+            root = widget.get_root()
+            if (not root or _shortcut_blocked(root) or
+                    not copy.is_sensitive() or not copy.is_visible()):
+                return False
+            copy.emit("clicked")
+            return True
+
+        shortcuts = Gtk.ShortcutController()
+        shortcuts.add_shortcut(Gtk.Shortcut.new(
+            Gtk.ShortcutTrigger.parse_string("<Control>c"),
+            Gtk.CallbackAction.new(copy_key)))
+        scope.add_controller(shortcuts)
         save = Gtk.MenuButton(icon_name="document-save-symbolic",
                               css_classes=["flat"], tooltip_text="Save graph or data")
         pop = Gtk.Popover()
@@ -3145,14 +3164,15 @@ class MeasureWindow(Adw.Window):
             canvas.strip = impulse_navigation.make_strip()
             box.append(canvas.strip)
         head = Adw.HeaderBar()
-        canvas.actions = self._plot_actions(lambda: subject, canvas, large=True)
+        win = Adw.Window()
+        canvas.actions = self._plot_actions(lambda: subject, canvas, scope=win,
+                                             large=True)
         head.pack_end(canvas.actions)
         self._bind_canvas(canvas, subject, plot)
         self._wire_cursor(canvas)
         view = Adw.ToolbarView()
         view.add_top_bar(head)
         view.set_content(box)
-        win = Adw.Window()
         win.set_title(self._big_title(subject))
         win.set_default_size(1000, 680)
         app = self.get_application()

@@ -416,9 +416,11 @@ visible interval. The arrow keys pan while the strip has focus.
 Choose a preset under **Range** to reset the interval. With the pin
 released, `Esc` closes the expanded window.
 
-Copy or save the graph as SVG or PNG. The picture keeps the selected
-interval, vertical scale, threshold marker and any pinned cursor.
-Hover marks disappear. **Data (CSV)**
+Copy or save the graph as SVG or PNG. Press `Ctrl+C` in a focused
+take row or an expanded window to copy the same picture as the Copy
+button. The picture keeps the selected interval, vertical scale,
+threshold marker and any pinned cursor. Hover marks disappear.
+**Data (CSV)**
 exports the response grid, every original signed sample of the impulse
 even when zoomed in, or all calculated decay slices, including values
 below the display range.
