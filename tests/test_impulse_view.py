@@ -157,3 +157,21 @@ def test_pin_and_snapshot_survive_redraw_zoom_and_export():
     assert p.index() != 17759
     assert saved.index() == 17759 and saved.samples is p.samples
     assert ce.svg_bytes(saved) == img
+
+
+def test_repeated_wheel_steps_after_hitting_the_right_edge():
+    cairo = pytest.importorskip("cairo")
+    p = iv.Plot(_block(np.ones(17760), 960), expanded=True)
+    cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 500, 200))
+    p.center(350)
+    p.draw(None, cr, 500, 200)
+    assert not p.zoom_at_pointer(.5)
+    assert p.set_cursor(260, 100)
+    assert p.zoom_at_pointer(2)
+    assert p.hi == 350. and p.cursor.ms == 348.5
+    assert p.zoom_at_pointer(.5)
+    assert p.cursor.ms == 348.5 and p.lo == 347.75
+    p.click(260, 100)
+    p.set_cursor(149, 100)
+    assert p.zoom_at_pointer(.5)
+    assert p.cursor.ms == 348.5 and p.lo == 347.9375

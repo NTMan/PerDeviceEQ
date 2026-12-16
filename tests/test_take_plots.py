@@ -9,8 +9,8 @@ pytest.importorskip("gi")
 import test_canvas_history as history
 from test_measure_header import _until
 from test_decay import _block
-from gi.repository import Gio, GLib, Gtk
-from perdeviceeq import curve_view, decay_view, impulse_view
+from gi.repository import Gdk, Gio, GLib, Gtk
+from perdeviceeq import curve_export, curve_view, decay_view, impulse_view
 
 win, rig, ready = history.win, history.rig, history.ready
 
@@ -154,3 +154,94 @@ def test_other_target_cannot_receive_an_old_decay_result(ready, monkeypatch):
     GLib.idle_add(drained.append, True)
     _until(lambda: drained)
     assert not m._page["take_rows"] and not m._take_plots.widget.get_visible()
+
+
+def _key(widget, key, state=0):
+    keys = next(c for c in widget.observe_controllers()
+                if isinstance(c, Gtk.EventControllerKey))
+    return keys.emit("key-pressed", key, 0, Gdk.ModifierType(state))
+
+
+def test_impulse_time_is_shared_only_in_the_list(ready):
+    m = ready
+    history._record(m, 1, _block())
+    history._record(m, 2, _block(rate=44100))
+    before = deepcopy(m.parent.store.get("b"))
+    m._take_plots.view.set_active(1)
+    first, second = _row(m), _row(m, 1)
+    assert first.area.get_focusable()
+    assert not any(isinstance(c, Gtk.EventControllerScroll)
+                   for c in first.area.observe_controllers())
+    assert not _key(first.area, Gdk.KEY_Right, Gdk.ModifierType.CONTROL_MASK)
+    assert not _key(first.area, Gdk.KEY_plus)
+    assert _key(first.area, Gdk.KEY_Right, Gdk.ModifierType.SHIFT_MASK)
+    assert first.plot.index() == 960 + 10 and second.plot.index() == 882 + 9
+    assert _key(first.area, Gdk.KEY_Left)
+    assert second.plot.index() == 882 + 8
+
+    a, b = ("take", "FL", 1), ("take", "FL", 2)
+    m._open_big(a)
+    m._open_big(b)
+    win, area, detail = m._big[a]
+    other = m._big[b][2]
+    assert detail.strip.get_visible() and other.plot.index() == 882 + 8
+    assert _key(area, Gdk.KEY_Right)
+    assert detail.plot.index() == 960 + 10
+    assert first.plot.index() == 960 + 9 and other.plot.index() == 882 + 8
+    assert _key(first.area, Gdk.KEY_Escape)
+    assert second.plot.index() is None and detail.plot.cursor.locked
+
+    ctrl = detail.controls
+    ctrl.zoom_in.emit("clicked")
+    assert ctrl.span.get_selected() == impulse_view.CUSTOM
+    lo, hi = ctrl.interval
+    assert hi - lo == pytest.approx(.75)
+    assert _key(detail.strip, Gdk.KEY_Right)
+    assert ctrl.interval == pytest.approx((lo + .15, hi + .15))
+    assert _key(detail.strip, Gdk.KEY_plus)
+    assert detail.plot.hi - detail.plot.lo == pytest.approx(.375)
+    interval = ctrl.interval
+    ctrl.scale.set_active(1)
+    m._refresh_big()
+    assert (detail.plot.lo, detail.plot.hi) == interval
+    assert detail.plot.log and detail.plot.index() == 970
+    assert not other.plot.log and other.plot.span == 0
+    ctrl.span.set_selected(3)
+    assert ctrl.span.get_model().get_n_items() == 4 and ctrl.interval is None
+    assert not ctrl.zoom_out.get_sensitive() and detail.plot.index() == 970
+    assert _key(area, Gdk.KEY_minus)
+    assert detail.plot.span == impulse_view.FULL
+    assert m._on_big_key(None, Gdk.KEY_Escape, 0, 0, win, a)
+    assert a in m._big and not detail.plot.cursor.locked
+    assert m._on_big_key(None, Gdk.KEY_Escape, 0, 0, win, a)
+    assert a not in m._big
+    other.controls.view.set_active(0)
+    assert not other.strip.get_visible() and not other.area.get_focusable()
+    assert not _key(other.area, Gdk.KEY_Right)
+    assert m.parent.store.get("b") == before
+
+
+def test_impulse_file_chooser_keeps_interval_and_pin(ready, monkeypatch, tmp_path):
+    m = ready
+    history._record(m, 1, _block(echo_ms=5))
+    m._take_plots.view.set_active(1)
+    key = ("take", "FL", 1)
+    m._open_big(key)
+    win, area, chart = m._big[key]
+    chart.controls.zoom_in.emit("clicked")
+    assert _key(area, Gdk.KEY_Right)
+    image = curve_export.svg_bytes(chart.plot)
+    path = tmp_path / "pinned.svg"
+
+    def choose(dialog, parent, cancel, callback):
+        assert parent == win and "_to_" in dialog.get_initial_name()
+        chart.controls.zoom_out.emit("clicked")
+        assert _key(area, Gdk.KEY_Escape)
+        assert image != curve_export.svg_bytes(chart.plot)
+        callback(dialog, None)
+
+    monkeypatch.setattr(Gtk.FileDialog, "save", choose)
+    monkeypatch.setattr(Gtk.FileDialog, "save_finish",
+                        lambda *_: Gio.File.new_for_path(str(path)))
+    m._save_canvas(key, chart.plot, "svg", win)
+    assert path.read_bytes() == image

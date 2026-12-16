@@ -34,6 +34,7 @@ from gi.repository import (Gtk, GLib, Gdk, Gio, GObject, Adw,
 from . import config, measure_build       # noqa: E402
 from . import curve_view as cv                      # noqa: E402
 from . import curve_export, impulse_view, take_plots           # noqa: E402
+from . import impulse_navigation
 from . import pw_backend
 from . import chantabs                               # noqa: E402
 from . import inmeter                                # noqa: E402
@@ -3127,6 +3128,9 @@ class MeasureWindow(Adw.Window):
             canvas.controls = take_plots.Controls(canvas.refresh, self._take_plots)
             box.append(canvas.controls.widget)
         box.append(canvas.widget)
+        if canvas.controls:
+            canvas.strip = impulse_navigation.make_strip()
+            box.append(canvas.strip)
         head = Adw.HeaderBar()
         canvas.actions = self._plot_actions(lambda: subject, canvas, large=True)
         head.pack_end(canvas.actions)
@@ -3143,14 +3147,17 @@ class MeasureWindow(Adw.Window):
             win.set_application(app)
         win.set_content(view)
         keys = Gtk.EventControllerKey()
-        keys.connect("key-pressed", self._on_big_key, win)
+        keys.connect("key-pressed", self._on_big_key, win, subject)
         win.add_controller(keys)
         win.connect("close-request", self._on_big_close, subject)
         self._big[subject] = (win, canvas.area, canvas)
         win.present()
 
-    def _on_big_key(self, _c, keyval, _code, _state, win):
+    def _on_big_key(self, _c, keyval, _code, _state, win, subject):
         if keyval == Gdk.KEY_Escape:
+            held = self._big.get(subject)
+            if held and impulse_navigation.release(held[2]):
+                return True
             win.close()
             return True
         return False
@@ -3175,26 +3182,29 @@ class MeasureWindow(Adw.Window):
             area.queue_draw()
 
     def _wire_cursor(self, canvas):
-        """A canvas answers the pointer on its own: the crosshair
-        is a property of the canvas under the hand, not of the
-        page, so only that one canvas repaints. The painter is
-        reached through a holder because a large window keeps its
-        canvas while the page hands it a fresh painter."""
+        """Resolve the current painter after a refresh or a view switch."""
+        if canvas.controls:
+            impulse_navigation.connect(canvas)
         chart = weakref.ref(canvas)
 
         def moved(controller, x=None, y=None):
             current = chart()
             plot = current.plot if current else None
             if plot is not None and plot.set_cursor(x, y):
-                controller.get_widget().queue_draw()
+                if isinstance(plot, impulse_view.Plot):
+                    current.controls.redraw()
+                else:
+                    controller.get_widget().queue_draw()
 
         def pressed(gesture, _n, x, y):
             current = chart()
             plot = current.plot if current else None
-            if not isinstance(plot, cv.Plot):
-                return
-            if plot.state.hit(plot.pick_at(x, y),
-                              _ctrl_down(gesture)):
+            if isinstance(plot, impulse_view.Plot) and plot.click(x, y):
+                current.area.grab_focus()
+                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+                current.controls.redraw()
+            elif isinstance(plot, cv.Plot) and plot.state.hit(
+                    plot.pick_at(x, y), _ctrl_down(gesture)):
                 gesture.set_state(Gtk.EventSequenceState.CLAIMED)
                 self._repaint_curves()
 

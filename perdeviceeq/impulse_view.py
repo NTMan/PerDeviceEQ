@@ -77,7 +77,8 @@ class Plot:
         self.span, self.log = span, log
         self.overview = Overview(samples, self.zero, self.fs) if expanded else None
         self.cursor = cursor or Cursor()
-        self._size = self.pointer = None
+        self._size = None
+        self._pointer = (None, None)
         self._exporting = False
         self.rate = self.fs / 1000.
         self.start = -self.zero / self.rate
@@ -150,7 +151,10 @@ class Plot:
     def index(self):
         """Nearest sample on this take's clock, never a fictitious endpoint."""
         ms = self.cursor.ms
-        if ms is None or not self.lo <= ms <= self.hi or ms >= self.end:
+        if ms is None or not self.start <= ms < self.end:
+            return None
+        # A clipped boundary may differ from its own sample by one ULP.
+        if ms < self.lo - 1e-10 or ms > self.hi + 1e-10:
             return None
         first, last = self._limits()
         return self.zero + min(last, max(first, round(ms * self.rate)))
@@ -171,14 +175,24 @@ class Plot:
             return self.lo + f * (self.hi - self.lo)
         return None
 
+    def zoom_at_pointer(self, factor):
+        # Re-evaluate the pixel after every wheel step. At the ends of the
+        # recording the viewport may have shifted under a stationary mouse.
+        anchor = self._time_at(*self._pointer)
+        if anchor is None:
+            return False
+        self.zoom(factor, anchor)
+        self.set_cursor(*self._pointer)
+        return True
+
     def set_cursor(self, x, y):
-        self.pointer = self._time_at(x, y)
+        self._pointer = x, y
         if self.cursor.locked:
             return False
-        ms = None
-        if self.pointer is not None:
+        ms = self._time_at(x, y)
+        if ms is not None:
             first, last = self._limits()
-            ms = min(last, max(first, round(self.pointer * self.rate))) / self.rate
+            ms = min(last, max(first, round(ms * self.rate))) / self.rate
         if ms == self.cursor.ms:
             return False
         self.cursor.ms = ms

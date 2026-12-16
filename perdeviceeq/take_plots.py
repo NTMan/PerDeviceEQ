@@ -47,13 +47,20 @@ class Controls:
             spectral.append(self.style)
         self.widget.append(spectral)
 
+        self.cursor = impulse_view.Cursor()
+        self.interval = None
+        self._charts = weakref.WeakSet()
         self._changed = weakref.WeakMethod(changed)
         self._syncing = False
         owner = weakref.ref(self)
 
-        def notify(*_):
+        def notify(widget, *_):
             controls = owner()
             if controls and not controls._syncing:
+                if widget == controls.span:
+                    controls.clear_interval()
+                if not controls.cursor.locked:
+                    controls.cursor.ms = None
                 callback = controls._changed()
                 if callback is not None:
                     callback()
@@ -70,6 +77,15 @@ class Controls:
             return dropdown
 
         self.span = choice(impulse, "Range", ["Peak", "−1 … 5 ms", "−5 … 25 ms", "Full"], 0)
+        if source:
+            zoom = Gtk.Box(css_classes=["linked"])
+            self.zoom_out = Gtk.Button(icon_name="zoom-out-symbolic",
+                                       tooltip_text="Zoom out (-)")
+            self.zoom_in = Gtk.Button(icon_name="zoom-in-symbolic",
+                                      tooltip_text="Zoom in (+)")
+            zoom.append(self.zoom_out)
+            zoom.append(self.zoom_in)
+            impulse.append(zoom)
         self.rise = choice(spectral, "Rise", [f"{t:g} ms" for t in RISES], 1)
         self.end = choice(spectral, "Time", [f"{t} ms" for t in ENDS], 1)
         self.depth = choice(spectral, "Depth", [f"{d} dB" for d in DEPTHS], 2)
@@ -91,13 +107,48 @@ class Controls:
     def follow(self, source):
         """One snapshot on Expand, independent controls thereafter."""
         self._syncing = True
+        self.cursor = (impulse_view.Cursor(source.cursor.ms, True)
+                       if source.cursor.locked else impulse_view.Cursor())
+        self.interval = None
         self.view.set_active(source.view.get_active())
         self.scale.set_active(source.scale.get_active())
         for dropdown, other in ((self.span, source.span), (self.rise, source.rise),
                                 (self.end, source.end), (self.depth, source.depth)):
             dropdown.set_selected(other.get_selected())
+        self.clear_interval()
         self.style.set_active(0)
         self._syncing = False
+
+    def clear_interval(self):
+        self.interval = None
+        model = self.span.get_model()
+        if model.get_n_items() > impulse_view.CUSTOM:
+            model.remove(impulse_view.CUSTOM)
+
+    def range_changed(self, plot):
+        """Reflect a drag or zoom without rebuilding the painter."""
+        self._syncing = True
+        if plot.span == impulse_view.CUSTOM:
+            if self.interval is None:
+                self.span.get_model().append("Custom")
+            self.interval = (plot.lo, plot.hi)
+            self.span.set_selected(impulse_view.CUSTOM)
+        else:
+            self.span.set_selected(impulse_view.FULL)
+            self.clear_interval()
+        self._syncing = False
+        self.update_zoom(plot)
+        self.redraw()
+
+    def update_zoom(self, plot):
+        self.zoom_in.set_sensitive(bool(plot and plot.hi - plot.lo > plot.minimum + 1e-10))
+        self.zoom_out.set_sensitive(bool(plot and (plot.lo > plot.start or plot.hi < plot.end)))
+
+    def redraw(self):
+        for canvas in self._charts:
+            canvas.area.queue_draw()
+            if canvas.strip:
+                canvas.strip.queue_draw()
 
     @property
     def mode(self):
@@ -110,6 +161,7 @@ class Canvas:
     def __init__(self, worker, controls=None):
         self.worker = worker
         self.controls = controls
+        self.strip = None
         self.area = Gtk.DrawingArea(hexpand=True, vexpand=True)
         self.message = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER,
                                  css_classes=["dim-label"])
@@ -119,6 +171,8 @@ class Canvas:
         self.plot = self.pending = self.data = self.key = None
 
     def bind(self, response, block=None, sweep=None, *, defer=False):
+        if self.controls:
+            self.controls._charts.add(self)
         self.response, self.block, self.sweep = response, block, sweep
         if not defer:
             self.refresh()
@@ -130,6 +184,17 @@ class Canvas:
 
     def _show(self, plot, message=""):
         self.plot = plot
+        impulse = isinstance(plot, impulse_view.Plot)
+        self.area.set_focusable(impulse)
+        if impulse:
+            self.area.update_property([Gtk.AccessibleProperty.DESCRIPTION], [
+                "Click to pin or release. Arrows move by one sample, Shift by ten."])
+        else:
+            self.area.reset_property(Gtk.AccessibleProperty.DESCRIPTION)
+        if self.strip:
+            self.strip.set_visible(impulse)
+            self.strip.set_draw_func(plot.draw_strip if impulse else None)
+            self.controls.update_zoom(plot if impulse else None)
         self.actions.set_sensitive(plot is not None)
         if plot is None:
             self.message.set_text(message)
@@ -156,8 +221,10 @@ class Canvas:
             self._show(None, "No impulse recorded for this take")
         elif mode == "impulse":
             try:
-                self._show(impulse_view.Plot(self.block, controls.span.get_selected(),
-                                             bool(controls.scale.get_active())))
+                self._show(impulse_view.Plot(
+                    self.block, controls.span.get_selected(),
+                    bool(controls.scale.get_active()), cursor=controls.cursor,
+                    interval=controls.interval, expanded=self.strip is not None))
             except ValueError as exc:
                 self._show(None, f"Impulse unavailable · {exc}")
         else:
