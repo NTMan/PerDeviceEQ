@@ -74,6 +74,7 @@ def test_cursor_tracks_the_sample_and_stays_out_of_exports(log, span,
     bare = ce.svg_bytes(p)
     assert b"<path" in bare and b"<text" not in bare
     cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 500, 200))
+    p.draw(None, cr, 500, 200)
     origin = 112 if span == 0 else 62
     assert p.set_cursor(origin, 90)
     assert not p.set_cursor(origin, 90)
@@ -84,6 +85,75 @@ def test_cursor_tracks_the_sample_and_stays_out_of_exports(log, span,
     assert "0.000 ms  ·  -100%  ·  0.0 dB  ·  sample 0  ·  raw -1" in labels
     assert ce.svg_bytes(p) == bare
     assert ce.png_bytes(p)[:4] == b"\x89PNG"
-    assert p.cursor == (origin, 90)
+    assert p.cursor.ms == 0.
     assert p.set_cursor(None, None)
-    assert p.cursor is None
+    assert p.cursor.ms is None
+
+
+@pytest.mark.parametrize("fs", [44100, 48000, 96000, 192000])
+def test_zoom_and_pan_stay_on_recording_and_keep_anchor(fs):
+    x = np.ones(round(.37 * fs))
+    p = iv.Plot(_block(x, round(.02 * fs), fs), span=iv.FULL)
+    p.zoom(.5, 135.)
+    assert (135. - p.lo) / (p.hi - p.lo) == pytest.approx(155 / 370)
+    for _ in range(15):
+        p.zoom(.5, 135.)
+    assert p.hi - p.lo == pytest.approx(.25)
+    p.center(-100)
+    assert p.lo == p.start
+    p.step(-10000)
+    assert p.index() == 0
+    p.center(1000)
+    assert p.hi == pytest.approx(p.end) and p.index() is None
+    p.step(10000)
+    assert p.index() == len(x) - 1
+    assert p.span == iv.CUSTOM and "ms" in p.export_parts()[-1]
+    for _ in range(15):
+        p.zoom(2)
+        assert p.index() == len(x) - 1
+        assert p.start <= p.lo < p.hi <= p.end
+    assert p.span == iv.FULL and (p.lo, p.hi) == (p.start, p.end)
+
+
+@pytest.mark.parametrize("span", range(4))
+def test_presets_fit_a_partial_capture(span):
+    p = iv.Plot(_block(np.ones(1), 0), span)
+    p.zoom(.5)
+    p.center(50.)
+    p.step(1)
+    assert p.index() == 0 and p.lo == 0 and p.hi == 1 / 48
+
+
+def test_shared_time_uses_each_clock_and_never_extends_a_short_take():
+    a = iv.Plot(_block(np.ones(4800), 40), span=3)
+    b = iv.Plot(_block(np.ones(2205), 84, 44100), span=3, cursor=a.cursor)
+    a.step(49)
+    assert a.index() == 40 + 49 and b.index() == 84 + 45
+    b.step(10)
+    assert b.index() == 84 + 55 and a.index() == 40 + 60
+    a.step(3200)
+    assert b.index() is None
+    assert b.cursor.release()
+    assert a.index() is None and not a.cursor.locked
+
+
+def test_pin_and_snapshot_survive_redraw_zoom_and_export():
+    cairo = pytest.importorskip("cairo")
+    from perdeviceeq import curve_export as ce
+    p = iv.Plot(_block(np.ones(17760), 960), span=3)
+    cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 500, 200))
+    p.draw(None, cr, 500, 200)
+    bare = ce.svg_bytes(p)
+    assert not p.click(2, 2)
+    assert p.click(482, 100)
+    assert p.index() == 17759 and p.cursor.locked
+    assert not p.set_cursor(None, None)
+    img = ce.svg_bytes(p)
+    assert img != bare
+    saved = p.snapshot()
+    p.zoom(.5)
+    assert p.index() == 17759 and p.csv_bytes() == saved.csv_bytes()
+    assert p.click(62, 100) and not p.cursor.locked
+    assert p.index() != 17759
+    assert saved.index() == 17759 and saved.samples is p.samples
+    assert ce.svg_bytes(saved) == img

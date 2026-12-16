@@ -1,6 +1,8 @@
 """Time-domain view of one saved take, independent of GTK and of the fit."""
 import contextlib
+from copy import copy
 import csv
+from dataclasses import dataclass
 import io
 import math
 
@@ -11,7 +13,22 @@ from . import measure_core as mc
 
 
 _SPANS = ((-.25, 1.25), (-1., 5.), (-5., 25.))
+FULL = len(_SPANS)
+CUSTOM = FULL + 1
 _TOP = 24
+
+
+@dataclass
+class Cursor:
+    """Shared by the rows. Pixel positions and sample numbers are local."""
+    ms: float = None
+    locked: bool = False
+
+    def release(self):
+        if not self.locked:
+            return False
+        self.ms, self.locked = None, False
+        return True
 
 
 def _envelope(values, width):
@@ -45,7 +62,7 @@ def _ticks(lo, hi, width, intervals):
 class Plot:
     """Zero is the recorded origin. Only the vertical scale is normalised."""
 
-    def __init__(self, block, span=0, log=False):
+    def __init__(self, block, span=0, log=False, *, cursor=None, interval=None):
         samples = mc.linear_ir_samples(block)
         if samples is None:
             raise ValueError("missing or unreadable linear impulse")
@@ -55,13 +72,20 @@ class Plot:
         self.samples = samples
         self.fs, self.zero = block["fs"], block["zero"]
         self.span, self.log = span, log
-        self.cursor = None
+        self.cursor = cursor or Cursor()
+        self._size = self.pointer = None
+        self._exporting = False
         self.rate = self.fs / 1000.
-        if span == len(_SPANS):
-            self.lo = -self.zero / self.rate
-            self.hi = (len(samples) - self.zero) / self.rate
-        else:
-            self.lo, self.hi = _SPANS[span]
+        self.start = -self.zero / self.rate
+        self.end = (len(samples) - self.zero) / self.rate
+        self.minimum = min(self.end - self.start, max(.25, 1 / self.rate))
+        self.lo, self.hi = self.start, self.end
+        if span == CUSTOM:
+            lo, hi = interval
+            self._window(lo, hi - lo)
+        elif span != FULL:
+            lo, hi = _SPANS[span]
+            self.lo, self.hi = max(lo, self.start), min(hi, self.end)
         # Limit the *drawing* to 100 dB. The cursor and CSV still use
         # the original samples even in the quietest part of the tail.
         rel = samples.astype(float) / self.peak
@@ -75,8 +99,10 @@ class Plot:
         return i - self.zero, (i - self.zero) / self.rate, raw, 100 * rel, db
 
     def export_parts(self):
-        return ("impulse", "dB" if self.log else "amplitude",
-                ("peak", "6ms", "30ms", "full")[self.span])
+        name = (("%.3f_to_%.3fms" % (self.lo, self.hi)).replace("-", "minus")
+                if self.span == CUSTOM
+                else ("peak", "6ms", "30ms", "full")[self.span])
+        return ("impulse", "dB" if self.log else "amplitude", name)
 
     def csv_bytes(self):
         """All samples, regardless of zoom. Digital zero has no finite dB."""
@@ -87,22 +113,98 @@ class Plot:
         writer.writerows(self._sample(i) for i in range(len(self.samples)))
         return out.getvalue().encode("ascii")
 
+    def _window(self, left, width):
+        width = max(self.minimum, width)
+        if width >= self.end - self.start - 1e-10:
+            self.lo, self.hi, self.span = self.start, self.end, FULL
+        else:
+            self.lo = max(self.start, min(left, self.end - width))
+            self.hi = min(self.end, self.lo + width)
+            self.span = CUSTOM
+
+    def zoom(self, factor, anchor=None):
+        """Keep the anchor under the same pixel until a recording edge."""
+        width = self.hi - self.lo
+        target = min(self.end - self.start, max(self.minimum, width * factor))
+        if anchor is None:
+            anchor = self.cursor.ms
+        if anchor is None or not self.lo <= anchor <= self.hi:
+            anchor = 0. if self.lo <= 0 <= self.hi else (self.lo + self.hi) / 2
+        self._window(anchor - (anchor - self.lo) * target / width, target)
+
+    def center(self, ms):
+        width = self.hi - self.lo
+        self._window(ms - width / 2, width)
+
+    def _limits(self):
+        # The rightmost edge of Full is one sample past the recording.
+        first = math.ceil(self.lo * self.rate - 1e-8)
+        last = min(len(self.samples) - 1 - self.zero,
+                   math.floor(self.hi * self.rate + 1e-8))
+        return first, last
+
+    def index(self):
+        """Nearest sample on this take's clock, never a fictitious endpoint."""
+        ms = self.cursor.ms
+        if ms is None or not self.lo <= ms <= self.hi or ms >= self.end:
+            return None
+        first, last = self._limits()
+        return self.zero + min(last, max(first, round(ms * self.rate)))
+
+    def step(self, delta):
+        first, last = self._limits()
+        i = self.index()
+        offset = i - self.zero if i is not None else min(last, max(first, 0))
+        self.cursor.ms = min(last, max(first, offset + delta)) / self.rate
+        self.cursor.locked = True
+
+    def _time_at(self, x, y):
+        if x is None or self._size is None:
+            return None
+        w, h = self._size
+        if cv.ML <= x <= w - 18 and _TOP <= y <= h - cv.MB:
+            f = (x - cv.ML) / max(1, w - cv.ML - 18)
+            return self.lo + f * (self.hi - self.lo)
+        return None
+
     def set_cursor(self, x, y):
-        cursor = None if x is None else (x, y)
-        if cursor == self.cursor:
+        self.pointer = self._time_at(x, y)
+        if self.cursor.locked:
             return False
-        self.cursor = cursor
+        ms = None
+        if self.pointer is not None:
+            first, last = self._limits()
+            ms = min(last, max(first, round(self.pointer * self.rate))) / self.rate
+        if ms == self.cursor.ms:
+            return False
+        self.cursor.ms = ms
         return True
+
+    def click(self, x, y):
+        if self._time_at(x, y) is None:
+            return False
+        was_locked = self.cursor.release()
+        self.set_cursor(x, y)
+        self.cursor.locked = not was_locked
+        return True
+
+    def snapshot(self):
+        """The file chooser may outlive this view. Share the immutable data."""
+        plot = copy(self)
+        plot.cursor = copy(self.cursor)
+        return plot
 
     @contextlib.contextmanager
     def quiet(self):
-        cursor, self.cursor = self.cursor, None
+        previous, self._exporting = self._exporting, True
         try:
             yield
         finally:
-            self.cursor = cursor
+            self._exporting = previous
 
     def draw(self, _area, cr, w, h, *_):
+        if not self._exporting:
+            self._size = w, h
         left, top = cv.ML, _TOP
         width, height = max(1, w - left - 18), max(1, h - top - cv.MB)
         bottom = top + height
@@ -115,7 +217,8 @@ class Plot:
 
         def label(text, x, y, anchor=0.):
             cr.set_source_rgb(.4, .4, .4)
-            cr.move_to(x - cr.text_extents(text).width * anchor, y)
+            size = cr.text_extents(text).x_advance
+            cr.move_to(max(1, min(w - size - 1, x - size * anchor)), y)
             cv.show_text(cr, text)
             cr.new_path()
 
@@ -126,10 +229,10 @@ class Plot:
         cr.rectangle(left, top, width, height)
         cr.fill()
         cr.set_source_rgba(*cv.C_RESPONSE[:3], .07)
-        cr.rectangle(left, top, origin - left, height)
+        cr.rectangle(left, top, min(width, max(0, origin - left)), height)
         cr.fill()
         cr.set_line_width(1)
-        for t in _ticks(self.lo, self.hi, width, 12 if self.span == 3 else 6):
+        for t in _ticks(self.lo, self.hi, width, 12 if self.span == FULL else 6):
             x = origin + t * scale
             cr.set_source_rgba(.5, .5, .5, .6 if t == 0 else .25)
             cr.move_to(x, top)
@@ -169,19 +272,19 @@ class Plot:
         # Leave the trace uncovered, including the peak at the pointer.
         info = "%g kHz  ·  %s" % (self.rate, "dB re peak" if self.log
                                    else "% of peak")
-        if self.cursor:
-            x, y = self.cursor
-            i = self.zero + round((x - origin) * self.rate / scale)
-            if (left <= x <= left + width and top <= y <= bottom
-                    and start <= i < stop):
-                x = origin + (i - self.zero) * scale / self.rate
-                info = self._mark(cr, i, x, y_of(self.values[i]), w, bottom)
+        i = self.index()
+        if i is not None and (self.cursor.locked or not self._exporting):
+            x = origin + (i - self.zero) * scale / self.rate
+            info = self._mark(cr, i, x, y_of(self.values[i]), w, bottom)
         cr.restore()
         label(info, 2, 14)
         cr.restore()
 
     def _mark(self, cr, i, x, y, w, bottom):
-        cr.set_dash(cv.CROSS_DASH)
+        if self.cursor.locked:
+            cr.set_source_rgb(.9, .43, .08)
+        else:
+            cr.set_dash(cv.CROSS_DASH)
         cr.move_to(x, _TOP)
         cr.line_to(x, bottom)
         cr.stroke()
@@ -190,6 +293,8 @@ class Plot:
         offset, t, raw, pct, db = self._sample(i)
         fields = ["%.3f ms" % t, "%+.3g%%" % pct,
                   "%.1f dB" % db if db is not None else "−∞ dB"]
-        if w > 400:
+        if self.cursor.locked:
+            fields.insert(0, "Pinned")
+        if w >= 470:
             fields.extend(("sample %d" % offset, "raw %.6g" % raw))
         return ("  ·  " if w >= 200 else " ").join(fields)

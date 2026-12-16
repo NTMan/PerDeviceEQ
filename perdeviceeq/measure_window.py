@@ -33,7 +33,7 @@ from gi.repository import (Gtk, GLib, Gdk, Gio, GObject, Adw,
 
 from . import config, measure_build       # noqa: E402
 from . import curve_view as cv                      # noqa: E402
-from . import curve_export, take_plots                          # noqa: E402
+from . import curve_export, impulse_view, take_plots           # noqa: E402
 from . import pw_backend
 from . import chantabs                               # noqa: E402
 from . import inmeter                                # noqa: E402
@@ -2987,6 +2987,8 @@ class MeasureWindow(Adw.Window):
         # while it is open must not substitute a different measurement.
         if plot is None:
             return
+        if isinstance(plot, impulse_view.Plot):
+            plot = plot.snapshot()
         dlg = Gtk.FileDialog(title="Save graph or data")
         parts = self._export_parts(subject)
         if not isinstance(plot, cv.Plot):
