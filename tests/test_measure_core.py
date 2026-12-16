@@ -80,6 +80,26 @@ def test_bass_jump_requires_enough_bass_to_compare():
         assert mc.sweep_bass_jump(sw.signal, sw) is None
 
 
+@pytest.mark.parametrize("rate", [44100, 48000, 96000])
+def test_bass_jump_distinguishes_a_single_bad_cycle_from_distortion(rate):
+    # A narrow bend at each descending zero crossing in part of the
+    # bass. Its neighbours fall outside the detector's local windows.
+    sw = mc.generate_sweep(n_samples=round(rate * mc.DEFAULT_N / FS), fs=rate)
+    t = np.arange(sw.n_samples) / rate
+    hz = sw.f_start * np.exp(t / sw.sweep_rate_l)
+    cycles = (hz - sw.f_start) * sw.sweep_rate_l
+    strength = .1 * np.exp(-.5 * ((hz - 127) / 19)**2)
+    bends = strength * np.exp(-.5 * ((cycles % 1 - .5) / .009)**2)
+    assert mc.sweep_bass_jump(sw.signal + bends, sw) is None
+
+    # Identical magnitude, wrong sign on just one cycle. Report that
+    # cycle even though earlier bends also passed the local thresholds.
+    turn = int(cycles[np.searchsorted(hz, 128)])
+    bends[(cycles >= turn) & (cycles < turn + 1)] *= -1
+    pos = mc.sweep_bass_jump(sw.signal + bends, sw)
+    assert abs(pos - np.searchsorted(cycles, turn + .5)) <= round(.0001 * rate)
+
+
 @pytest.fixture(scope="module")
 def sweep():
     return mc.generate_sweep()          # 256k @ 48k, -6 dBFS, 20-20k

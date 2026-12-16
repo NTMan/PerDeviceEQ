@@ -482,6 +482,40 @@ def sweep_jump(active, fs):
     return int(jumps[0]) + span + 1 if jumps.size else None
 
 
+def _repeated_bend(curvature, pos, lag, sweep):
+    """Does the same bend recur at the same phase on three nearby cycles?"""
+    # On a log sweep, one cycle is not a fixed number of samples.
+    # Invert f_start * L * (exp(t / L) - 1) at the neighbouring phases.
+    scale = sweep.fs * sweep.sweep_rate_l
+    phase = math.exp(pos / scale)
+    step = 1 / (sweep.f_start * sweep.sweep_rate_l)
+    half = max(1, round(.00025 * sweep.fs))
+    start = pos - lag - half
+    ref = curvature[start:start + 2 * half + 1]
+    energy = ref @ ref
+    # Accept matches on either side: a real splice in the next cycle
+    # must not turn earlier, intact cycles into the reported fault.
+    matches = 0
+    for k in (-1, 1, -2, 2, -3, 3):
+        if phase + k * step < 1:
+            continue
+        at = scale * math.log(phase + k * step) - lag - half
+        if at < 0 or at + len(ref) >= len(curvature):
+            continue
+        # Interpolate at the predicted phase. Searching for the best
+        # shift here would let short skips masquerade as normal cycles.
+        frac = at - int(at)
+        window = curvature[int(at):int(at) + len(ref) + 1]
+        other = (1 - frac) * window[:-1] + frac * window[1:]
+        # Require the same sign, shape and size: squared error at
+        # most 4% of the two windows' total energy.
+        if 2 * (other @ ref) >= .96 * (energy + other @ other):
+            matches += 1
+            if matches == 3:
+                return True
+    return False
+
+
 def sweep_bass_jump(active, sweep):
     """Find a splice smeared over several samples in the bass.
 
@@ -501,7 +535,8 @@ def sweep_bass_jump(active, sweep):
         return None
     bass = active[:end]
     slope = bass[lag:] - bass[:-lag]
-    bend = np.abs(slope[lag:] - slope[:-lag])
+    curvature = slope[lag:] - slope[:-lag]
+    bend = np.abs(curvature)
     # A clipped sine changes slope abruptly, but by no more than
     # the slope leading into the flat top. Require both a large
     # change and a fivefold excess over the local curvature.
@@ -522,7 +557,13 @@ def sweep_bass_jump(active, sweep):
     left = np.ptp(frames[edges + lag], axis=1)
     right = np.ptp(frames[edges + lag + offset], axis=1)
     jumps = edges[np.maximum(left, right) > sides[edges]]
-    return int(jumps[0]) + margin + lag if jumps.size else None
+    # A nonlinear response can have a sharp bend once per period,
+    # outside the 2 ms neighbourhoods. Keep looking for isolated splices.
+    for edge in jumps:
+        pos = int(edge) + margin + lag
+        if not _repeated_bend(curvature, pos, lag, sweep):
+            return pos
+    return None
 
 
 def _gap_contrast(levels, centres, span, guard=0):
