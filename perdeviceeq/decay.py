@@ -10,6 +10,10 @@ def slices(block, times_ms, rise_ms=1.):
     Keep the phase of each take separate. Never roll the head around
     to replace missing tail samples, or interpret them as silence.
     """
+    return _slices(block, times_ms, rise_ms)[:3]
+
+
+def _slices(block, times_ms, rise_ms):
     ir = mc.linear_ir_samples(block)
     if ir is None:
         raise ValueError("missing or unreadable linear impulse")
@@ -33,7 +37,8 @@ def slices(block, times_ms, rise_ms=1.):
     if not rise or np.any(np.diff(steps) <= 0) or steps[-1] >= post - fall:
         raise ValueError("use distinct samples before the end taper")
     x = ir.astype(float)
-    x[-fall:] *= .5 + .5 * np.cos(np.pi * (np.arange(fall) + 1) / fall)
+    taper = .5 + .5 * np.cos(np.pi * (np.arange(fall) + 1) / fall)
+    x[-fall:] *= taper
     ramp = .5 - .5 * np.cos(np.pi * np.arange(rise) / rise)
     # Use one transform length for all slices. Padding interpolates the
     # frequency grid only. It never extends the measured time range.
@@ -43,7 +48,10 @@ def slices(block, times_ms, rise_ms=1.):
         tail = x[end - rise:].copy()
         tail[:rise] *= ramp
         np.abs(np.fft.rfft(tail, n), out=row)
-    return steps * (1000. / fs), np.fft.rfftfreq(n, 1. / fs), mag
+    # Sum of squared weights: a leading ramp, the shrinking flat part
+    # and a common end taper. None of the three overlap.
+    energy = ramp @ ramp + (post - steps - fall) + taper @ taper
+    return steps * (1000. / fs), np.fft.rfftfreq(n, 1. / fs), mag, ir, energy
 
 
 def relative_db(mag):
@@ -60,6 +68,21 @@ def bands(block, lo, hi, rise_ms=1., end_ms=4.):
     Average power in each 1/12 octave before comparing it to the same
     band at time zero. Only use complete bands within the sweep.
     """
+    return _bands(block, lo, hi, rise_ms, end_ms, estimate=False)
+
+
+def with_floor(block, lo, hi, rise_ms=1., end_ms=4.):
+    """As bands(), plus a noise estimate in dB relative to each band's 0 ms.
+
+    Assume the last 100 ms of the unwindowed impulse are stationary
+    background. Late echoes or ringing also raise this estimate. It is
+    only a guide. The measured decay still includes all of that energy.
+    Unavailable estimates are NaN.
+    """
+    return _bands(block, lo, hi, rise_ms, end_ms, estimate=True)
+
+
+def _bands(block, lo, hi, rise_ms, end_ms, *, estimate):
     try:
         lo, hi, rise_ms, end_ms = map(float, (lo, hi, rise_ms, end_ms))
     except (TypeError, ValueError, OverflowError) as exc:
@@ -71,7 +94,7 @@ def bands(block, lo, hi, rise_ms=1., end_ms=4.):
     step = next(s for limit, s in ((4, .125), (20, .25), (50, .5),
                                    (100, 1.), (250, 2.)) if end_ms <= limit)
     times = np.linspace(0, end_ms, 1 + int(np.ceil(end_ms / step)))
-    times, freq, mag = slices(block, times, rise_ms)
+    times, freq, mag, ir, energy = _slices(block, times, rise_ms)
     centres = 125. * 2 ** (np.arange(169) / 24)  # 125 Hz to 16 kHz
     lower, upper = centres / 2**(1/24), centres * 2**(1/24)
     left, right = np.searchsorted(freq, (lower, upper))
@@ -79,6 +102,27 @@ def bands(block, lo, hi, rise_ms=1., end_ms=4.):
     if not keep.any():
         raise ValueError("no complete decay bands inside the sweep")
     np.square(mag, out=mag)
-    power = np.column_stack([mag[:, a:b].mean(axis=1)
-                             for a, b in zip(left[keep], right[keep])])
-    return times, centres[keep], relative_db(np.sqrt(power))
+    bins = list(zip(left[keep], right[keep]))
+    power = np.column_stack([mag[:, a:b].mean(axis=1) for a, b in bins])
+    db = relative_db(np.sqrt(power))
+    result = times, centres[keep], db
+    if not estimate:
+        return result
+
+    floor = np.full_like(db, np.nan)
+    fs = block["fs"]
+    count = round(.1 * fs)
+    if 3 < count < block["post"]:
+        # Use the same FFT bins. Padding a short tail cannot resolve a
+        # band narrower than the Hann window's equivalent noise bandwidth.
+        window = np.hanning(count)
+        weight = window @ window
+        bandwidth = fs * weight / window.sum()**2
+        spectrum = np.abs(np.fft.rfft(ir[-count:] * window, 2 * (len(freq) - 1)))**2
+        noise = np.array([spectrum[a:b].mean() for a, b in bins])
+        valid = ((upper - lower)[keep] >= bandwidth) & np.isfinite(db[0]) & (noise > 0)
+        # For stationary noise the expected bin power scales with the
+        # energy of the gate. Keep the same measured reference as above.
+        floor[:, valid] = 10 * np.log10((energy[:, None] / weight)
+                                         * (noise[valid] / power[0, valid]))
+    return (*result, floor)
