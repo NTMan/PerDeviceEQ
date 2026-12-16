@@ -66,3 +66,24 @@ def test_map_reads_nearest_band_and_time_without_clipping(monkeypatch):
     late = label_at(250, 131)
     assert "-82.0 dB" in late and "Peak inside gate" not in late
     assert "no reference" in label_at(455, 131)
+
+
+def test_scale_bounds_survive_without_math_glyphs(monkeypatch):
+    # Suppress all text. The two comparison signs must still leave ink
+    # immediately before the numeric labels, even on a font without them.
+    labels = {}
+
+    def record(cr, text):
+        labels[text] = cr.get_current_point()
+
+    monkeypatch.setattr(curve_view, "show_text", record)
+    surface = cairo.ImageSurface(cairo.FORMAT_A8, 480, 150)
+    cr = cairo.Context(surface)
+    _plot().draw(None, cr, 480, 150)
+    ink = np.frombuffer(surface.get_data(), dtype=np.uint8).reshape(150, -1)
+    for text in ("-60", "0 dB"):
+        x, y = map(round, labels[text])
+        assert ink[y - 9:y, x - 9:x].any()
+    _plot(waterfall=True).draw(None, cr, 480, 150)
+    assert "-30" in labels
+    assert not any(set(label) & set("≤≥−") for label in labels)

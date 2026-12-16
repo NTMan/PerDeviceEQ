@@ -24,6 +24,25 @@ def _label(cr, text, x, y, anchor=0.):
     cr.new_path()
 
 
+def _limit(cr, text, x, y, *, left):
+    """Draw the inclusive bounds even when Sans lacks ≤ and ≥.
+
+    Cairo's simple text API does not fall back to another font. Mirror
+    the same mark at the two ends of the bar, also in vector exports.
+    """
+    size = cr.get_font_matrix().yy
+    tx = x - cr.text_extents(text).x_advance if left else x + size
+    _label(cr, text, tx, y)
+    a, b = tx - .9 * size, tx - .3 * size
+    tip, back = (a, b) if left else (b, a)
+    cr.move_to(back, y - .74 * size)
+    cr.line_to(tip, y - .51 * size)
+    cr.line_to(back, y - .28 * size)
+    cr.move_to(a, y - .5)
+    cr.line_to(b, y - .5)
+    cr.stroke()
+
+
 def _line(cr, x1, y1, x2, y2, colour):
     cr.set_source_rgba(*colour)
     cr.move_to(x1, y1)
@@ -143,14 +162,14 @@ class Plot:
             tw = 0
         if not self.waterfall and w > tw + 145:
             x = w - 105
-            _label(cr, "≤ −%g" % self.depth, x - 5, 14, 1.)
+            _limit(cr, "%g" % -self.depth, x - 5, 14, left=True)
             bar = cairo.LinearGradient(x, 0, x + 60, 0)
             for i, colour in enumerate(_STOPS):
                 bar.add_color_stop_rgb(i / 6, *colour)
             cr.set_source(bar)
             cr.rectangle(x, 6, 60, 8)
             cr.fill()
-            _label(cr, "≥ 0 dB", x + 65, 14)
+            _limit(cr, "0 dB", x + 65, 14, left=False)
         cr.restore()
 
     def _map(self, cr, xs, ys, right, pointer):
@@ -188,7 +207,7 @@ class Plot:
         amplitude = height * .51
         for q in (0., .5, 1.):
             y = _TOP + q * amplitude
-            title = "0 dB" if not q else "−%g" % (q * self.depth)
+            title = "0 dB" if not q else "%g" % (-q * self.depth)
             _label(cr, title, _LEFT - 5, y + 3, 1.)
             _line(cr, xs[0] + offset, y, xs[-1] + offset, y, (.5, .5, .5, .25))
         _label(cr, "0 ms", _LEFT - 5, _TOP + amplitude + 16, 1.)
