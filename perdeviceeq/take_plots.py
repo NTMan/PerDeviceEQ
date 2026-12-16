@@ -13,6 +13,7 @@ RISES = (.25, 1., 2.)
 ENDS = (2, 4, 10, 20, 50, 100, 250)
 DEPTHS = (30, 45, 60)
 AMPLITUDES = (100, 50, 20, 10, 5, 3, 2, 1, .5, .2, .1)
+THRESHOLDS = (None, 15, 10, 5, 3, 2, 1, .75, .5, .25, .1, .05, .02, .01)
 
 
 def _group(labels, initial):
@@ -58,7 +59,7 @@ class Controls:
         def notify(widget, *_):
             controls = owner()
             if controls and not controls._syncing:
-                if widget == controls.amplitude:
+                if widget in (controls.amplitude, controls.threshold):
                     # Axis changes keep the time window, pointer and pin.
                     for chart in controls._charts:
                         if isinstance(chart.plot, impulse_view.Plot):
@@ -105,6 +106,11 @@ class Controls:
             axis.set_visible(group.get_active() == 0)
 
         self.scale.connect("notify::active", show_axis)
+        self.threshold = choice(impulse, "Last above",
+                                ["Off" if v is None else f"{v:g}%" for v in THRESHOLDS], 0)
+        self.threshold.set_tooltip_text(
+            "Last sample from 0 ms whose magnitude exceeds this percentage "
+            "of the peak, including noise anywhere in the recorded tail.")
         self.rise = choice(spectral, "Rise", [f"{t:g} ms" for t in RISES], 1)
         self.end = choice(spectral, "Time", [f"{t} ms" for t in ENDS], 1)
         self.depth = choice(spectral, "Depth", [f"{d} dB" for d in DEPTHS], 2)
@@ -132,7 +138,7 @@ class Controls:
         self.view.set_active(source.view.get_active())
         self.scale.set_active(source.scale.get_active())
         for dropdown, other in ((self.span, source.span), (self.amplitude, source.amplitude),
-                                (self.rise, source.rise),
+                                (self.threshold, source.threshold), (self.rise, source.rise),
                                 (self.end, source.end), (self.depth, source.depth)):
             dropdown.set_selected(other.get_selected())
         self.clear_interval()
@@ -141,6 +147,7 @@ class Controls:
 
     def apply_axes(self, plot):
         plot.amplitude = AMPLITUDES[self.amplitude.get_selected()]
+        plot.set_threshold(THRESHOLDS[self.threshold.get_selected()])
 
     def zoom_amplitude(self, dy):
         index = self.amplitude.get_selected() + (1 if dy < 0 else -1)

@@ -6,6 +6,9 @@ import numpy as np
 from . import curve_view as cv
 
 
+C_LAST = (.62, .28, .76)
+
+
 def _width(w):
     return max(1, int(w) - cv.ML - 18)
 
@@ -33,7 +36,7 @@ class Overview:
         fraction = min(1., max(0., (x - cv.ML) / _width(w)))
         return self.lo + fraction * (self.hi - self.lo)
 
-    def draw(self, cr, w, h, lo, hi, mark=None):
+    def draw(self, cr, w, h, lo, hi, mark=None, last=None):
         left, top = cv.ML, 24
         width, height = _width(w), max(1, h - top - cv.MB)
         right, bottom = left + width, top + height
@@ -95,4 +98,12 @@ class Overview:
             cr.move_to(x_of(mark), top)
             cr.line_to(x_of(mark), bottom)
             cr.stroke()
+        if last is not None:
+            # Keep the pin and the threshold visible even at the same time.
+            x = x_of(last)
+            cr.set_source_rgb(*C_LAST)
+            cr.move_to(x - 5, top)
+            cr.line_to(x + 5, top)
+            cr.line_to(x, top + 8)
+            cr.fill()
         cr.restore()

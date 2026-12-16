@@ -10,7 +10,7 @@ import numpy as np
 
 from . import curve_view as cv
 from . import measure_core as mc
-from .impulse_overview import Overview
+from .impulse_overview import C_LAST, Overview
 
 
 _SPANS = ((-.25, 1.25), (-1., 5.), (-5., 25.))
@@ -76,6 +76,7 @@ class Plot:
         self.fs, self.zero = block["fs"], block["zero"]
         self.span, self.log = span, log
         self.amplitude = 100.  # signed axis limit, in percent of the original peak
+        self.threshold = self.last_index = None
         self.overview = Overview(samples, self.zero, self.fs) if expanded else None
         self.cursor = cursor or Cursor()
         self._size = None
@@ -103,6 +104,27 @@ class Plot:
         rel = raw / self.peak
         db = 20 * math.log10(abs(rel)) if raw else None
         return i - self.zero, (i - self.zero) / self.rate, raw, 100 * rel, db
+
+    def set_threshold(self, percent):
+        """Find the last exceedance from t=0 through the full saved tail.
+
+        A later slow wave or noise counts too. This is a sample marker,
+        not a decay time. Never search the zoomed or decimated trace.
+        """
+        if percent == self.threshold:
+            return
+        self.threshold, self.last_index = percent, None
+        if percent is not None:
+            tail = np.abs(self.samples[self.zero:].astype(float)) / self.peak
+            hits = np.flatnonzero(100 * tail > percent)
+            if hits.size:
+                self.last_index = self.zero + int(hits[-1])
+
+    @property
+    def last_ms(self):
+        if self.last_index is not None:
+            return (self.last_index - self.zero) / self.rate
+        return None
 
     def export_parts(self):
         name = (("%.3f_to_%.3fms" % (self.lo, self.hi)).replace("-", "minus")
@@ -234,7 +256,47 @@ class Plot:
 
     def draw_strip(self, _area, cr, w, h):
         mark = self.cursor.ms if self.cursor.locked else None
-        self.overview.draw(cr, w, h, self.lo, self.hi, mark)
+        self.overview.draw(cr, w, h, self.lo, self.hi, mark, self.last_ms)
+
+    def _draw_threshold(self, cr, left, right, bottom, origin, scale, y_of):
+        """Draw guides in display units and mark the original signed sample."""
+        pct = self.threshold
+        levels = (20 * math.log10(pct / 100),) if self.log else (-pct, pct)
+        cr.save()
+        cr.set_source_rgba(*C_LAST, .7)
+        cr.set_dash((5, 4))
+        cr.set_line_width(1)
+        for level in levels:
+            y = y_of(level)
+            if _TOP <= y <= bottom:
+                cr.move_to(left, y)
+                cr.line_to(right, y)
+                cr.stroke()
+        t = self.last_ms
+        if t is not None and self.lo <= t <= self.hi:
+            x = origin + t * scale
+            y = y_of(self.values[self.last_index])
+            cr.set_source_rgb(*C_LAST)
+            cr.set_line_width(1.5)
+            cr.move_to(x, _TOP)
+            cr.line_to(x, bottom)
+            cr.stroke()
+            cr.set_dash(())
+            if _TOP <= y <= bottom:
+                cr.arc(x, y, 5, 0, math.tau)
+                cr.stroke()
+            else:
+                # The actual sample can be far beyond the selected Y range.
+                edge, offset = (_TOP, 8) if y < _TOP else (bottom, -8)
+                cr.move_to(x, edge)
+                cr.line_to(x - 5, edge + offset)
+                cr.line_to(x + 5, edge + offset)
+                cr.fill()
+        cr.restore()
+        when = "%.3f ms" % t if t is not None else "none"
+        if self.log:
+            return "Last > %.1f dB  ·  %s" % (levels[0], when)
+        return "Last |h| > %g%%  ·  %s" % (pct, when)
 
     def draw(self, _area, cr, w, h, *_):
         if not self._exporting:
@@ -257,8 +319,8 @@ class Plot:
             y = .025 - .0095 * v if self.log else .5 - v / (2.2 * self.amplitude)
             return top + height * y
 
-        def label(text, x, y, anchor=0.):
-            cr.set_source_rgb(.4, .4, .4)
+        def label(text, x, y, anchor=0., color=(.4, .4, .4)):
+            cr.set_source_rgb(*color)
             size = cr.text_extents(text).x_advance
             cr.move_to(max(1, min(w - size - 1, x - size * anchor)), y)
             cv.show_text(cr, text)
@@ -319,12 +381,19 @@ class Plot:
         # Leave the trace uncovered, including the peak at the pointer.
         info = "%g kHz  ·  %s" % (self.rate, "dB re peak" if self.log
                                    else "% of peak")
+        last, room = None, w
+        if self.threshold is not None:
+            last = self._draw_threshold(cr, left, left + width, bottom,
+                                        origin, scale, y_of)
+            room -= cr.text_extents(last).x_advance + 30
         i = self.index()
         if i is not None and (self.cursor.locked or not self._exporting):
             x = origin + (i - self.zero) * scale / self.rate
-            info = self._mark(cr, i, x, y_of(self.values[i]), w, bottom)
+            info = self._mark(cr, i, x, y_of(self.values[i]), room, bottom)
         cr.restore()
         label(info, 2, 14)
+        if last and cr.text_extents(info).x_advance <= room:
+            label(last, left + width, 14, 1., C_LAST)
         cr.restore()
 
     def _mark(self, cr, i, x, y, w, bottom):

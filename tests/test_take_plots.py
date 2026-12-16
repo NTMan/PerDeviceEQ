@@ -335,3 +335,32 @@ def test_amplitude_range_follows_rows_then_zooms_independently(ready, monkeypatc
     assert chart.plot.amplitude == 100
     assert chart.plot.index() == 961 and chart.controls.interval == interval
     assert m.parent.store.get("b") == before
+
+
+def test_last_above_follows_each_take_and_survives_view_changes(ready):
+    from perdeviceeq.take_plots import THRESHOLDS
+
+    m = ready
+    history._record(m, 1, _block(echo_ms=5))
+    history._record(m, 2, _block(rate=44100, echo_ms=10))
+    history._record(m, 3)
+    before = deepcopy(m.parent.store.get("b"))
+    rows = m._take_plots
+    rows.view.set_active(1)
+    assert _row(m).plot.last_index is None
+    rows.threshold.set_selected(THRESHOLDS.index(5))
+    assert _row(m).plot.last_ms == 5 and _row(m, 1).plot.last_ms == 10
+    assert _row(m, 2).plot is None
+    key = ("take", "FL", 1)
+    m._open_big(key)
+    _, area, chart = m._big[key]
+    assert chart.plot.last_ms == 5 and chart.plot.hi < 5
+    chart.controls.zoom_in.emit("clicked")
+    assert _key(area, Gdk.KEY_Right)
+    interval = chart.controls.interval
+    chart.controls.scale.set_active(1)
+    assert chart.plot.log and chart.plot.last_ms == 5
+    chart.controls.threshold.set_selected(0)
+    assert chart.plot.last_ms is None and _row(m).plot.last_ms == 5
+    assert chart.plot.index() == 961 and chart.controls.interval == interval
+    assert m.parent.store.get("b") == before

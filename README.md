@@ -393,6 +393,14 @@ covers that time. Click to pin the cursor. The arrow keys move it by one
 sample on the focused graph, or ten with `Shift`. Click again or press
 `Esc` to release it. The wheel scrolls the page.
 
+Choose **Last above** to mark the last sample whose absolute amplitude
+exceeds a percentage of the peak. Each take is searched from 0 ms to
+the end of the recording, regardless of zoom. At 1% the dashed guides
+sit at ±1% in **Amplitude** and at −40 dB in **dB**. A purple ring marks
+the sample. A triangle on **Full impulse** shows its time even when it
+falls outside the view. A later slow wave or noise can also exceed the
+threshold, so this time alone cannot tell you when ringing stops.
+
 An expanded take opens at the same pinned time. You can then move its
 cursor independently. Scroll over the graph or **Full impulse** to move
 along the recording. Scroll down for later samples and up for earlier
@@ -405,7 +413,8 @@ Choose a preset under **Range** to reset the interval. With the pin
 released, `Esc` closes the expanded window.
 
 Copy or save the graph as SVG or PNG. The picture keeps the selected
-interval and any pinned cursor. Hover marks disappear. **Data (CSV)**
+interval, vertical scale, threshold marker and any pinned cursor.
+Hover marks disappear. **Data (CSV)**
 exports the response grid, every original signed sample of the impulse
 even when zoomed in, or all calculated decay slices, including values
 below the display range.

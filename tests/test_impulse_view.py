@@ -216,3 +216,54 @@ def test_amplitude_zoom_changes_only_the_drawing(monkeypatch):
     assert (p.lo, p.hi, p.index()) == (full.lo, full.hi, 24)
     assert p.csv_bytes() == full.csv_bytes()
     np.testing.assert_allclose(p.values[24:27], [-100., .3, -.4])
+
+
+@pytest.mark.parametrize("rate", [44100, 48000, 96000])
+@pytest.mark.parametrize("log", [False, True])
+def test_last_above_uses_signed_samples_from_zero_through_the_whole_tail(rate, log):
+    x = np.zeros(4000)
+    x[10], x[11], x[-2], x[-1] = -1., .25, -.125, .0625
+    p = iv.Plot(_block(x, 10, rate), log=log)
+    assert p.last_ms is None
+    p.set_threshold(6.25)  # The last sample is exactly at the threshold.
+    assert p.last_index == len(x) - 2
+    assert p.last_ms == pytest.approx((len(x) - 12) * 1000 / rate)
+    assert p.last_ms > p.hi
+    p.center(p.last_ms)
+    p.zoom(.5, p.last_ms)
+    assert p.lo < p.last_ms < p.hi and p.last_index == len(x) - 2
+    p.set_threshold(5)
+    assert p.last_index == len(x) - 1
+    p.set_threshold(25)
+    assert p.last_index == p.zero and p.last_ms == 0.
+    p.set_threshold(None)
+    assert p.last_index is None and p.last_ms is None
+
+
+def test_last_above_is_independent_of_pin_and_included_in_pictures(monkeypatch):
+    pytest.importorskip("cairo")
+    from perdeviceeq import curve_export as ce
+    x = np.zeros(17760)
+    x[960], x[1019] = -1., -.01029
+    p = iv.Plot(_block(x, 960), expanded=True)
+    p.step(48)
+    original, csv_data = ce.svg_bytes(p), p.csv_bytes()
+    p.set_threshold(1)
+    saved = p.snapshot()
+    image = ce.svg_bytes(p)
+    assert image != original and p.index() == 1008 and p.cursor.locked
+    p.set_threshold(None)
+    assert ce.svg_bytes(p) == original and ce.svg_bytes(saved) == image
+    assert saved.last_index == 1019 and saved.csv_bytes() == csv_data
+    labels = []
+    monkeypatch.setattr(iv.cv, "show_text", lambda cr, text: labels.append(text))
+    for amplitude in (3, .1):
+        saved.amplitude = amplitude
+        labels.clear()
+        ce.png_bytes(saved)
+        assert "Last |h| > 1%  ·  1.229 ms" in labels
+        assert any("Pinned" in text and "1.000 ms" in text for text in labels)
+    log = iv.Plot(_block(x, 960), log=True)
+    log.set_threshold(1)
+    ce.png_bytes(log)
+    assert "Last > -40.0 dB  ·  1.229 ms" in labels
