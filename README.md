@@ -630,8 +630,9 @@ reaches all of them at once.
 - To copy an EQ graph, point at **Correction** or **Taste** and press
   `Ctrl+C` without clicking. When the pointer is away from both graphs,
   the shortcut uses the open card with keyboard focus or the only open
-  graph. Text fields keep their normal copy command. The buttons above
-  each graph copy the image or save it as SVG or PNG.
+  graph. Text fields keep their normal copy command. To save a file,
+  click the save button above the graph and choose **Vector (SVG)** or
+  **Image (PNG)**. The file name includes the selected extension.
 - **Tune by hand:** drag a point on the graph to move a band, click empty
   space to add one, right-click to remove; or edit the table. Hand edits
   release **Auto** and mark the fit `edited`; pressing **Auto** re-fits

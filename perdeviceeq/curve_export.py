@@ -118,10 +118,12 @@ def png_bytes(plot, w=EXPORT_W, h=EXPORT_H, scale=RASTER_SCALE):
 def file_bytes(plot, name):
     """Honour an extension edited in the chooser, including .png."""
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-    if ext == "csv":
-        return plot.csv_bytes()
     if ext == "svg":
         return svg_bytes(plot)
     if ext == "png":
         return png_bytes(plot)
+    if not hasattr(plot, "csv_bytes"):
+        raise ValueError("Choose a .svg or .png file name.")
+    if ext == "csv":
+        return plot.csv_bytes()
     raise ValueError("Choose a .svg, .png or .csv file name.")

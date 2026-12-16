@@ -83,7 +83,7 @@ def test_main_copies_the_pointed_eq_without_editing_or_moving_focus(win, monkeyp
     for view in (device, taste):
         assert view.graph.get_parent() == view
         assert view.copy_button.get_mapped() and view.save_button.get_mapped()
-        assert view.copy_button.get_focusable() and view.save_button.get_focusable()
+        assert view.copy_button.get_focusable() and view.save_button.grab_focus()
     calls = []
     monkeypatch.setattr(graph_clipboard, "copy", lambda _, v, b: calls.append((v, b)))
     hit = None
@@ -91,11 +91,13 @@ def test_main_copies_the_pointed_eq_without_editing_or_moving_focus(win, monkeyp
     win.bypass_row.grab_focus()
     assert not _copy(win)  # two open graphs, neither chosen
     for target, other in ((taste, device), (device, taste)):
-        other.save_button.grab_focus()
+        assert other.save_button.grab_focus()
+        focused = win.get_focus()  # GtkMenuButton focuses its internal toggle
+        assert focused == other.save_button or focused.is_ancestor(other.save_button)
         hit = target.graph
         assert _copy(win)
         assert calls.pop() == (target, target.copy_button)
-        assert win.get_focus() == other.save_button
+        assert win.get_focus() == focused
         hit = None
         assert _copy(win)
         assert calls.pop() == (other, other.copy_button)

@@ -25,14 +25,13 @@ it. Edits go to ``on_balance(db)``; an owner that does not pass it
 """
 import contextlib
 import math
-import os
 
 import gi
 from . import focus
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, GObject, Gtk
 
-from . import curve_export, graph_clipboard
+from . import graph_clipboard, graph_save
 from . import curve_view as cv
 from . import eq
 from .eq import FMIN, FMAX
@@ -463,10 +462,7 @@ class PeqView(Gtk.Box):
             icon_name="edit-copy-symbolic", css_classes=["flat"],
             tooltip_text="Copy this graph to the clipboard (Ctrl+C)")
         self.copy_button.connect("clicked", self._on_copy)
-        self.save_button = Gtk.Button(
-            icon_name="document-save-symbolic", css_classes=["flat"],
-            tooltip_text="Save this graph as SVG or PNG")
-        self.save_button.connect("clicked", self._on_save)
+        self.save_button = graph_save.menu(self._on_save)
         bar.append(self.copy_button)
         bar.append(self.save_button)
         self.bind_property("sensitive", bar, "sensitive",
@@ -479,35 +475,9 @@ class PeqView(Gtk.Box):
         except Exception:
             return
 
-    def _on_save(self, btn):
-        dlg = Gtk.FileDialog()
-        dlg.set_title("Save this picture")
-        dlg.set_initial_name(curve_export.export_name(
-            self.export_prefix, self.export_parts))
-
-        def done(dialog, res):
-            try:
-                gfile = dialog.save_finish(res)
-                path = gfile.get_path() if gfile else None
-                if not path:
-                    return
-                data = (curve_export.png_bytes(self)
-                        if path.lower().endswith(".png")
-                        else curve_export.svg_bytes(self))
-                with open(path, "wb") as fh:
-                    fh.write(data)
-            except Exception:
-                return
-            try:
-                self.get_clipboard().set_content(
-                    Gdk.ContentProvider.new_for_value(
-                        GObject.Value(str,
-                                      os.path.basename(path))))
-            except Exception:
-                pass
-            graph_clipboard.flash(btn, "document-save-symbolic")
-
-        dlg.save(self.get_root(), None, done)
+    def _on_save(self, parent, ext):
+        graph_save.save(parent, self, self.export_prefix, self.export_parts, ext,
+                        button=self.save_button)
 
     def _lit(self):
         """The pinned names THIS PICTURE ACTUALLY CONTAINS.

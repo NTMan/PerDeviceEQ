@@ -33,7 +33,7 @@ from gi.repository import (Gtk, GLib, Gdk, Gio, GObject, Adw,
 
 from . import config, measure_build       # noqa: E402
 from . import curve_view as cv                      # noqa: E402
-from . import curve_export, impulse_view, take_plots           # noqa: E402
+from . import graph_save, impulse_view, take_plots           # noqa: E402
 from . import graph_clipboard, impulse_navigation
 from . import pw_backend
 from . import chantabs                               # noqa: E402
@@ -2931,24 +2931,11 @@ class MeasureWindow(Adw.Window):
         bar.append(copy)
 
         connect_graph_copy(scope, lambda _: copy)
-        save = Gtk.MenuButton(icon_name="document-save-symbolic",
-                              css_classes=["flat"], tooltip_text="Save graph or data")
-        pop = Gtk.Popover()
-        formats = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        pop.set_child(formats)
-        save.set_popover(pop)
 
-        def choose(button, ext):
-            parent = button.get_root()
-            button.get_ancestor(Gtk.Popover).popdown()
+        def choose(parent, ext):
             self._save_canvas(subject(), painter(), ext, parent)
 
-        for label, ext in (("Vector (SVG)", "svg"), ("Image (PNG)", "png"),
-                           ("Data (CSV)", "csv")):
-            item = Gtk.Button(label=label, css_classes=["flat"])
-            item.connect("clicked", choose, ext)
-            formats.append(item)
-        bar.append(save)
+        bar.append(graph_save.menu(choose, data=True))
         if not large:
             big = Gtk.Button(icon_name="view-fullscreen-symbolic",
                              css_classes=["flat"],
@@ -2972,33 +2959,10 @@ class MeasureWindow(Adw.Window):
             return
         if isinstance(plot, impulse_view.Plot):
             plot = plot.snapshot()
-        dlg = Gtk.FileDialog(title="Save graph or data")
         parts = self._export_parts(subject)
         if not isinstance(plot, cv.Plot):
             parts += plot.export_parts()
-        dlg.set_initial_name(curve_export.export_name("pdeq", parts, ext=ext))
-
-        def done(dialog, res):
-            try:
-                gfile = dialog.save_finish(res)
-            except GLib.Error as exc:
-                if not exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
-                    self._error(str(exc))
-                return
-            if not gfile:
-                return
-            try:
-                name = gfile.get_basename()
-                data = curve_export.file_bytes(plot, name)
-                gfile.replace_contents(data, None, False, Gio.FileCreateFlags.NONE, None)
-            except Exception as exc:
-                self._error("Could not save the graph. %s" % exc)
-                return
-            # Keep the exported name ready to paste into a document.
-            self.get_clipboard().set_content(
-                Gdk.ContentProvider.new_for_value(GObject.Value(str, name)))
-
-        dlg.save(parent, None, done)
+        graph_save.save(parent, plot, "pdeq", parts, ext)
 
     def _export_parts(self, subject):
         """Whose device, which channel, which canvas -- the
