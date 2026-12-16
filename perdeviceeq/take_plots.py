@@ -9,7 +9,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 from . import decay, decay_view, impulse_view, response_pair
 
 
-RISES = (.25, 1., 2.)
+RISES = (.25, 1., 2., 4., 8., 16., 20.)
 ENDS = (2, 4, 10, 20, 50, 100, 250)
 DEPTHS = (30, 45, 60)
 AMPLITUDES = (100, 50, 20, 10, 5, 3, 2, 1, .5, .2, .1)
@@ -131,7 +131,10 @@ class Controls:
         self.end = choice(spectral, "Time", [f"{t} ms" for t in ENDS], 1)
         self.depth = choice(spectral, "Depth", [f"{d} dB" for d in DEPTHS], 2)
         self.depth.set_tooltip_text("Display range below each band's level at 0 ms")
-        self.rise.set_tooltip_text("Duration of the leading half-Hann window")
+        self.rise.set_tooltip_text(
+            "Duration of the leading half-Hann window. A longer rise can reduce "
+            "spectral leakage in the bass. Set Time longer than Rise to see "
+            "slices that exclude the peak.")
 
         if selector:
             self.selection = decay_view.Selection()

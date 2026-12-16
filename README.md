@@ -386,9 +386,11 @@ Expand a take to adjust its view independently.
   even where the peak goes off the graph. Choose ±100% to see it again.
 - **Decay** shows each 1/12-octave band's level relative to its own level
   at 0 ms. These values are independent of any absolute SPL calibration.
-  **Rise** sets how long the leading edge of the analysis window
-  takes to open. A longer rise can make a short impulse look longer.
-  **Time** sets the span. **Depth** (30, 45 or 60 dB) changes only the
+  **Rise** sets how long the analysis window takes to open (0.25, 1, 2,
+  4, 8, 16 or 20 ms). For bass, try 16 ms alongside the default 1 ms.
+  A slower rise can reduce spectral leakage but keeps the peak in the
+  window longer. Set **Time** longer than **Rise** to see slices that
+  exclude the peak. **Depth** (30, 45 or 60 dB) changes only the
   display scale. The expanded window offers **Map** and **Waterfall**.
 
 In an expanded window choose a channel and take from the first menu.

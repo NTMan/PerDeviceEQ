@@ -16,6 +16,28 @@ from perdeviceeq import decay_view, graph_save, take_plots
 win, rig, ready = history.win, history.rig, history.ready
 
 
+def test_long_rise_applies_to_both_takes_on_expand(ready):
+    m = ready
+    for i in (1, 2):
+        history._record(m, i, _block())
+    controls = m._take_plots
+    menu = controls.rise.get_model()
+    assert [menu.get_string(i) for i in range(menu.get_n_items())] == [
+        "0.25 ms", "1 ms", "2 ms", "4 ms", "8 ms", "16 ms", "20 ms"]
+    assert menu.get_string(controls.rise.get_selected()) == "1 ms"
+    controls.rise.set_selected(take_plots.RISES.index(20))
+    controls.end.set_selected(take_plots.ENDS.index(20))
+    controls.view.set_active(2)
+    chart = _open(m)
+    _pick(chart.selector.compare, "FL · Take 2")
+    _until(lambda: chart.pending is None)
+    assert chart.plot.rise_ms == 20 and len(chart.plot.series) == 2
+    for times, _, db, *_ in chart.plot.series:
+        # A unit impulse has half weight halfway through the half-Hann.
+        assert db[times == 10, 0].item() == pytest.approx(-6.02, abs=.01)
+        assert db[times == 20, 0].item() == -240.
+
+
 def test_decay_pair_shares_time_and_band_but_keeps_both_clocks(ready, monkeypatch):
     m = ready
     history._record(m, 1, _block(noise=1.e-5))
