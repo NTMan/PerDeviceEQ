@@ -753,11 +753,9 @@ def write_sweep_files(outdir, sweep, pre_s, post_s):
     return wav
 
 
-def save_take_wav(outdir, index, data, rate):
+def save_take_wav(path, data, rate):
     import soundfile as sf
-    path = os.path.join(outdir, "take%02d.wav" % index)
     sf.write(path, data.astype("float32"), rate, subtype="FLOAT")
-    return path
 
 
 def default_save_base():

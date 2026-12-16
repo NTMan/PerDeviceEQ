@@ -793,13 +793,21 @@ at write time, and those peaks are the whole point of the audit. Real
 captures (including copyrighted material) belong in `tests/fixtures-local/`
 (gitignored), never in the repository.
 
-### Debugging a level search
+### Debugging takes and level searches
 
 Start the app with `env PDEQ_DEBUG_RAW=/tmp/pdeq ./per-device-eq.py`.
-Accepted takes keep matching numbers (`raw01.wav` and `take01.wav`).
-When the app rejects a recording it prints the path to stderr, e.g.
-`rejected-raw01-FL-02.wav` for the second failed FL attempt at take 01.
-Retrying keeps each rejected recording.
+In `007-FR-take01.wav`, `007` is the order of acceptance in this session
+and `FR-take01` matches the target and row in Measure. The untouched capture
+is `007-FR-take01-raw.wav`. Hover over the row header to see the file name.
+Rows include takes already in the profile.
+
+Deleting a take keeps both files with a `-discarded` marker. Delete, Undo
+and Redo update the row numbers in the current session folder. The prefix
+stays fixed. Earlier session folders stay untouched.
+If the app rejects a sweep, it prints the raw path to stderr, for example
+`rejected-007-FR-take01-raw-02.wav` for the second failed attempt.
+Retries preserve these files. The single-channel command-line runner keeps
+`take01.wav` and `raw01.wav`.
 
 Each level run gets a separate folder.
 In `walk01-FL/016-rung-step14-0.33963627719329953.wav`,

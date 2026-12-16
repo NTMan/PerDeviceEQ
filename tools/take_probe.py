@@ -39,7 +39,7 @@ Modes (--mode, comma-separated, in order):
   live-app        no imitation: recorders only (pw-top -b frames
                   and a source tap); launch the real app yourself
                   while the window is open -- the probe watches
-                  --raw-dir for a new take01.wav and stops 20 s
+                  --raw-dir for the first accepted take and stops 20 s
                   after it appears
 
 Usage:
@@ -55,6 +55,8 @@ a sibling sweep_track.py.
 import argparse
 import math
 import os
+from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -75,6 +77,15 @@ TONE_WAV = "/tmp/take-probe-tone.wav"
 
 def run(cmd):
     return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def first_take(folder):
+    """A resumed profile can start at any row. Ignore raw and rejected files."""
+    for path in sorted(Path(folder).glob("*.wav")):
+        if (path.name == "take01.wav"
+                or re.fullmatch(r"\d+-.*-take\d+\.wav", path.name)) and path.is_file():
+            return path
+    return None
 
 
 def synth_sweep(path, fs=48000, n=131072, f0=20.0, f1=20000.0,
@@ -246,7 +257,7 @@ class Probe:
         before = _dirs()
         print("RECORDERS LIVE, window up to 600 s -- no "
               "rush, the probe watches %s for a new "
-              "take01.wav and stops by itself. Launch the "
+              "take and stops by itself. Launch the "
               "app in another terminal, run one session "
               "with one sweep, close it." % self.raw_dir)
         waited, seen = 0, None
@@ -256,12 +267,11 @@ class Probe:
             if waited % 30 == 0:
                 print("   window: %d s left" % (600 - waited))
             for d in _dirs() - before:
-                t1 = os.path.join(self.raw_dir, d,
-                                  "take01.wav")
-                if os.path.isfile(t1):
-                    seen = t1
+                seen = first_take(os.path.join(self.raw_dir, d))
+                if seen:
+                    break
             if seen:
-                print("take01 seen (%s); letting the "
+                print("take seen (%s); letting the "
                       "session finish 20 s" % seen)
                 time.sleep(20)
                 break

@@ -771,7 +771,7 @@ def test_take_fails_honestly_when_an_end_left(shim_state, tmp_path,
 def test_debug_env_keeps_the_raw(tmp_path, monkeypatch):
     """PDEQ_DEBUG_RAW joins two organs that always existed --
     save_dir (persistent session dir, never reaped) and
-    raw_capture_dump (multichannel raw%02d.wav per take) -- so
+    raw_capture_dump (multichannel capture per take) -- so
     an investigation can receive the raw material without
     stuffing megabytes of base64 into the profile. An explicit
     save_dir outranks the environment hand."""
@@ -1483,17 +1483,78 @@ def test_debug_retries_keep_each_refused_capture(shim_state, tmp_path,
         for attempt, gap in enumerate((50880, 60000), 1):
             with pytest.raises(ms.RefusalError, match="Possible interruption") as exc:
                 session.take("FL", analyze=0)
-            path = folder / f"rejected-raw01-FL-{attempt:02d}.wav"
+            path = folder / f"rejected-001-FL-take01-raw-{attempt:02d}.wav"
             assert str(path) in capsys.readouterr().err
             assert str(path) not in str(exc.value)
             refused[path] = path.read_bytes()
-            assert not (folder / "raw01.wav").exists()
+            assert not list(folder.glob("001-*.wav"))
             assert not session.takes_of("FL")
         gap = None
         take = session.take("FL", analyze=0).take
-        assert Path(take.wav_path) == folder / "take01.wav"
-        assert (folder / "raw01.wav").is_file()
+        assert Path(take.wav_path) == folder / "001-FL-take01.wav"
+        assert (folder / "001-FL-take01-raw.wav").is_file()
         assert {p: p.read_bytes() for p in folder.glob("rejected-*")} == refused
+
+
+def test_debug_wavs_follow_the_target_row_across_edits(shim_state, tmp_path,
+                                                       monkeypatch):
+    import soundfile as sf
+    import take_probe
+
+    cfg = make_cfg(tmp_path, raw_capture_dump=True, play_map={"FL": 0, "FR": 0})
+    with ms.MeasureSession(cfg) as session:
+        folder = Path(session.outdir)
+
+        def capture(*args, raw_dump_path, **kwargs):
+            signal = session.sweep.signal * next(gain)
+            data = np.pad(signal, (96000, 24000))[:, None]
+            sf.write(raw_dump_path, data, session.sweep.fs, subtype="FLOAT")
+            return data, None
+
+        def pair(rec, stem):
+            assert Path(rec.wav_path) == folder / (stem + ".wav")
+            return tuple((folder / (stem + suffix)).read_bytes()
+                         for suffix in (".wav", "-raw.wav"))
+
+        gain = iter((1., .9, .8, .7))
+        monkeypatch.setattr(ms, "run_take", capture)
+        # A reopened profile already has an FL row, without a local WAV.
+        session.adopt_take("FL", ms.TakeRecord(
+            "old", "FL", session.freqs, np.zeros_like(session.freqs),
+            1., 50., -10., 0, 0, None))
+        left = session.take("FL", analyze=0).take
+        pair(left, "001-FL-take02")
+        assert take_probe.first_take(folder) == Path(left.wav_path)
+        bad = session.take("FR", analyze=0).take
+        original = pair(bad, "002-FR-take01")
+        session.discard("FR", bad.id)
+        right = session.take("FR", analyze=0).take
+        replacement = pair(right, "003-FR-take01")
+        assert pair(bad, "002-FR-take01-discarded") == original != replacement
+
+        # A trash click while recording changes the row at publication.
+        last, samples, _ = session.capture("FR", analyze=0)
+        session.discard("FR", right.id)
+        session.add_capture(last, samples)
+        final = pair(last, "004-FR-take01")
+        session.adopt_take("FR", right, position=0)
+        assert pair(right, "003-FR-take01") == replacement
+        assert pair(last, "004-FR-take02") == final
+        session.discard("FR", right.id)
+        assert pair(last, "004-FR-take01") == final
+        assert pair(right, "003-FR-take01-discarded") == replacement
+        assert len(list(folder.glob("[0-9]*.wav"))) == 8
+
+
+def test_debug_session_does_not_overwrite_an_existing_folder(shim_state, tmp_path):
+    session = ms.MeasureSession(make_cfg(tmp_path))
+    folder = Path(session.outdir)
+    folder.mkdir(parents=True)
+    evidence = folder / "sweep.wav"
+    evidence.write_bytes(b"old")
+    with session:
+        assert Path(session.outdir) != folder
+        assert evidence.read_bytes() == b"old"
 
 
 def test_debug_cancel_before_capture_leaves_no_wav(shim_state, tmp_path,

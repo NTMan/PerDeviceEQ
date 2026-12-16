@@ -2140,6 +2140,8 @@ class MeasureWindow(Adw.Window):
         head.append(Gtk.Label(label=f"Take {n}", css_classes=["heading"]))
         if stamp:
             passport = "\n".join(filter(None, (stamp, passport)))
+        if rec.wav_path and self.session.cfg.save_dir:
+            passport = "\n".join(filter(None, (passport, os.path.basename(rec.wav_path))))
         lbl = Gtk.Label(label=info, xalign=0.0, hexpand=True)
         # the info line must never dictate the window's width:
         # with a foreign-rig mark appended, its natural width

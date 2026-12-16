@@ -84,6 +84,31 @@ def test_record_and_delete_keep_identity_and_order(ready, tmp_path):
     assert w.store.get("b") == full and w.current_pid == "a"
 
 
+def test_debug_wav_names_follow_delete_and_undo(ready, tmp_path):
+    m = ready
+    m.session = ms.MeasureSession(ms.SessionConfig(
+        m.sink_node, "mic", channels=3, save_dir=str(tmp_path)), resolve=False)
+    m.session.outdir = str(tmp_path)
+    for i in (1, 2):
+        _record(m, i)
+        path = tmp_path / f"{i:03d}-FL-take{i:02d}.wav"
+        path.write_bytes(bytes([i]))
+        m.session.takes_of("FL")[-1].wav_path = str(path)
+
+    def check(row, name):
+        head = m._page["take_rows"][row].get_child().get_first_child()
+        assert name in head.get_tooltip_text()
+        assert (tmp_path / name).read_bytes() == b"\x02"
+
+    m._make_discard_cb("FL", 1)(None)
+    check(0, "002-FL-take01.wav")
+    m.parent._undo()
+    check(1, "002-FL-take02.wav")
+    m.parent._redo()
+    check(0, "002-FL-take01.wav")
+    assert (tmp_path / "001-FL-take01-discarded.wav").read_bytes() == b"\x01"
+
+
 def test_replay_after_reopening_the_rig_and_after_close(ready, monkeypatch):
     m, w = ready, ready.parent
     block = {"fs": 48000, "zero": 0, "lag": 4, "count": 1,

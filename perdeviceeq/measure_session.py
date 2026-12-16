@@ -192,7 +192,7 @@ class SessionConfig:
 @dataclass
 class TakeRecord:
     """One accepted take: the analyzed curve and its vital signs."""
-    id: int                   # monotonic; also the take%02d.wav number
+    id: int                   # session sequence, independent of the target row
     channel: object           # the target it is kept under: the
                               # window's name ("FL"), the command
                               # line's sink channel index
@@ -678,8 +678,8 @@ class MeasureSession:
         dbg = os.environ.get(DEBUG_RAW_ENV)
         if dbg and not cfg.save_dir:
             # the debug hand: an investigation sometimes needs the
-            # RAW material -- the sweep files, every take%02d.wav
-            # and the multichannel raw%02d.wav dumps -- and the
+            # RAW material -- the sweep files, every take and
+            # its multichannel raw capture -- and the
             # profile is the wrong home for megabytes of base64
             # (the package stays bare; the canvas is the record).
             # Both halves already existed unwired: save_dir keeps
@@ -712,7 +712,7 @@ class MeasureSession:
         self._v_cur = cfg.start_volume
         self._level_found = None            # a search's own words, if any
         self._headroom = {}                 # ch key -> the map's rungs
-        self._take_seq = 0                  # take%02d numbers, never reused
+        self._take_seq = 0                  # accepted captures, never reused
         self._takes = {}                    # channel -> [(record, samples)]
         self._judgements = {}   # channel -> (records, judge() of them)
 
@@ -788,8 +788,17 @@ class MeasureSession:
         if self.outdir is None:             # ephemeral working dir
             self.outdir = tempfile.mkdtemp(
                 prefix="per-device-eq-%s-" % self._slug)
-        else:
-            os.makedirs(self.outdir, exist_ok=True)
+        elif self.wav is None:
+            # Two sessions opened in the same second both start at 001.
+            base = self.outdir
+            for n in count(1):
+                folder = base if n == 1 else f"{base}-{n:02d}"
+                try:
+                    os.makedirs(folder)
+                except FileExistsError:
+                    continue
+                self.outdir = folder
+                break
         self.started_utc = _utc_now()
         self.wav = write_sweep_files(self.outdir, self.sweep,
                                      self.cfg.pre_silence,
@@ -1017,7 +1026,56 @@ class MeasureSession:
 
     def add_capture(self, rec, samples):
         """Publish a finished capture on the thread that owns the takes."""
-        self._takes.setdefault(rec.channel, []).append((rec, samples))
+        entries = self._takes.setdefault(rec.channel, [])
+        entries.append((rec, samples))
+        # A previous row can be deleted while the worker is recording.
+        self._label_wav(rec, len(entries))
+
+    def _take_paths(self, channel, seq, number, discarded=False):
+        """The target and its row match Measure, even with a shared mic."""
+        if isinstance(channel, str):
+            target = re.sub(r"[^\w.+-]+", "_", channel)
+            stem = f"{seq:03d}-{target}-take{number:02d}"
+            if discarded:
+                stem += "-discarded"
+            raw = stem + "-raw"
+        else:
+            # The CLI measures a single numeric channel per invocation.
+            stem, raw = f"take{seq:02d}", f"raw{seq:02d}"
+        return (os.path.join(self.outdir, stem + ".wav"),
+                os.path.join(self.outdir, raw + ".wav"))
+
+    def _label_wav(self, rec, number, discarded=False):
+        """Follow edits in the current debug directory. The fixed prefix
+        keeps each pair separate even when two takes trade row numbers.
+        """
+        if (not rec.wav_path or not isinstance(rec.channel, str)
+                or self._ephemeral or os.path.dirname(rec.wav_path) != self.outdir):
+            return
+        wav, raw = self._take_paths(rec.channel, rec.id, number, discarded)
+        if wav == rec.wav_path:
+            return
+        old_raw = os.path.splitext(rec.wav_path)[0] + "-raw.wav"
+        try:
+            if os.path.lexists(wav) or os.path.lexists(raw):
+                raise FileExistsError("destination already exists")
+            paired = self.cfg.raw_capture_dump and os.path.exists(old_raw)
+            if paired:
+                os.rename(old_raw, raw)
+            try:
+                os.rename(rec.wav_path, wav)
+            except OSError:
+                if paired:
+                    os.rename(raw, old_raw)
+                raise
+            rec.wav_path = wav
+        except OSError as e:
+            # A moved or read-only debug folder must not break Undo.
+            debug.log("Could not relabel take WAVs", rec.wav_path, e)
+
+    def _renumber_wavs(self, entries, start):
+        for i in range(start, len(entries)):
+            self._label_wav(entries[i][0], i + 1)
 
     def capture(self, channel, analyze=None, capture_gain=None, limit=None):
         """Play and analyse a sweep without changing the visible take list."""
@@ -1034,15 +1092,18 @@ class MeasureSession:
                                "before measuring" % channel)
         if self.wav is None:
             raise MeasureError("session not entered (use `with session:`)")
+        wav, raw = self._take_paths(channel, self._take_seq + 1,
+                                    len(self._takes.get(channel, ())) + 1)
         if not cfg.raw_capture_dump:
-            return self._capture(channel, a, capture_gain, limit, None)
+            return self._capture(channel, a, capture_gain, limit, wav, None)
 
         # A refusal does not consume a take number. Reserve a fresh name
         # for each attempt and give only a successful one its take's ID.
-        stem = f"raw{self._take_seq + 1:02d}"
-        target = re.sub(r"[^\w.+-]+", "_", str(channel))
+        stem = os.path.splitext(os.path.basename(raw))[0]
+        if not isinstance(channel, str):
+            stem += f"-{channel}"
         for attempt in count(1):
-            name = f"rejected-{stem}-{target}-{attempt:02d}.wav"
+            name = f"rejected-{stem}-{attempt:02d}.wav"
             path = os.path.join(self.outdir, name)
             try:
                 open(path, "xb").close()
@@ -1050,7 +1111,7 @@ class MeasureSession:
             except FileExistsError:
                 continue
         try:
-            result = self._capture(channel, a, capture_gain, limit, path)
+            result = self._capture(channel, a, capture_gain, limit, wav, path)
         except Exception:
             try:
                 if os.path.getsize(path):
@@ -1061,13 +1122,13 @@ class MeasureSession:
                 debug.log("Could not check the raw capture", path, e)
             raise
         try:
-            os.replace(path, os.path.join(self.outdir, stem + ".wav"))
+            os.replace(path, raw)
         except OSError as e:
             # The take itself was already saved successfully.
             debug.log("Could not rename accepted raw capture", path, e)
         return result
 
-    def _capture(self, channel, a, capture_gain, limit, raw_path):
+    def _capture(self, channel, a, capture_gain, limit, wav_path, raw_path):
         cfg = self.cfg
         played, output = self.prepare_sweep(channel)
         # what the card's input gain IS at this sweep. The window puts
@@ -1164,16 +1225,15 @@ class MeasureSession:
                          "consider a lower level, or let the level "
                          "search choose one." % pk)
 
-        return self._accept(channel, data, chan, pk, clipped, bad, notes,
+        return self._accept(channel, data, chan, pk, clipped, bad, notes, wav_path,
                             gains, capture=a, output=output)
 
-    def _accept(self, channel, data, chan, pk, clipped, repaired, notes,
+    def _accept(self, channel, data, chan, pk, clipped, repaired, notes, wav_path,
                 gains=(None, None), capture=None, output=None):
         t = mc.analyze_take(chan, self.sweep, self.freqs, keep_ir=True)
         require_complete_sweep(t, chan, self.sweep)
         self._take_seq += 1
-        path = save_take_wav(self.outdir, self._take_seq, data,
-                             self.sweep.fs)
+        save_take_wav(wav_path, data, self.sweep.fs)
         # WARNED FROM THE ANALYSIS, not the quick estimate. The take
         # already carries the analysed SNR and prints it; warning from
         # a second number put two figures about one recording side by
@@ -1187,7 +1247,7 @@ class MeasureSession:
             notes.append("WARNING: low SNR (%.1f dB): raise the level or "
                          "kill the noise source" % float(snr))
         rec = TakeRecord(self._take_seq, channel, self.freqs, t.mag_db,
-                         t.delay_ms, t.snr_db, pk, clipped, repaired, path,
+                         t.delay_ms, t.snr_db, pk, clipped, repaired, wav_path,
                          chan_vol=gains[0], soft_vol=gains[1],
                          noise_dbfs=t.noise_dbfs,
                          capture_channel=capture, output_channel=output,
@@ -1238,7 +1298,9 @@ class MeasureSession:
         rec.freq_hz = np.asarray(rec.freq_hz, float)
         rec.mag_db = np.asarray(rec.mag_db, float)
         entries = self._takes.setdefault(channel, [])
-        entries.insert(len(entries) if position is None else position, (rec, None))
+        pos = len(entries) if position is None else position
+        entries.insert(pos, (rec, None))
+        self._renumber_wavs(entries, pos)
 
     def _comp_factors(self, entries):
         """gain_comp_factors over the entries' recorded soft gains;
@@ -1471,11 +1533,13 @@ class MeasureSession:
 
     def discard(self, channel, take_id):
         """Drop a bad take from the accumulation. The wav stays on disk
-        as evidence; ids and file numbers are never reused."""
+        as evidence. Its sequence number is never reused."""
         entries = self._takes.get(channel, [])
         for i, (rec, _) in enumerate(entries):
             if rec.id == take_id:
                 del entries[i]
+                self._label_wav(rec, i + 1, discarded=True)
+                self._renumber_wavs(entries, i)
                 return rec
         raise MeasureError("no take %s on channel %s" % (take_id, channel))
 
