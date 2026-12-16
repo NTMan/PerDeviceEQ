@@ -309,7 +309,11 @@ _DOTS = (2., 3.)
 
 
 class Detail(Plot):
-    """Select a band on the primary map, then read each take on its own clock."""
+    """Select a band on the primary map, then read each take on its own clock.
+
+    The optional fifth array is the measured pre-sweep level per band.
+    It describes the input to the estimate, not a third decay curve.
+    """
 
     def __init__(self, data, rise_ms, depth, waterfall, labels, other=None, selection=None):
         super().__init__(*data[:3], rise_ms, depth, waterfall)
@@ -395,33 +399,44 @@ class Detail(Plot):
         out = io.StringIO()
         writer = csv.writer(out, lineterminator="\n")
         writer.writerow(("series", "label", "time_ms", "rise_ms", "band_hz",
-                         "db_re_t0", "estimated_noise_db_re_t0"))
-        for key, name, (times, freqs, db, floor) in zip("AB", self.labels, self.series):
+                         "db_re_t0", "estimated_noise_db_re_t0", "noise_source",
+                         "pre_sweep_noise_dbfs"))
+        for key, name, series in zip("AB", self.labels, self.series):
+            times, freqs, db, floor = series[:4]
+            if len(series) == 5:
+                source = "pre_sweep"
+                raw = [v if math.isfinite(v) else "" for v in series[4]]
+            else:
+                source = "ir_tail_100ms"
+                raw = [""] * len(freqs)
             name = cv.csv_label(name)
             for t, row, noise in zip(times, db, floor):
                 writer.writerows((key, name, t, self.rise_ms, f,
                                   d if math.isfinite(d) else "",
-                                  n if math.isfinite(n) else "")
-                                 for f, d, n in zip(freqs, row, noise))
+                                  n if math.isfinite(n) else "", source, before)
+                                 for f, d, n, before in zip(freqs, row, noise, raw))
         return out.getvalue().encode()
 
     def _band(self, series):
         """Centres belong to a common octave grid. A shorter sweep can
         lack the selected band, so never substitute its nearest neighbour."""
-        times, freqs, db, floor = series
+        times, freqs, db, floor = series[:4]
         hit = np.flatnonzero(freqs == self.selection.hz)
         if not hit.size:
             return None
         i = None
         if times[0] <= self.selection.ms <= times[-1]:
             i = np.argmin(abs(times - self.selection.ms))
-        return times, db[:, hit[0]], floor[:, hit[0]], i
+        j = hit[0]
+        before = series[4][j] if len(series) == 5 else np.nan
+        return times, db[:, j], floor[:, j], i, before
 
     def draw(self, _area, cr, w, h, *_):
         rows = [self._band(d) for d in self.series]
         width = max(1, w - _LEFT - 18)
         right = _LEFT + width
-        legend = 25 + 17 * len(rows)
+        narrow = right < 550
+        legend = 25 + (31 if narrow else 17) * len(rows)
         free = max(2, h - _TOP - 2 * cv.MB - legend)
         height = round(.58 * free)
         top = _TOP + height + cv.MB + legend
@@ -433,29 +448,29 @@ class Detail(Plot):
         cr.save()
         cr.select_font_face("Sans", 0, 0)
         cr.set_font_size(11 if w >= 600 else 9)
-        self._legend(cr, right, top - legend, rows)
+        self._legend(cr, right, top - legend, rows, narrow)
         self._history(cr, width, top, bottom, rows)
         cr.restore()
 
-    def _legend(self, cr, right, y, rows):
+    def _legend(self, cr, right, y, rows, narrow):
         s = self.selection
-        title = f"Decay at {s.hz:.0f} Hz  ·  {s.ms:.4g} ms"
+        title = f"{s.hz:.0f} Hz  ·  {s.ms:.4g} ms"
+        if right >= 350:
+            title = "Decay at " + title
         if s.locked:
             title += "  ·  Pinned"
         _label(cr, title, 2, y + 13)
-        if right >= 550:
-            _label(cr, "Noise estimated from last 100 ms", right - 185, y + 13, 1.)
-            _label(cr, "Total", right - 100, y + 13, 1.)
-            _label(cr, "Noise est.", right, y + 13, 1.)
-        else:
-            _label(cr, "Noise est. · last 100 ms", right, y + 13, 1.)
+        if not narrow:
+            _label(cr, "Noise source", right - 180, y + 13, 1.)
+        _label(cr, "Total", right - 100, y + 13, 1.)
+        _label(cr, "Noise est.", right, y + 13, 1.)
         for k, (name, row) in enumerate(zip(self.labels, rows)):
             y += 17
             level = noise = "n/a"
             if row is None:
                 level = "no band"
             elif row[3] is not None:
-                times, db, floor, i = row
+                times, db, floor, i, _ = row
                 if abs(times[i] - s.ms) > .0001:
                     name += f"  ·  {times[i]:.5g} ms"
                 if math.isfinite(db[i]):
@@ -466,8 +481,19 @@ class Detail(Plot):
             name = "AB"[k] + "   " + name
             cr.save()
             cv.label_font(cr, name)
-            _label(cr, cv.fit_label(cr, name, right - _LEFT - 174), _LEFT, y + 13)
+            room = right - _LEFT - (0 if narrow else 340)
+            _label(cr, cv.fit_label(cr, name, room), _LEFT, y + 13)
             cr.restore()
+            source = "IR tail · last 100 ms"
+            if len(self.series[k]) == 5:
+                before = row[4] if row is not None else np.nan
+                raw = f"{before:.1f} dBFS" if math.isfinite(before) else "n/a"
+                source = f"Pre-sweep · {raw}"
+            if narrow:
+                y += 14
+                _label(cr, source, 2, y + 13)
+            else:
+                _label(cr, source, right - 180, y + 13, 1.)
             _label(cr, level, right - 100, y + 13, 1.)
             _trace(cr, (right - 87, right - 61), (y + 9,) * 2, _NOISE[k], _DOTS, 2.)
             _label(cr, noise, right, y + 13, 1.)
@@ -507,7 +533,7 @@ class Detail(Plot):
         for k, row in enumerate(rows):
             if row is None:
                 continue
-            times, db, floor, i = row
+            times, db, _, i, _ = row
             xs = _LEFT + times * dx
             ys = top + (hi - db) * scale
             _trace(cr, xs, ys, _COLOURS_AB[k], _DASHES[k], 2.)
@@ -517,7 +543,7 @@ class Detail(Plot):
         # Dots remain visible even when the signal follows its own floor.
         for k, row in enumerate(rows):
             if row is not None:
-                times, _, floor, i = row
+                times, _, floor, i, _ = row
                 xs = _LEFT + times * dx
                 ys = top + (hi - floor) * scale
                 _trace(cr, xs, ys, (1., 1., 1., .9), _DOTS, 3.)

@@ -137,8 +137,10 @@ listener, headroom that never lies.
   - Expanded windows compare recorded responses and peak-aligned
     impulses across profiles without changing playback. Select a band
     on a map or waterfall to compare decay with each take's estimated
-    background. The estimate uses the last 100 ms of the impulse and
-    accounts for the decreasing length of the analysis window.
+    background. New takes keep the microphone noise spectrum from
+    the existing pre-sweep lead. Decay projects it through the sweep
+    inverse and each gate. A labelled fallback uses the last 100 ms
+    of the impulse when the pre-sweep spectrum is unavailable.
   - Impulse rows share a cursor by time from the peak. Each expanded
     window has its own cursor, zoom and full recording overview.
     Pictures keep the selected interval and pin. CSV keeps every sample.

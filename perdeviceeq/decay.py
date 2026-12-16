@@ -1,7 +1,7 @@
 """Cumulative spectral decay for one measured impulse, before EQ or calibration."""
 import numpy as np
 
-from . import measure_core as mc
+from . import decay_noise, measure_core as mc
 
 
 def slices(block, times_ms, rise_ms=1.):
@@ -51,7 +51,7 @@ def _slices(block, times_ms, rise_ms):
     # Sum of squared weights: a leading ramp, the shrinking flat part
     # and a common end taper. None of the three overlap.
     energy = ramp @ ramp + (post - steps - fall) + taper @ taper
-    return steps * (1000. / fs), np.fft.rfftfreq(n, 1. / fs), mag, ir, energy
+    return steps * (1000. / fs), np.fft.rfftfreq(n, 1. / fs), mag, ir, energy, ramp, taper
 
 
 def relative_db(mag):
@@ -74,10 +74,10 @@ def bands(block, lo, hi, rise_ms=1., end_ms=4.):
 def with_floor(block, lo, hi, rise_ms=1., end_ms=4.):
     """As bands(), plus a noise estimate in dB relative to each band's 0 ms.
 
-    Assume the last 100 ms of the unwindowed impulse are stationary
-    background. Late echoes or ringing also raise this estimate. It is
-    only a guide. The measured decay still includes all of that energy.
-    Unavailable estimates are NaN.
+    Project the measured pre-sweep spectrum through the inverse and each
+    gate. A fifth array gives the actual pre-sweep band levels in dBFS.
+    Without a usable spectrum estimate from the last 100 ms of the IR
+    and omit the fifth array. Neither method subtracts any noise.
     """
     return _bands(block, lo, hi, rise_ms, end_ms, estimate=True)
 
@@ -94,7 +94,7 @@ def _bands(block, lo, hi, rise_ms, end_ms, *, estimate):
     step = next(s for limit, s in ((4, .125), (20, .25), (50, .5),
                                    (100, 1.), (250, 2.)) if end_ms <= limit)
     times = np.linspace(0, end_ms, 1 + int(np.ceil(end_ms / step)))
-    times, freq, mag, ir, energy = _slices(block, times, rise_ms)
+    times, freq, mag, ir, energy, ramp, taper = _slices(block, times, rise_ms)
     centres = 125. * 2 ** (np.arange(169) / 24)  # 125 Hz to 16 kHz
     lower, upper = centres / 2**(1/24), centres * 2**(1/24)
     left, right = np.searchsorted(freq, (lower, upper))
@@ -110,6 +110,15 @@ def _bands(block, lo, hi, rise_ms, end_ms, *, estimate):
         return result
 
     floor = np.full_like(db, np.nan)
+    before = decay_noise.project(block, lower[keep], upper[keep], bins, times,
+                                 ramp, taper, 2 * (len(freq) - 1))
+    if before is not None:
+        expected, raw = before
+        good = (expected > 0) & np.isfinite(db[0])
+        np.divide(expected, power[0], out=floor, where=good)
+        floor[good] = 10 * np.log10(floor[good])
+        return (*result, floor, raw)
+
     fs = block["fs"]
     count = round(.1 * fs)
     if 3 < count < block["post"]:

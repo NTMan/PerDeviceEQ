@@ -407,13 +407,25 @@ right step through time, up and down through frequency. Click again or
 press `Esc` to release. Shading marks the interval during which the
 peak is still inside the analysis window.
 
-**Total** includes noise. The dotted **Noise est.** lines use the last
-100 ms of each impulse, scaled by the squared window weights for each
-slice. A shorter window collects less noise. Both values use the same
-band's level at 0 ms in that take. A late echo or tone can raise the
-estimate. Overlap with the dotted line alone cannot establish a decay
-time. If the tail cannot resolve a band, its estimate is unavailable.
-The expanded CSV includes both values for each band and time.
+**Total** includes noise. **Pre-sweep** gives the microphone level in
+the selected band in dBFS. Measure takes up to one second of the existing
+lead, ending 50 ms before the detected sweep. It averages power spectra
+of 250 ms Hann windows with 50% overlap. The profile keeps the spectrum
+with the impulse. At 48 kHz this adds about 32 kB per take and no extra
+recording time.
+
+The dotted **Noise est.** lines predict the contribution of that
+background if it stays stationary. The calculation uses the sweep
+inverse and the full window of each slice. Like **Total**, it is in dB
+relative to the level of that band at 0 ms in the same take. The
+measured curve stays intact. A particular slice can lie below the
+estimate. Overlap alone cannot establish a decay time.
+
+**IR tail** marks a fallback when a usable pre-sweep spectrum is
+missing. It uses the last 100 ms of the impulse. A late echo or tone
+can raise it. Narrow bands can have too little resolution for this
+estimate. The expanded CSV includes the source, measured input level
+when available and both relative levels for every band and time.
 
 In **Impulse**, point at one take to read the same time from the peak
 across the list. Each row shows its nearest sample if the recording

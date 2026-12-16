@@ -1,4 +1,4 @@
-"""The selected band, both actual clocks and the late-tail estimate."""
+"""The selected band, both actual clocks and each noise source."""
 import csv
 
 import numpy as np
@@ -107,3 +107,45 @@ def test_csv_keeps_each_grid_and_undefined_noise():
     assert float(rows[10]["db_re_t0"]) == -82
     assert float(rows[10]["estimated_noise_db_re_t0"]) == -83
     assert [float(r["time_ms"]) for r in rows if r["series"] == "B"] == [0, .24, 1, 3]
+
+
+@pytest.mark.parametrize("width", [320, 600, 980])
+def test_mixed_noise_sources_are_legible_and_separate_from_relative_db(monkeypatch, width):
+    a, b = _detail().series
+    labels = {}
+
+    def record(cr, text):
+        x, y = cr.get_current_point()
+        labels[text] = x, y, x + cr.text_extents(text).width
+
+    monkeypatch.setattr(curve_view, "show_text", record)
+    plot = decay_view.Detail(a, 1., 60, True, ("Origin FL", "Avant FR"),
+                             (*b, np.array([-110.4])))
+    plot.step(1, 0)
+    curve_export.png_bytes(plot, width, 320, 1)
+    source_a = "IR tail · last 100 ms"
+    source_b = "Pre-sweep · -110.4 dBFS"
+    assert labels[source_a][1] == labels["-81.0 dB"][1]
+    assert labels[source_b][1] == labels["-65.0 dB"][1]
+    assert labels[source_a][1] < labels[source_b][1]
+    assert labels[source_b][2] < labels["-1.0 dB"][0]
+    assert labels["-1.0 dB"][2] < labels["-65.0 dB"][0]
+    assert labels["-65.0 dB"][2] < width
+    # Pre-sweep noise has no gate time. B's readout ends at 3 ms, but its
+    # measured level remains available at this frequency.
+    labels.clear()
+    plot.select_slice(3)
+    curve_export.png_bytes(plot, width, 320, 1)
+    assert source_b in labels and "n/a" in labels
+
+
+def test_csv_keeps_pre_sweep_noise_independent_of_missing_reference():
+    a, b = _detail().series
+    before = np.array([np.nan, -109.2, -111.1])
+    plot = decay_view.Detail((*a, before), 1., 60, False, ("Origin", "Avant"), b)
+    rows = list(csv.DictReader(plot.csv_bytes().decode().splitlines()))
+    assert all(row["noise_source"] == "pre_sweep" for row in rows[:12])
+    assert [row["pre_sweep_noise_dbfs"] for row in rows[:12]] == ["", "-109.2", "-111.1"] * 4
+    assert rows[2]["estimated_noise_db_re_t0"] == ""
+    assert all(row["noise_source"] == "ir_tail_100ms" and row["pre_sweep_noise_dbfs"] == ""
+               for row in rows[12:])
