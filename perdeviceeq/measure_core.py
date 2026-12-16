@@ -160,6 +160,23 @@ def inverse_sweep(sweep):
 
 # --- recording -> impulse -> magnitude --------------------------------------
 
+def _division_size(recorded, sweep):
+    return 1 << (int(recorded + sweep.n_samples) - 1).bit_length()
+
+
+def _division_filter(sweep, n_fft, reg):
+    x = np.fft.rfft(sweep.signal, n_fft)
+    px = np.abs(x) ** 2
+    return np.conj(x), px + reg * px.max()
+
+
+def _highpass(sweep, hz=None):
+    if hz is None:
+        hz = sweep.f_start / 4
+    if hz:
+        return sg.butter(4, hz, "highpass", fs=sweep.fs, output="sos")
+
+
 def deconvolve(recording, sweep, reg=1e-8, hp_hz=None):
     """Recording -> full (circular) impulse response.
 
@@ -170,9 +187,8 @@ def deconvolve(recording, sweep, reg=1e-8, hp_hz=None):
     hp_hz defaults to f_start/4 (0 disables the highpass).
     """
     rec = np.asarray(recording, dtype=float)
-    if hp_hz is None:
-        hp_hz = sweep.f_start / 4
-    if hp_hz:
+    sos = _highpass(sweep, hp_hz)
+    if sos is not None:
         # Kill sub-band junk BEFORE the division, causally. Even-order
         # distortion carries a slow near-DC envelope term; left in, the
         # regularized division turns it into broadband time smear that leaks
@@ -182,13 +198,11 @@ def deconvolve(recording, sweep, reg=1e-8, hp_hz=None):
         # truncated by the window, cost ~0.35 dB at 40 Hz) and biases the
         # passband by < 1e-4 dB at 2*hp_hz. Real captures get DC/rumble
         # removal for free.
-        sos = sg.butter(4, hp_hz, "highpass", fs=sweep.fs, output="sos")
         rec = sg.sosfilt(sos, rec)
-    n_fft = 1 << int(math.ceil(math.log2(len(rec) + sweep.n_samples)))
+    n_fft = _division_size(len(rec), sweep)
     r = np.fft.rfft(rec, n_fft)
-    x = np.fft.rfft(sweep.signal, n_fft)
-    px = np.abs(x) ** 2
-    h = r * np.conj(x) / (px + reg * px.max())
+    numerator, denominator = _division_filter(sweep, n_fft, reg)
+    h = r * numerator / denominator
     return np.fft.irfft(h, n_fft)
 
 
@@ -241,6 +255,13 @@ def extract_linear_ir(ir, fs, pre_flat_ms=10.0, pre_taper_ms=10.0,
     return seg, peak
 
 
+def _pack_f32(samples):
+    # Split the text so the .pdeq preview never lays out a 95,000-character line.
+    raw = np.asarray(samples, dtype="<f4").tobytes()
+    text = base64.b64encode(raw).decode("ascii")
+    return [text[i:i + 1024] for i in range(0, len(text), 1024)]
+
+
 def _save_linear_ir(ir, peak, sweep, recorded, span, reg):
     """Keep the linear response before the magnitude window tapers it.
 
@@ -252,14 +273,11 @@ def _save_linear_ir(ir, peak, sweep, recorded, span, reg):
     stop = min(peak + post, recorded - sweep.n_samples + 1)
     if not start <= peak < stop:
         return None
-    # Keep quiet tails below the JSON curve rounding floor. Split the
-    # text so the .pdeq preview never lays out a 95,000-character line.
-    raw = np.asarray(ir[start:stop], dtype="<f4").tobytes()
-    text = base64.b64encode(raw).decode("ascii")
+    # Keep quiet tails below the JSON curve rounding floor.
     return {"fs": int(sweep.fs), "lag": int(peak), "zero": int(peak - start),
             "count": int(stop - start), "reg": float(reg),
             "pre": pre, "post": post, "taper": taper,
-            "f32le": [text[i:i + 1024] for i in range(0, len(text), 1024)]}
+            "f32le": _pack_f32(ir[start:stop])}
 
 
 def linear_ir_samples(block):
@@ -374,7 +392,52 @@ def band_rms(seg, fs, hp_hz=SNR_HP_HZ):
     return math.sqrt(float(np.mean(seg ** 2)))
 
 
-def estimate_snr(recording, peak_index, sweep, guard_ms=50.0,
+NOISE_GUARD_MS = 50.
+
+
+def _pre_sweep_noise(recording, peak, sweep):
+    """Measure the microphone power spectrum before the aligned sweep.
+
+    Use the last second of recorded background, skipping start-up padding
+    and keeping the same guard as the broadband SNR. End-align up to seven
+    whole, half-overlapping 250 ms Hann segments. At 48 kHz their noise
+    bandwidth is 6 Hz, narrower than a 1/12 octave even at 125 Hz.
+    """
+    fs = int(sweep.fs)
+    stop = int(peak) - int(NOISE_GUARD_MS * fs / 1000)
+    hop = round(fs / 8)
+    if hop < 2 or not 2 * hop <= stop <= len(recording):
+        return None
+    x = np.asarray(recording[max(0, stop - 8 * hop):stop], float)
+    # A muted stretch cannot stand in for microphone noise. Only use
+    # complete segments after the last run of at least 10 ms of zeros.
+    edges = np.flatnonzero(np.diff(np.r_[False, x == 0, False])).reshape(-1, 2)
+    gaps = edges[edges[:, 1] - edges[:, 0] >= round(.01 * fs)]
+    if len(gaps):
+        x = x[gaps[-1, 1]:]
+    n = len(x) // hop * hop
+    if n < 2 * hop:
+        return None
+    x = x[-n:]
+    if not np.isfinite(x).all() or np.max(np.abs(x)) >= 1 or np.ptp(x) == 0:
+        return None
+    _, psd = sg.welch(x, fs, window="hann", nperseg=2 * hop, noverlap=hop,
+                      detrend="constant", scaling="density")
+    # Keep the one-sided density (full scale squared per Hz), never raw
+    # microphone audio. Store enough to reconstruct this sweep's inverse
+    # even when the file is opened under different measurement settings.
+    if not np.any(psd.astype("<f4") > 0):
+        return None
+    return {"method": "welch-hann", "fs": fs, "start": stop - n, "count": n,
+            "segment": 2 * hop, "sweep_samples": int(sweep.n_samples),
+            "n_fft": _division_size(len(recording), sweep),
+            "level_dbfs": float(sweep.level_dbfs),
+            "f_start": float(sweep.f_start), "f_end": float(sweep.f_end),
+            "fade_in": int(sweep.fade_in_samples), "fade_out": int(sweep.fade_out_samples),
+            "psd_f32le": _pack_f32(psd)}
+
+
+def estimate_snr(recording, peak_index, sweep, guard_ms=NOISE_GUARD_MS,
                  min_noise_ms=100.0):
     """Noise floor from the pre-sweep silence vs in-sweep signal RMS.
 
@@ -849,6 +912,10 @@ def analyze_take(recording, sweep, freqs, pre_flat_ms=10.0,
     if keep_ir:
         span = _ir_span(sweep.fs, pre_flat_ms, pre_taper_ms, post_ms)
         linear = _save_linear_ir(ir, peak, sweep, len(recording), span, reg)
+        if linear is not None:
+            noise = _pre_sweep_noise(recording, peak, sweep)
+            if noise is not None:
+                linear["pre_sweep_noise"] = noise
     return Take(freqs, mag, 1000.0 * peak / sweep.fs, snr, sig_db, noise_db,
                 h2_db=h2, h3_db=h3, thd_db=thd, thd_noise_db=nfl,
                 hohd_db=hi, hohd_floor_db=hi_floor, linear_ir=linear)

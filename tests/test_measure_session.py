@@ -398,6 +398,7 @@ def test_level_move_between_takes_is_compensated(shim_state, tmp_path):
     assert lv["gain_comp_db"][1] == pytest.approx(-18.062, abs=0.05)
     blocks = r["takes"]["linear_ir"]
     assert blocks == [out1.take.linear_ir, out2.take.linear_ir]
+    assert all(b["pre_sweep_noise"]["count"] == ses.sweep.fs for b in blocks)
     a, b = [max(abs(mc.linear_ir_samples(block))) for block in blocks]
     assert b / a == pytest.approx(8., rel=.02)
     # the reference is the quietest take: its cubic, not the last level

@@ -151,6 +151,7 @@ def test_commit_take_builds_the_canvas(shim_state, store, tmp_path):
     for t in m["takes"]:
         assert t["session"] == sid
         assert mc.linear_ir_samples(t["linear_ir"]).size == 17760
+        assert t["linear_ir"]["pre_sweep_noise"]["count"] == ses.sweep.fs
         assert len(t["mag_db_uncal"]) == n
         assert isinstance(t["created_utc"], str)
         assert t["capture_channel"] == {"FL": 0, "FR": 1}[t["channel"]]
