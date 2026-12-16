@@ -353,8 +353,9 @@ Pressing **Stop** discards the current run.
 
 - **Same position.** Select the red dashed **Retry** row, press the
   level button and choose **Play and resume**. If step 14 failed,
-  Measure replays step 13 to check the setup, keeps its original
-  reading and continues with step 14. The row marks the next step
+  the header shows **Step 14** throughout **Setup check** and
+  **Measuring**. The check uses the output level of step 13 and
+  keeps its untoched. The row marks the next step
   even after reopening the profile. It adds no data to the map.
 - **Earpiece reseated or microphone moved.** Start over with no row
   selected. Click a selected row again to clear it, then press the

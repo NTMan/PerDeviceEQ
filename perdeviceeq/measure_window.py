@@ -144,6 +144,12 @@ def _walk_step(probes, rungs):
     return max((int(p.get("step") or 0) for p in probes or ()), default=0) + len(rungs or ())
 
 
+def _resume_hint(level, step=None):
+    start = f"Continue with step {step}. " if step is not None else ""
+    return (f"{start}The first sweep checks the setup at {level:.2%}. "
+            "All saved steps are kept.")
+
+
 def _interrupted_map_report(target, probes, rows, interruption):
     kind, at, reason = interruption
     last = _walk_step(probes, rows)
@@ -155,8 +161,7 @@ def _interrupted_map_report(target, probes, rows, interruption):
             f"{reason}\n\n{saved}. Use Undo to revert this change.\n\n"
             "If the earpiece or microphone moved, start over with no row "
             "selected. Otherwise, select the red Retry row and press the "
-            f"level button. Measure will replay step {last} to check the setup "
-            "and keep all saved steps.")
+            f"level button. {_resume_hint(rows[-1]['level'])}")
 
 
 def _overlap_map_report(target, probes, rows, level, reason):
@@ -173,10 +178,10 @@ def _overlap_map_report(target, probes, rows, level, reason):
 
 
 def _walk_callbacks(about_to, raw_path, first=0):
-    """Use the step announced before capture for both the header and the WAV.
+    """Number new steps and keep named repeats with their rung on disk.
 
-    Named repeats keep the current row. A rebuild starts with the seating
-    check on the last retained row, before any new number is announced.
+    A seating WAV belongs to the last retained rung even though the UI
+    displays the check as preparation for the next step.
     """
     current = first
 
@@ -971,9 +976,7 @@ class MeasureWindow(Adw.Window):
         if k is not None:
             got = self._map_rungs()
             if got and k == len(got):
-                btn.set_tooltip_text(
-                    f"Continue with step {self._map_pick}. Keep all saved steps "
-                    f"and replay step {self._map_pick - 1} to check the setup.")
+                btn.set_tooltip_text(_resume_hint(got[-1]["level"], self._map_pick))
                 return
             btn.set_tooltip_text(
                 "Remeasure the rung at %d%% and all higher rungs. "
@@ -1321,13 +1324,22 @@ class MeasureWindow(Adw.Window):
                 # Older maps put the accepted offset only on the next rung.
                 label += " pair"
             out.append(("rung", slot, float(r["level"]), row, label, None))
-        if ann is not None and not searching:
+        # Reserve the chosen row until its first reading arrives. The
+        # setup sweep uses the saved level, but that row stays intact.
+        resuming = (here and self._walk_live and rungs
+                    and len(rungs) == getattr(self, "_walk_keep", None))
+        if resuming and (ann is None or ann[1] == "seating"):
+            slot = first + len(rungs) + 1
+            out.insert(0, ("announce", None, None, None, f"Step {slot}",
+                           "Check" if ann else "Waiting"))
+        elif ann is not None and not searching:
             lv, what = ann
             if what == "overlap":
                 # A rebuild can repeat a *kept* rung on the new range.
                 # Replace that row for the duration of its second sweep.
                 out = [item for item in out if round(item[2], 4) != round(lv, 4)]
-            row = ("announce", None, float(lv), None, labels[lv],
+            label = f"{labels[lv]} ({what})" if isinstance(what, int) else labels[lv]
+            row = ("announce", None, float(lv), None, label,
                    what if isinstance(what, str) else "playing")
             at = 0
             while at < len(out) and out[at][2] > lv:
@@ -1576,7 +1588,10 @@ class MeasureWindow(Adw.Window):
             name += " · " + output
         if self.ladder_title.get_text() != name:
             self.ladder_title.set_text(name)
-        word, mark, tip = self._ladder_verdict(self._map_rungs())
+        if walking and self._map_announce and self._map_announce[1] == "seating":
+            word, mark, tip = "Setup check", None, f"Checking at {self._map_announce[0]:.2%}"
+        else:
+            word, mark, tip = self._ladder_verdict(self._map_rungs())
         if self.ladder_word.get_text() != word:
             self.ladder_word.set_text(word)
         # Sweep via can change without remeasuring the displayed map.
@@ -5803,9 +5818,8 @@ class MeasureWindow(Adw.Window):
         discarded afterwards to pretend it was not one.
         """
         WHY = {"overlap": "checking the lower microphone gain at the same output",
-               "scatter": "measuring the scatter at the same level",
-               "seating": "checking the rig still sits where the kept "
-                          "rungs were measured"}
+               "scatter": "measuring the scatter at the same level"}
+        resume = None
 
         def about_to(v, step):
             """BEFORE the sweep, because after it the level has
@@ -5821,9 +5835,14 @@ class MeasureWindow(Adw.Window):
             """
             cap = self._run_limit.maximum if self._run_limit else None
             label = MeasureWindow._ladder_labels((), v, cap)[v]
-            self._post_status(
-                "%s: about to sweep at %s  (%s)"
-                % (self._run_target, label, WHY.get(step, "step %s" % step)))
+            if step == "seating":
+                status = f"{self._run_target} · Step {resume} · Setup check at {v:.2%}"
+            elif step == resume:
+                status = f"{self._run_target} · Step {step} · Measuring at {label}"
+            else:
+                status = ("%s: about to sweep at %s  (%s)"
+                          % (self._run_target, label, WHY.get(step, "step %s" % step)))
+            self._post_status(status)
             GLib.idle_add(self._ladder_announce, float(v), step)
 
         def said(p):
@@ -5874,6 +5893,7 @@ class MeasureWindow(Adw.Window):
                 # top, one read from the map -- and both were answering
                 # a question that a count does not raise.
                 keep_top = max(r["level"] for r in got)
+                resume = _walk_step(self._walk_probes, got) + 1
                 return self._walk_map(about_to, keep_top, got, raw_path)
         replay = list(getattr(self, "_walk_replay", None) or [])
         self._walk_probes = list(replay)
@@ -6687,9 +6707,7 @@ class MeasureWindow(Adw.Window):
         if got and k is not None and k <= len(got):
             warning = self._rebuild_gain_warning(got, k, None)
             if k == len(got):
-                body += (
-                    f"\n\nKeep all saved steps. Measure will replay step {self._map_pick - 1} "
-                    f"to check the setup before continuing with step {self._map_pick}.")
+                body += "\n\n" + _resume_hint(got[-1]["level"], self._map_pick)
                 go = "Play and resume"
             else:
                 body += (

@@ -313,6 +313,7 @@ def test_sweep_status_counts_the_probes_and_kept_rungs(monkeypatch):
     w._ladder_announce = lambda *a: None
 
     def walk(*args, on_level, **kwargs):
+        on_level(20 / 30, "seating")
         on_level(.7550138068896523, 1)
         on_level(.7550138068896523, "overlap")
         on_level(.76, 2)
@@ -321,9 +322,10 @@ def test_sweep_status_counts_the_probes_and_kept_rungs(monkeypatch):
     monkeypatch.setattr(mw, "GLib", _Idle)
     monkeypatch.setattr(level_run, "headroom_map", walk)
     mw.MeasureWindow._hunt_level(w)
-    assert "75.5%" in messages[0] and "(step 25)" in messages[0]
-    assert "lower microphone gain" in messages[1]
-    assert "76%" in messages[2] and "(step 26)" in messages[2]
+    assert messages[0] == "FR · Step 25 · Setup check at 66.67%"
+    assert messages[1] == "FR · Step 25 · Measuring at 75.5%"
+    assert "lower microphone gain" in messages[2]
+    assert "76%" in messages[3] and "(step 26)" in messages[3]
 
 
 def test_debug_raw_keeps_the_refused_probe_and_repeated_rung(monkeypatch, tmp_path):

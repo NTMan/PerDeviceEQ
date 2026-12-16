@@ -355,14 +355,17 @@ def test_retry_selects_the_first_missing_step_without_spending_the_last(ready, m
     m._confirm_loud(lambda: pytest.fail("unexpected playback"), level_only=True)
     dialog = m.get_visible_dialog()
     assert dialog.get_response_label("go") == "Play and resume"
-    assert "replay step 13" in dialog.get_body() and "replace" not in dialog.get_body()
+    assert m.relevel_btn.get_tooltip_text() in dialog.get_body()
+    assert "check" in dialog.get_body() and "30.06%" in dialog.get_body()
+    assert "step 13" not in dialog.get_body() and "replace" not in dialog.get_body()
     dialog.close()
     assert w.store.get("b") == saved
 
     m._run_target, m._run_col = "FL", 0
     m._arm_walk(True)
     m._busy = True
-    assert m._ladder_rows()[0][:2] == ("rung", 13)
+    pending, *kept = m._ladder_rows()
+    assert pending[4:] == ("Step 14", "Waiting") and kept[0][:2] == ("rung", 13)
     assert m._walk_probes == saved["passport"]["FL"]["probes"]
     assert m._walk_settled == .1897
     calls = []
@@ -370,6 +373,13 @@ def test_retry_selects_the_first_missing_step_without_spending_the_last(ready, m
                         calls.append((start, have)))
     m._hunt_level()
     assert calls == [(.3006, rows)]
+    m._ladder_announce(.3006, "seating")
+    assert m.ladder_word.get_text() == "Setup check"
+    assert m._ladder_rows() == [
+        ("announce", None, None, None, "Step 14", "Check"), *kept]
+    m._ladder_announce(.3246, 14)
+    assert m._ladder_rows() == [
+        ("announce", None, .3246, None, "32% (14)", "playing"), *kept]
     m._stop_asked = True
     m._measure_done(dict(rungs=None, level=None, error=None))
     assert m._ladder_rows()[0][:2] == ("retry", 14)
