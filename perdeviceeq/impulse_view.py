@@ -75,6 +75,7 @@ class Plot:
         self.samples = samples
         self.fs, self.zero = block["fs"], block["zero"]
         self.span, self.log = span, log
+        self.amplitude = 100.  # signed axis limit, in percent of the original peak
         self.overview = Overview(samples, self.zero, self.fs) if expanded else None
         self.cursor = cursor or Cursor()
         self._size = None
@@ -253,7 +254,7 @@ class Plot:
         origin = left - self.lo * scale
 
         def y_of(v):
-            y = .025 - .0095 * v if self.log else .5 - v / 220
+            y = .025 - .0095 * v if self.log else .5 - v / (2.2 * self.amplitude)
             return top + height * y
 
         def label(text, x, y, anchor=0.):
@@ -281,15 +282,20 @@ class Plot:
             cr.stroke()
             label("%g" % t, x, bottom + 13, .5)
         label("ms", 2, bottom + 13)
-        ticks = range(0, -101, -20) if self.log else range(100, -101, -50)
+        ticks = (range(0, -101, -20) if self.log else
+                 (self.amplitude * k / 2 for k in (2, 1, 0, -1, -2)))
         for v in ticks:
             y = y_of(v)
             cr.set_source_rgba(.5, .5, .5, .6 if v == 0 else .25)
             cr.move_to(left, y)
             cr.line_to(left + width, y)
             cr.stroke()
-            unit = (" dB" if v == 0 else "") if self.log else "%"
-            label(str(v) + unit, left - 5, y + 3, 1.)
+            if self.log:
+                unit = " dB" if v == 0 else ""
+            else:
+                # Leave room for negative fractions in the fixed gutter.
+                unit = "%" if v == self.amplitude or self.amplitude >= 1 else ""
+            label("%g%s" % (v, unit), left - 5, y + 3, 1.)
 
         start = max(0, self.zero + math.floor(self.lo * self.rate))
         stop = min(len(self.samples),

@@ -221,7 +221,7 @@ def test_impulse_time_is_shared_only_in_the_list(ready):
     assert m.parent.store.get("b") == before
 
 
-def test_expanded_impulse_wheel_pans_and_ctrl_zooms(ready, monkeypatch):
+def test_expanded_impulse_wheel_pans_and_shift_zooms_time(ready, monkeypatch):
     import cairo
 
     m = ready
@@ -247,14 +247,20 @@ def test_expanded_impulse_wheel_pans_and_ctrl_zooms(ready, monkeypatch):
         assert chart.controls.interval == pytest.approx((.05, 1.55))
         assert scroll(widget, -1)
         assert chart.controls.interval == pytest.approx((-.25, 1.25))
-        assert scroll(widget, -1, Gdk.ModifierType.CONTROL_MASK)
+        assert scroll(widget, -1, Gdk.ModifierType.SHIFT_MASK)
         # The detail follows the pointer at 0.5 ms, the strip the pin at 0.
         expected = (.125, .875) if widget == area else (-.125, .625)
         assert chart.controls.interval == pytest.approx(expected)
-        assert scroll(widget, 1, Gdk.ModifierType.CONTROL_MASK)
+        assert scroll(widget, 1, Gdk.ModifierType.SHIFT_MASK)
         assert chart.controls.interval == pytest.approx((-.25, 1.25))
         assert chart.plot.cursor.locked and chart.plot.cursor.ms == 0.
         assert not scroll(widget, 1, Gdk.ModifierType.ALT_MASK)
+    assert not scroll(chart.strip, -1, Gdk.ModifierType.CONTROL_MASK)
+    assert chart.plot.amplitude == 100
+    chart.controls.scale.set_active(1)
+    assert not scroll(area, -1, Gdk.ModifierType.CONTROL_MASK)
+    assert scroll(area, -1, Gdk.ModifierType.SHIFT_MASK)
+    assert chart.plot.hi - chart.plot.lo == pytest.approx(.75)
     chart.controls.span.set_selected(impulse_view.FULL)
     assert scroll(area, 1) and scroll(chart.strip, -1)
     assert chart.controls.interval is None and chart.plot.span == impulse_view.FULL
@@ -287,3 +293,45 @@ def test_impulse_file_chooser_keeps_interval_and_pin(ready, monkeypatch, tmp_pat
                         lambda *_: Gio.File.new_for_path(str(path)))
     m._save_canvas(key, chart.plot, "svg", win)
     assert path.read_bytes() == image
+
+
+def test_amplitude_range_follows_rows_then_zooms_independently(ready, monkeypatch):
+    from perdeviceeq.take_plots import AMPLITUDES
+
+    m = ready
+    history._record(m, 1, _block())
+    history._record(m, 2, _block())
+    before = deepcopy(m.parent.store.get("b"))
+    rows = m._take_plots
+    rows.view.set_active(1)
+    rows.amplitude.set_selected(AMPLITUDES.index(2))
+    assert _row(m).plot.amplitude == _row(m, 1).plot.amplitude == 2
+    key = ("take", "FL", 1)
+    m._open_big(key)
+    _, area, chart = m._big[key]
+    assert chart.plot.amplitude == 2
+    chart.controls.zoom_in.emit("clicked")
+    assert _key(area, Gdk.KEY_Right)
+    plot, interval = chart.plot, chart.controls.interval
+    wheel = next(c for c in area.observe_controllers()
+                 if isinstance(c, Gtk.EventControllerScroll))
+    monkeypatch.setattr(wheel, "get_current_event_state",
+                        lambda: Gdk.ModifierType.CONTROL_MASK)
+    assert wheel.emit("scroll", 0., -1.)
+    assert chart.plot is plot and plot.amplitude == 1
+    assert plot.index() == 961 and chart.controls.interval == interval
+    assert _row(m).plot.amplitude == 2
+    for _ in AMPLITUDES:
+        assert wheel.emit("scroll", 0., -1.)
+    assert plot.amplitude == AMPLITUDES[-1]
+    chart.controls.scale.set_active(1)
+    assert not chart.controls.amplitude.get_parent().get_visible()
+    assert not wheel.emit("scroll", 0., 1.)
+    chart.controls.scale.set_active(0)
+    assert chart.controls.amplitude.get_parent().get_visible()
+    assert chart.plot.amplitude == AMPLITUDES[-1]
+    for _ in AMPLITUDES:
+        assert wheel.emit("scroll", 0., 1.)
+    assert chart.plot.amplitude == 100
+    assert chart.plot.index() == 961 and chart.controls.interval == interval
+    assert m.parent.store.get("b") == before

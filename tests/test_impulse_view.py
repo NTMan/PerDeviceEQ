@@ -193,3 +193,26 @@ def test_repeated_wheel_steps_after_hitting_the_right_edge():
     p.set_cursor(149, 100)
     assert p.zoom_at_pointer(.5)
     assert p.cursor.ms == 348.5 and p.lo == 347.9375
+
+
+def test_amplitude_zoom_changes_only_the_drawing(monkeypatch):
+    cairo = pytest.importorskip("cairo")
+    from perdeviceeq import curve_export as ce
+    x = np.zeros(200)
+    x[24:27] = [-1., .003, -.004]
+    p = iv.Plot(_block(x, 24), expanded=True)
+    p.step(0)
+    full = p.snapshot()
+    image = ce.png_bytes(full)
+    p.amplitude = .5
+    labels = []
+    cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 800, 200))
+    with monkeypatch.context() as m:
+        m.setattr(iv.cv, "show_text", lambda cr, text: labels.append(text))
+        p.draw(None, cr, 800, 200)
+    assert "0.5%" in labels and "-0.25" in labels
+    assert any("Pinned" in text and "-100%" in text for text in labels)
+    assert ce.png_bytes(p) != image and ce.png_bytes(full) == image
+    assert (p.lo, p.hi, p.index()) == (full.lo, full.hi, 24)
+    assert p.csv_bytes() == full.csv_bytes()
+    np.testing.assert_allclose(p.values[24:27], [-100., .3, -.4])

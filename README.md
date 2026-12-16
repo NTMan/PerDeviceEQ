@@ -377,7 +377,9 @@ view independently.
   Harmonic traces stop where the harmonic falls outside the sweep.
 - **Impulse** places the peak at 0 ms. Choose signed **Amplitude** or
   magnitude in **dB** relative to the peak. **Full** shows the whole saved
-  impulse response.
+  impulse response. In **Amplitude**, set **Y** to ±2% to inspect small
+  oscillations around zero. The cursor still reads the original sample
+  even where the peak goes off the graph. Choose ±100% to see it again.
 - **Decay** shows each 1/12-octave band's level relative to its own level
   at 0 ms. These values are independent of any absolute SPL calibration.
   **Rise** sets how long the leading edge of the analysis window
@@ -394,8 +396,9 @@ sample on the focused graph, or ten with `Shift`. Click again or press
 An expanded take opens at the same pinned time. You can then move its
 cursor independently. Scroll over the graph or **Full impulse** to move
 along the recording. Scroll down for later samples and up for earlier
-ones. Hold `Ctrl` while scrolling to zoom around the pointer on the
-graph. On the overview strip, `Ctrl` + wheel works like the `+` and `-`
+ones. Hold `Shift` while scrolling to zoom in time around the pointer on
+the graph. Use `Ctrl` + wheel on the **Amplitude** graph to adjust **Y**.
+On the overview strip, `Shift` + wheel works like the `+` and `-`
 buttons or keys. Click or drag in the strip to move the visible interval.
 The arrow keys pan while the strip has focus.
 Choose a preset under **Range** to reset the interval. With the pin

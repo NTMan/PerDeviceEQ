@@ -12,6 +12,7 @@ from . import decay, decay_view, impulse_view
 RISES = (.25, 1., 2.)
 ENDS = (2, 4, 10, 20, 50, 100, 250)
 DEPTHS = (30, 45, 60)
+AMPLITUDES = (100, 50, 20, 10, 5, 3, 2, 1, .5, .2, .1)
 
 
 def _group(labels, initial):
@@ -57,6 +58,13 @@ class Controls:
         def notify(widget, *_):
             controls = owner()
             if controls and not controls._syncing:
+                if widget == controls.amplitude:
+                    # Axis changes keep the time window, pointer and pin.
+                    for chart in controls._charts:
+                        if isinstance(chart.plot, impulse_view.Plot):
+                            controls.apply_axes(chart.plot)
+                    controls.redraw()
+                    return
                 if widget == controls.span:
                     controls.clear_interval()
                 if not controls.cursor.locked:
@@ -86,6 +94,17 @@ class Controls:
             zoom.append(self.zoom_out)
             zoom.append(self.zoom_in)
             impulse.append(zoom)
+        self.amplitude = choice(impulse, "Y", [f"±{v:g}%" for v in AMPLITUDES], 0)
+        self.amplitude.update_property([Gtk.AccessibleProperty.LABEL],
+                                       ["Amplitude range as a percentage of the peak"])
+        self.amplitude.set_tooltip_text(
+            "Vertical range around zero. Ctrl+scroll on the expanded graph to zoom.")
+        axis = self.amplitude.get_parent()
+
+        def show_axis(group, *_):
+            axis.set_visible(group.get_active() == 0)
+
+        self.scale.connect("notify::active", show_axis)
         self.rise = choice(spectral, "Rise", [f"{t:g} ms" for t in RISES], 1)
         self.end = choice(spectral, "Time", [f"{t} ms" for t in ENDS], 1)
         self.depth = choice(spectral, "Depth", [f"{d} dB" for d in DEPTHS], 2)
@@ -112,12 +131,21 @@ class Controls:
         self.interval = None
         self.view.set_active(source.view.get_active())
         self.scale.set_active(source.scale.get_active())
-        for dropdown, other in ((self.span, source.span), (self.rise, source.rise),
+        for dropdown, other in ((self.span, source.span), (self.amplitude, source.amplitude),
+                                (self.rise, source.rise),
                                 (self.end, source.end), (self.depth, source.depth)):
             dropdown.set_selected(other.get_selected())
         self.clear_interval()
         self.style.set_active(0)
         self._syncing = False
+
+    def apply_axes(self, plot):
+        plot.amplitude = AMPLITUDES[self.amplitude.get_selected()]
+
+    def zoom_amplitude(self, dy):
+        index = self.amplitude.get_selected() + (1 if dy < 0 else -1)
+        if 0 <= index < len(AMPLITUDES):
+            self.amplitude.set_selected(index)
 
     def clear_interval(self):
         self.interval = None
@@ -187,6 +215,7 @@ class Canvas:
         impulse = isinstance(plot, impulse_view.Plot)
         self.area.set_focusable(impulse)
         if impulse:
+            self.controls.apply_axes(plot)
             self.area.update_property([Gtk.AccessibleProperty.DESCRIPTION], [
                 "Click to pin or release. Arrows move by one sample, Shift by ten."])
         else:

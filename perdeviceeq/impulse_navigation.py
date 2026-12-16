@@ -11,7 +11,7 @@ from . import impulse_view
 def make_strip():
     strip = Gtk.DrawingArea(hexpand=True, focusable=True,
                             height_request=impulse_view.STRIP_HEIGHT,
-                            tooltip_text="Scroll or drag to move. Ctrl+scroll to zoom.")
+                            tooltip_text="Scroll or drag to move. Shift+scroll to zoom in time.")
     strip.update_property([Gtk.AccessibleProperty.LABEL], ["Full impulse"])
     return strip
 
@@ -86,6 +86,11 @@ def connect(canvas):
         plot = chart.plot
         state = ctrl.get_current_event_state() & Gtk.accelerator_get_default_mod_mask()
         if state == Gdk.ModifierType.CONTROL_MASK:
+            if ctrl.get_widget() == chart.strip or plot.log:
+                return False
+            chart.controls.zoom_amplitude(dy)
+            return True
+        if state == Gdk.ModifierType.SHIFT_MASK:
             factor = .5 if dy < 0 else 2
             # The overview has a fixed time axis. Zoom there like the buttons.
             if ctrl.get_widget() == chart.strip or not plot.zoom_at_pointer(factor):
