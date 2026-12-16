@@ -134,6 +134,9 @@ listener, headroom that never lies.
   - Measure shows each take's response, impulse and cumulative spectral
     decay. An expanded take offers both a decay map and a waterfall.
     Graphs can be copied or saved as SVG or PNG and the data saved as CSV.
+  - Impulse rows share a cursor by time from the peak. Each expanded
+    window has its own cursor, zoom and full recording overview.
+    Pictures keep the selected interval and pin. CSV keeps every sample.
   - When a sweep fails after a new rung was accepted, Measure saves
     the partial map as one undoable edit and reports both steps in a
     dialog. The recording level stays unchanged. Stop cancels the run.

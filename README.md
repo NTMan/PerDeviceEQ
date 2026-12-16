@@ -385,9 +385,24 @@ view independently.
   **Time** sets the span. **Depth** (30, 45 or 60 dB) changes only the
   display scale. The expanded window offers **Map** and **Waterfall**.
 
-Copy or save the graph as SVG or PNG. **Data (CSV)** exports the response
-grid, every original signed sample of the impulse even when zoomed in,
-or all calculated decay slices, including values below the display range.
+In **Impulse**, point at one take to read the same time from the peak
+across the list. Each row shows its nearest sample if the recording
+covers that time. Click to pin the cursor. The arrow keys move it by one
+sample on the focused graph, or ten with `Shift`. Click again or press
+`Esc` to release it. The wheel scrolls the page.
+
+An expanded take opens at the same pinned time. You can then move its
+cursor independently. Use the wheel to zoom around the pointer, or use
+the `+` and `-` buttons or keys. Click or drag in the overview strip to
+move the visible interval. The arrow keys pan while the strip has focus.
+Choose a preset under **Range** to reset the interval. With the pin
+released, `Esc` closes the expanded window.
+
+Copy or save the graph as SVG or PNG. The picture keeps the selected
+interval and any pinned cursor. Hover marks disappear. **Data (CSV)**
+exports the response grid, every original signed sample of the impulse
+even when zoomed in, or all calculated decay slices, including values
+below the display range.
 
 ### What the rig can still follow
 
