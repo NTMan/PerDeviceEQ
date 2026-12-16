@@ -61,6 +61,10 @@ class Plot:
                     if row[a] >= 0:
                         self._runs[row[a]].append((j, a, b))
 
+    def export_parts(self):
+        return ("waterfall" if self.waterfall else "decay",
+                f"rise{self.rise_ms:g}ms", f"{self.times[-1]:g}ms", f"{self.depth}dB")
+
     def csv_bytes(self):
         out = io.StringIO()
         writer = csv.writer(out, lineterminator="\n")

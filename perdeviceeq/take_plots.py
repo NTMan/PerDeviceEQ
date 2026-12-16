@@ -1,0 +1,200 @@
+"""Presentation state for the take rows and independent large windows."""
+import weakref
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk
+
+from . import decay, decay_view, impulse_view
+
+
+RISES = (.25, 1., 2.)
+ENDS = (2, 4, 10, 20, 50, 100, 250)
+DEPTHS = (30, 45, 60)
+
+
+def _group(labels, initial):
+    group = Adw.ToggleGroup(halign=Gtk.Align.START)
+    for label in labels:
+        group.add(Adw.Toggle(label=label))
+    group.set_active(initial)
+    return group
+
+
+class Controls:
+    """One set of controls for all rows, a private copy for a detail view."""
+
+    def __init__(self, changed, source=None):
+        self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                              margin_top=6, margin_bottom=6, margin_start=12,
+                              margin_end=12)
+        top = Adw.WrapBox(child_spacing=12, line_spacing=6)
+        top.append(Gtk.Label(label="Take plots", css_classes=["heading"],
+                             xalign=0, hexpand=True))
+        self.view = _group(["Response", "Impulse", "Decay"], 0)
+        top.append(self.view)
+        self.widget.append(top)
+
+        impulse = Adw.WrapBox(child_spacing=12, line_spacing=6)
+        self.scale = _group(["Amplitude", "dB"], 0)
+        self.scale.set_tooltip_text("Signed amplitude or magnitude relative to the peak")
+        impulse.append(self.scale)
+        self.widget.append(impulse)
+        spectral = Adw.WrapBox(child_spacing=12, line_spacing=6)
+        self.style = _group(["Map", "Waterfall"], 0) if source else None
+        if self.style:
+            spectral.append(self.style)
+        self.widget.append(spectral)
+
+        self._changed = weakref.WeakMethod(changed)
+        self._syncing = False
+        owner = weakref.ref(self)
+
+        def notify(*_):
+            controls = owner()
+            if controls and not controls._syncing:
+                callback = controls._changed()
+                if callback is not None:
+                    callback()
+
+        def choice(parent, label, names, index):
+            box = Gtk.Box(spacing=6)
+            dropdown = Gtk.DropDown.new_from_strings(names)
+            dropdown.set_selected(index)
+            dropdown.update_property([Gtk.AccessibleProperty.LABEL], [label])
+            box.append(Gtk.Label(label=label))
+            box.append(dropdown)
+            parent.append(box)
+            dropdown.connect("notify::selected", notify)
+            return dropdown
+
+        self.span = choice(impulse, "Range", ["Peak", "−1 … 5 ms", "−5 … 25 ms", "Full"], 0)
+        self.rise = choice(spectral, "Rise", [f"{t:g} ms" for t in RISES], 1)
+        self.end = choice(spectral, "Time", [f"{t} ms" for t in ENDS], 1)
+        self.depth = choice(spectral, "Depth", [f"{d} dB" for d in DEPTHS], 2)
+        self.depth.set_tooltip_text("Display range below each band's level at 0 ms")
+        self.rise.set_tooltip_text("Duration of the leading half-Hann window")
+
+        def show_options(group, *_):
+            impulse.set_visible(group.get_active() == 1)
+            spectral.set_visible(group.get_active() == 2)
+
+        if source:
+            self.follow(source)
+        show_options(self.view)
+        self.view.connect("notify::active", show_options)
+        for group in (self.view, self.scale, self.style):
+            if group:
+                group.connect("notify::active", notify)
+
+    def follow(self, source):
+        """One snapshot on Expand, independent controls thereafter."""
+        self._syncing = True
+        self.view.set_active(source.view.get_active())
+        self.scale.set_active(source.scale.get_active())
+        for dropdown, other in ((self.span, source.span), (self.rise, source.rise),
+                                (self.end, source.end), (self.depth, source.depth)):
+            dropdown.set_selected(other.get_selected())
+        self.style.set_active(0)
+        self._syncing = False
+
+    @property
+    def mode(self):
+        return ("response", "impulse", "decay")[self.view.get_active()]
+
+
+class Canvas:
+    """Keep the original response ready. Only Decay schedules FFT work."""
+
+    def __init__(self, worker, controls=None):
+        self.worker = worker
+        self.controls = controls
+        self.area = Gtk.DrawingArea(hexpand=True, vexpand=True)
+        self.message = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER,
+                                 css_classes=["dim-label"])
+        self.widget = Gtk.Stack()
+        self.widget.add_child(self.area)
+        self.widget.add_child(self.message)
+        self.plot = self.pending = self.data = self.key = None
+
+    def bind(self, response, block=None, sweep=None, *, defer=False):
+        self.response, self.block, self.sweep = response, block, sweep
+        if not defer:
+            self.refresh()
+
+    def cancel(self):
+        if self.pending is not None:
+            self.pending.cancel()
+            self.pending = None
+
+    def _show(self, plot, message=""):
+        self.plot = plot
+        self.actions.set_sensitive(plot is not None)
+        if plot is None:
+            self.message.set_text(message)
+            self.widget.set_visible_child(self.message)
+            self.area.set_draw_func(None)
+        else:
+            self.widget.set_visible_child(self.area)
+            self.area.set_draw_func(plot.draw)
+            self.area.queue_draw()
+
+    def refresh(self):
+        controls = self.controls
+        mode = controls.mode if controls else "response"
+        self.area.update_property([Gtk.AccessibleProperty.LABEL], [{
+            "response": "Frequency response", "impulse": "Impulse response",
+            "decay": "Cumulative spectral decay",
+        }[mode]])
+        if mode != "decay":
+            self.cancel()
+        if mode == "response":
+            self._show(self.response)
+        elif not isinstance(self.block, dict):
+            self.cancel()
+            self._show(None, "No impulse recorded for this take")
+        elif mode == "impulse":
+            try:
+                self._show(impulse_view.Plot(self.block, controls.span.get_selected(),
+                                             bool(controls.scale.get_active())))
+            except ValueError as exc:
+                self._show(None, f"Impulse unavailable · {exc}")
+        else:
+            self._decay()
+
+    def _decay(self):
+        # A session may contain takes made under several sweep settings.
+        # Never use the current rig's rate or frequency limits for an old take.
+        sweep = self.sweep
+        if not isinstance(sweep, dict) or sweep.get("fs") != self.block.get("fs"):
+            self.cancel()
+            self._show(None, "Decay unavailable · missing or mismatched sweep")
+            return
+        c = self.controls
+        rise, end = RISES[c.rise.get_selected()], ENDS[c.end.get_selected()]
+        args = (self.block, sweep.get("f_start"), sweep.get("f_end"), rise, end)
+        if self.key != args:
+            self.cancel()
+            self.key, self.data = args, None
+        if self.data is not None:
+            waterfall = bool(c.style and c.style.get_active())
+            self._show(decay_view.Plot(*self.data, rise, DEPTHS[c.depth.get_selected()],
+                                       waterfall))
+        elif self.pending is None:
+            self._show(None, "Computing spectral decay…")
+            self.pending = self.worker.submit(decay.bands, *args)
+            self.pending.add_done_callback(lambda job: GLib.idle_add(self._finished, job))
+
+    def _finished(self, job):
+        # A running FFT may finish after a switch, deletion or window close.
+        if self.pending is not job:
+            return False
+        self.pending = None
+        try:
+            self.data = job.result()
+        except ValueError as exc:
+            self._show(None, f"Decay unavailable · {exc}")
+        else:
+            self._decay()
+        return False

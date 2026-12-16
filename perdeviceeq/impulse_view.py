@@ -74,6 +74,10 @@ class Plot:
         db = 20 * math.log10(abs(rel)) if raw else None
         return i - self.zero, (i - self.zero) / self.rate, raw, 100 * rel, db
 
+    def export_parts(self):
+        return ("impulse", "dB" if self.log else "amplitude",
+                ("peak", "6ms", "30ms", "full")[self.span])
+
     def csv_bytes(self):
         """All samples, regardless of zoom. Digital zero has no finite dB."""
         out = io.StringIO()

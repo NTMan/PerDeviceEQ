@@ -12,6 +12,7 @@ seconds, so capture() runs on a worker thread and results are marshalled
 back with GLib.idle_add, the same pattern meter.py uses for capture.
 """
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from itertools import count
 import math
@@ -19,6 +20,7 @@ import os
 import re
 import threading
 import time
+import weakref
 from datetime import datetime, timezone
 
 import numpy as np
@@ -31,7 +33,7 @@ from gi.repository import (Gtk, GLib, Gdk, Gio, GObject, Adw,
 
 from . import config, measure_build       # noqa: E402
 from . import curve_view as cv                      # noqa: E402
-from . import curve_export                          # noqa: E402
+from . import curve_export, take_plots                          # noqa: E402
 from . import pw_backend
 from . import chantabs                               # noqa: E402
 from . import inmeter                                # noqa: E402
@@ -412,7 +414,8 @@ class MeasureWindow(Adw.Window):
         self._canvas_session = None  # one session entry per sitting
         self._mic_gone = False      # selected rig left the graph
         self._sink_gone = False
-        self._big = {}              # subject -> (window, area, hold)
+        self._big = {}              # subject -> (window, area, canvas)
+        self._decay_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="decay")
         self._read_range(prof.get("fit_prefs") or {})
         self._spread_driver = None      # LOO verdict, set on refresh
         self._page = None            # selected channel's page widgets
@@ -1831,7 +1834,11 @@ class MeasureWindow(Adw.Window):
             Gtk.RevealerTransitionType.SLIDE_DOWN)
         rev.set_transition_duration(200)
         lb.set_header_func(self._take_header)
-        rev.set_child(lb)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._take_plots = take_plots.Controls(self._redraw_takes)
+        panel.append(self._take_plots.widget)
+        panel.append(lb)
+        rev.set_child(panel)
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         card.add_css_class("card")
         card.append(face)
@@ -1853,8 +1860,19 @@ class MeasureWindow(Adw.Window):
         self._set_takes_open(True)
         return col
 
+    def _redraw_takes(self):
+        if not self._page["takes_rev"].get_reveal_child():
+            return
+        for row in self._page["take_rows"]:
+            row._canvas.refresh()
+
     def _set_takes_open(self, opened):
         self._page["takes_rev"].set_reveal_child(opened)
+        for row in self._page["take_rows"]:
+            if opened:
+                row._canvas.refresh()
+            else:
+                row._canvas.cancel()
         button = self._page["chevron"]
         button.set_icon_name("pan-up-symbolic" if opened else "pan-down-symbolic")
         button.set_tooltip_text("Collapse Takes" if opened else "Expand Takes")
@@ -2071,15 +2089,24 @@ class MeasureWindow(Adw.Window):
                 worst = max(odd, key=lambda b: abs(b[2]))
                 info += "  \u00b7 differs from the others at %s (%+.1f dB)" % (
                     level_run.band_words(odd), worst[2])
-        if rec.wav_path is None and rec.created_utc:
-            info = "%s  \u00b7  %s" % (str(rec.created_utc)[:10],
-                                       info)
+        stamp = ""
+        if rec.created_utc:
+            try:
+                stamp = datetime.fromisoformat(rec.created_utc).astimezone().strftime(
+                    "%Y-%m-%d %H:%M:%S %z")
+            except (TypeError, ValueError, OverflowError, OSError):
+                stamp = str(rec.created_utc)
+            info = "%s  ·  %s" % (stamp[11:19] or stamp, info)
         drives = driver is not None and driver[0] == rec.id
         if drives:
             info += "  ·  spread driver"
         if rec.output_channel:
             info = "%s  ·  %s" % (rec.output_channel, info)
         group, passport = self._take_passport(self._key_of(ch), rec)
+        n = len(self._page["take_rows"]) + 1
+        head.append(Gtk.Label(label=f"Take {n}", css_classes=["heading"]))
+        if stamp:
+            passport = "\n".join(filter(None, (stamp, passport)))
         lbl = Gtk.Label(label=info, xalign=0.0, hexpand=True)
         # the info line must never dictate the window's width:
         # with a foreign-rig mark appended, its natural width
@@ -2097,7 +2124,9 @@ class MeasureWindow(Adw.Window):
                 "remeasure." % driver[1])
         head.append(lbl)
         subject = ("take", self._key_of(ch), rec.id)
-        head.append(self._plot_actions(lambda: subject))
+        canvas = take_plots.Canvas(self._decay_worker, self._take_plots)
+        canvas.actions = self._plot_actions(lambda: subject, canvas)
+        head.append(canvas.actions)
         head.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL,
                                   margin_top=6, margin_bottom=6))
         rm = Gtk.Button()
@@ -2108,32 +2137,30 @@ class MeasureWindow(Adw.Window):
                    self._make_discard_cb(self._key_of(ch), rec.id))
         head.append(rm)
         if passport:
+            passport = info + "\n" + passport
             # the passport rides the HEADER line only: on the whole
             # row it covered the graph the moment the pointer came
             # to read it, which is exactly when it is least welcome
             head.set_tooltip_text(passport)
         body.append(head)
 
-        curve = Gtk.DrawingArea()
-        curve.update_property(
-            [Gtk.AccessibleProperty.LABEL],
-            ["Frequency response of this take"])
-        curve.set_content_width(150)
-        curve.set_content_height(ROW_H)
+        canvas.area.set_content_width(150)
+        canvas.area.set_content_height(ROW_H)
         plot = cv.Plot(rec.freq_hz,
                        self._take_curves(rec, mean, shift),
                        lo, hi, state=self._hl, legend=False,
                        say_evidence=False)
-        curve.set_draw_func(plot.draw)
-        self._wire_cursor(curve, {"plot": plot})
-        self._page["canvases"].append(curve)
-        body.append(curve)
+        self._bind_canvas(canvas, subject, plot, rec)
+        self._wire_cursor(canvas)
+        self._page["canvases"].append(canvas.area)
+        body.append(canvas.widget)
 
         # wrap in an explicit row: add_row auto-wraps a bare widget in a
         # GtkListBoxRow, and then remove() cannot drop it, so rows pile up
         row = Gtk.ListBoxRow()
         row.set_activatable(False)
         row.set_child(body)
+        row._canvas = canvas
         row._rig_group = group
         return row
 
@@ -2662,6 +2689,12 @@ class MeasureWindow(Adw.Window):
         if self._page is None:
             return
         lb = self._page["takes_list"]
+        for row in self._page["take_rows"]:
+            row._canvas.cancel()
+            lb.remove(row)
+        self._page["take_rows"].clear()
+        self._page["canvases"] = [self._page["graph"]]
+        self._take_plots.widget.set_visible(False)
         ch = self._selected_ch
         if not (0 <= ch < len(self.ch_keys)):
             # NO TARGET, NO SUBJECT. This panel is about one side of a
@@ -2670,9 +2703,6 @@ class MeasureWindow(Adw.Window):
             # rather than every reader of self.ch_keys[ch] growing its
             # own guard. The state is reachable now that the window no
             # longer invents FL and FR for a profile that has neither.
-            for row in self._page["take_rows"]:
-                lb.remove(row)
-            self._page["take_rows"].clear()
             self._page["title"].set_text("No target")
             self._page["header"].set_markup(
                 "Use + on the Target card")
@@ -2702,10 +2732,6 @@ class MeasureWindow(Adw.Window):
         self._page["header"].set_markup(
             "%d/%d clean%s%s%s%s"
             % (n, CLEAN_TARGET, mark, warn, apart, self._thd_word(ch)))
-        for row in self._page["take_rows"]:
-            lb.remove(row)
-        self._page["take_rows"].clear()
-        self._page["canvases"] = [self._page["graph"]]
         # ONE vertical window for the whole channel -- the face and
         # every row are painted on the same axis, harmonics and
         # noise floor included, so the grid aligns down the list
@@ -2738,6 +2764,7 @@ class MeasureWindow(Adw.Window):
                 rows[i]._rig_run_len = j - i
             i = j
         lb.set_visible(bool(takes))
+        self._take_plots.widget.set_visible(bool(takes))
         # an empty fold has nothing to promise: the chevron
         # leaves with the takes instead of wagging at nothing
         self._page["chevron"].set_visible(bool(takes))
@@ -2851,12 +2878,44 @@ class MeasureWindow(Adw.Window):
         return " \u00b7 <small>THD@1k %s%s%%</small>" % (
             "\u2264" if clamped else "", word)
 
-    def _plot_actions(self, subject, *, large=False):
+    def _bind_canvas(self, canvas, subject, plot, rec=None):
+        if subject[0] == "face":
+            canvas.bind(plot)
+            return
+        _, key, rid = subject
+        if rec is None:
+            rec = next(r for r in self.session.takes_of(key) if r.id == rid)
+        cid = self._canvas_ids.get((key, rid), rid)
+        p = self.parent.store.get(self.edit_pid) if self.edit_pid else None
+        m = (p or {}).get("measurement") or {}
+        take = next((t for t in m.get("takes") or [] if t.get("id") == cid), {})
+        session = (m.get("sessions") or {}).get(take.get("session")) or {}
+        folded = (canvas.controls is self._take_plots
+                  and not self._page["takes_rev"].get_reveal_child())
+        canvas.bind(plot, getattr(rec, "linear_ir", None), session.get("sweep"),
+                    defer=folded)
+
+    def _plot_actions(self, subject, canvas=None, *, large=False):
         """Keep the controls out of the graph and reachable by keyboard."""
         bar = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
         copy = Gtk.Button(icon_name="edit-copy-symbolic", css_classes=["flat"],
                           tooltip_text="Copy this picture to the clipboard")
-        copy.connect("clicked", lambda b: self._copy_canvas(subject(), b))
+        # A button owns its callbacks. Do not retain the whole canvas
+        # through an action after GTK removes the row.
+        chart = weakref.ref(canvas) if canvas else None
+
+        def painter():
+            # Rebuild small response graphs with the full legend. The
+            # time-domain painters already have the exact selected view.
+            if chart:
+                current = chart()
+                if current is None:
+                    return None
+                if large or not isinstance(current.plot, cv.Plot):
+                    return current.plot
+            return self._big_plot(subject())
+
+        copy.connect("clicked", lambda b: self._copy_canvas(painter(), b))
         bar.append(copy)
         save = Gtk.MenuButton(icon_name="document-save-symbolic",
                               css_classes=["flat"], tooltip_text="Save graph or data")
@@ -2866,8 +2925,9 @@ class MeasureWindow(Adw.Window):
         save.set_popover(pop)
 
         def choose(button, ext):
-            pop.popdown()
-            self._save_canvas(subject(), ext, bar.get_root())
+            parent = button.get_root()
+            button.get_ancestor(Gtk.Popover).popdown()
+            self._save_canvas(subject(), painter(), ext, parent)
 
         for label, ext in (("Vector (SVG)", "svg"), ("Image (PNG)", "png"),
                            ("Data (CSV)", "csv")):
@@ -2883,14 +2943,13 @@ class MeasureWindow(Adw.Window):
             bar.append(big)
         return bar
 
-    def _copy_canvas(self, subject, btn=None):
+    def _copy_canvas(self, plot, btn=None):
         """The picture into the clipboard, in both languages at
         once: the vector for an editor that speaks it and the
         raster for everything else. Whoever pastes picks -- we do
         not have to guess. Drawn again at export size by the same
         painter, so nothing is a screenshot and nothing is
         stretched."""
-        plot = self._big_plot(subject)
         if plot is None:
             return
         try:
@@ -2923,15 +2982,16 @@ class MeasureWindow(Adw.Window):
         btn.set_icon_name("edit-copy-symbolic")
         return False
 
-    def _save_canvas(self, subject, ext, parent):
+    def _save_canvas(self, subject, plot, ext, parent):
         # Resolve the subject before opening the chooser. A channel switch
         # while it is open must not substitute a different measurement.
-        plot = self._big_plot(subject)
         if plot is None:
             return
         dlg = Gtk.FileDialog(title="Save graph or data")
-        dlg.set_initial_name(curve_export.export_name(
-            "pdeq", self._export_parts(subject), ext=ext))
+        parts = self._export_parts(subject)
+        if not isinstance(plot, cv.Plot):
+            parts += plot.export_parts()
+        dlg.set_initial_name(curve_export.export_name("pdeq", parts, ext=ext))
 
         def done(dialog, res):
             try:
@@ -3049,29 +3109,27 @@ class MeasureWindow(Adw.Window):
         to do its job."""
         held = self._big.get(subject)
         if held is not None:
+            canvas = held[2]
+            if canvas.controls:
+                canvas.controls.follow(self._take_plots)
+                canvas.refresh()
             held[0].present()
             return
         plot = self._big_plot(subject)
         if plot is None:
             return
-        area = Gtk.DrawingArea()
-        area.set_hexpand(True)
-        area.set_vexpand(True)
-        area.update_property(
-            [Gtk.AccessibleProperty.LABEL],
-            ["The same curves, large"])
-        hold = {"plot": plot}
-        area.set_draw_func(
-            lambda a, cr, w, h, *_: hold["plot"].draw(a, cr, w, h))
-        self._wire_cursor(area, hold)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        box.set_margin_top(6)
-        box.set_margin_bottom(6)
-        box.set_margin_start(6)
-        box.set_margin_end(6)
-        box.append(area)
+        canvas = take_plots.Canvas(self._decay_worker)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                      margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        if subject[0] == "take":
+            canvas.controls = take_plots.Controls(canvas.refresh, self._take_plots)
+            box.append(canvas.controls.widget)
+        box.append(canvas.widget)
         head = Adw.HeaderBar()
-        head.pack_end(self._plot_actions(lambda: subject, large=True))
+        canvas.actions = self._plot_actions(lambda: subject, canvas, large=True)
+        head.pack_end(canvas.actions)
+        self._bind_canvas(canvas, subject, plot)
+        self._wire_cursor(canvas)
         view = Adw.ToolbarView()
         view.add_top_bar(head)
         view.set_content(box)
@@ -3086,7 +3144,7 @@ class MeasureWindow(Adw.Window):
         keys.connect("key-pressed", self._on_big_key, win)
         win.add_controller(keys)
         win.connect("close-request", self._on_big_close, subject)
-        self._big[subject] = (win, area, hold)
+        self._big[subject] = (win, canvas.area, canvas)
         win.present()
 
     def _on_big_key(self, _c, keyval, _code, _state, win):
@@ -3096,41 +3154,42 @@ class MeasureWindow(Adw.Window):
         return False
 
     def _on_big_close(self, _win, subject):
-        self._big.pop(subject, None)
+        held = self._big.pop(subject, None)
+        if held:
+            held[2].cancel()
         return False
 
     def _refresh_big(self):
         """After every rebuild the large windows ask again. A
         subject that has disappeared -- take deleted, channel gone
         -- closes its window: there is nothing left to show."""
-        for subject, (win, area, hold) in list(self._big.items()):
+        for subject, (win, area, canvas) in list(self._big.items()):
             plot = self._big_plot(subject)
             if plot is None:
                 win.close()
                 continue
-            hold["plot"] = plot
+            self._bind_canvas(canvas, subject, plot)
             win.set_title(self._big_title(subject))
             area.queue_draw()
 
-    def _wire_cursor(self, area, hold):
+    def _wire_cursor(self, canvas):
         """A canvas answers the pointer on its own: the crosshair
         is a property of the canvas under the hand, not of the
         page, so only that one canvas repaints. The painter is
         reached through a holder because a large window keeps its
         canvas while the page hands it a fresh painter."""
-        def moved(_c, x, y):
-            plot = hold["plot"]
-            if plot is not None and plot.set_cursor(x, y):
-                area.queue_draw()
+        chart = weakref.ref(canvas)
 
-        def gone(*_a):
-            plot = hold["plot"]
-            if plot is not None and plot.set_cursor(None, None):
-                area.queue_draw()
+        def moved(controller, x=None, y=None):
+            current = chart()
+            plot = current.plot if current else None
+            if plot is not None and plot.set_cursor(x, y):
+                controller.get_widget().queue_draw()
 
         def pressed(gesture, _n, x, y):
-            plot = hold["plot"]
-            if plot is None:
+            current = chart()
+            plot = current.plot if current else None
+            if not isinstance(plot, cv.Plot):
                 return
             if plot.state.hit(plot.pick_at(x, y),
                               _ctrl_down(gesture)):
@@ -3139,12 +3198,12 @@ class MeasureWindow(Adw.Window):
 
         mo = Gtk.EventControllerMotion()
         mo.connect("motion", moved)
-        mo.connect("leave", gone)
-        area.add_controller(mo)
+        mo.connect("leave", moved)
+        canvas.area.add_controller(mo)
         cl = Gtk.GestureClick()
         cl.set_button(1)
         cl.connect("pressed", pressed)
-        area.add_controller(cl)
+        canvas.area.add_controller(cl)
 
     def _repaint_curves(self):
         for a in self._page.get("canvases", []):
@@ -6714,6 +6773,9 @@ class MeasureWindow(Adw.Window):
         return False
 
     def _teardown(self):
+        for row in self._page["take_rows"]:
+            row._canvas.cancel()
+        self._decay_worker.shutdown(wait=False, cancel_futures=True)
         # Drop the shared actions before Main reopens the full history.
         self.insert_action_group("measure", None)
         if self._gain_unsub is not None:
