@@ -627,6 +627,11 @@ reaches all of them at once.
 - **Preamp:** **Auto** gives each device its Safe value, the largest boost
   of its composed curve turned into a cut; changing the number switches to
   one manual value for every device.
+- To copy an EQ graph, point at **Correction** or **Taste** and press
+  `Ctrl+C` without clicking. When the pointer is away from both graphs,
+  the shortcut uses the open card with keyboard focus or the only open
+  graph. Text fields keep their normal copy command. The buttons above
+  each graph copy the image or save it as SVG or PNG.
 - **Tune by hand:** drag a point on the graph to move a band, click empty
   space to add one, right-click to remove; or edit the table. Hand edits
   release **Auto** and mark the fit `edited`; pressing **Auto** re-fits

@@ -30,9 +30,9 @@ import os
 import gi
 from . import focus
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, GLib, GObject, Gtk
+from gi.repository import Gdk, GObject, Gtk
 
-from . import curve_export
+from . import curve_export, graph_clipboard
 from . import curve_view as cv
 from . import eq
 from .eq import FMIN, FMAX
@@ -149,7 +149,8 @@ class PeqView(Gtk.Box):
         rclick.set_button(3)
         rclick.connect("pressed", self._on_right_click)
         self.graph.add_controller(rclick)
-        self.append(self._with_tools(self.graph))
+        self.append(self.graph)
+        self.tools = self._graph_tools()
 
         # the architect's spec verbatim: the Measure window's
         # EQ-range handles repeated under the PEQ graph -- two
@@ -455,63 +456,28 @@ class PeqView(Gtk.Box):
              self._hover, self._plot, self._traces,
              self._legend_hits) = keep
 
-    def _with_tools(self, area):
-        """Copy and save, in the corner, revealed by the pointer --
-        the same two hands the measure window's canvases wear. No
-        gesture is spent: a press on this graph builds a band."""
-        ov = Gtk.Overlay()
-        ov.set_child(area)
-        bar = Gtk.Box(spacing=6)
-        bar.set_halign(Gtk.Align.END)
-        bar.set_valign(Gtk.Align.START)
-        bar.set_margin_top(6)
-        bar.set_margin_end(6)
-        bar.set_visible(False)
-        copy = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
-        copy.set_tooltip_text("Copy this picture to the clipboard")
-        copy.connect("clicked", self._on_copy)
-        save = Gtk.Button.new_from_icon_name(
-            "document-save-symbolic")
-        save.set_tooltip_text("Save this picture as a file")
-        save.connect("clicked", self._on_save)
-        for btn in (copy, save):
-            btn.add_css_class("osd")
-            btn.add_css_class("circular")
-            btn.set_can_focus(False)
-            bar.append(btn)
-        ov.add_overlay(bar)
-        mo = Gtk.EventControllerMotion()
-        mo.connect("enter", lambda *_a: bar.set_visible(True))
-        mo.connect("leave", lambda *_a: bar.set_visible(False))
-        ov.add_controller(mo)
-        return ov
-
-    def _settle(self, btn, icon):
-        btn.set_icon_name(icon)
-        return False
+    def _graph_tools(self):
+        """The owner places the buttons outside the editable trace."""
+        bar = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
+        self.copy_button = Gtk.Button(
+            icon_name="edit-copy-symbolic", css_classes=["flat"],
+            tooltip_text="Copy this graph to the clipboard (Ctrl+C)")
+        self.copy_button.connect("clicked", self._on_copy)
+        self.save_button = Gtk.Button(
+            icon_name="document-save-symbolic", css_classes=["flat"],
+            tooltip_text="Save this graph as SVG or PNG")
+        self.save_button.connect("clicked", self._on_save)
+        bar.append(self.copy_button)
+        bar.append(self.save_button)
+        self.bind_property("sensitive", bar, "sensitive",
+                           GObject.BindingFlags.SYNC_CREATE)
+        return bar
 
     def _on_copy(self, btn):
         try:
-            svg = curve_export.svg_bytes(self)
-            png = curve_export.png_bytes(self)
+            graph_clipboard.copy(self.get_clipboard(), self, btn)
         except Exception:
             return
-        parts = [Gdk.ContentProvider.new_for_bytes(
-                     "image/svg+xml", GLib.Bytes.new(svg)),
-                 Gdk.ContentProvider.new_for_bytes(
-                     "image/png", GLib.Bytes.new(png))]
-        try:
-            val = GObject.Value(
-                Gdk.Texture,
-                Gdk.Texture.new_from_bytes(GLib.Bytes.new(png)))
-            parts.append(Gdk.ContentProvider.new_for_value(val))
-        except Exception:
-            pass
-        self.get_clipboard().set_content(
-            Gdk.ContentProvider.new_union(parts))
-        btn.set_icon_name("object-select-symbolic")
-        GLib.timeout_add(1500, self._settle, btn,
-                         "edit-copy-symbolic")
 
     def _on_save(self, btn):
         dlg = Gtk.FileDialog()
@@ -539,9 +505,7 @@ class PeqView(Gtk.Box):
                                       os.path.basename(path))))
             except Exception:
                 pass
-            btn.set_icon_name("object-select-symbolic")
-            GLib.timeout_add(1500, self._settle, btn,
-                             "document-save-symbolic")
+            graph_clipboard.flash(btn, "document-save-symbolic")
 
         dlg.save(self.get_root(), None, done)
 

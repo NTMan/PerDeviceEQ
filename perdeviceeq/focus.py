@@ -27,6 +27,32 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
 
+def shortcut_blocked(window):
+    focus = window.get_focus()
+    return (window.get_visible_dialog() is not None or
+            isinstance(focus, (Gtk.Editable, Gtk.TextView)) or
+            (focus is not None and focus.get_ancestor(Gtk.Popover) is not None))
+
+
+def connect_graph_copy(scope, button_for):
+    """Use the same button for Ctrl+C without taking focus from a field."""
+    def copy_key(widget, _args):
+        root = widget.get_root()
+        if not root or shortcut_blocked(root):
+            return False
+        button = button_for(widget)
+        if not button or not button.is_sensitive() or not button.is_visible():
+            return False
+        button.emit("clicked")
+        return True
+
+    shortcuts = Gtk.ShortcutController()
+    shortcuts.add_shortcut(Gtk.Shortcut.new(
+        Gtk.ShortcutTrigger.parse_string("<Control>c"),
+        Gtk.CallbackAction.new(copy_key)))
+    scope.add_controller(shortcuts)
+
+
 def _walk(widget, order, prev, nxt, direction, default):
     if direction not in (Gtk.DirectionType.TAB_FORWARD,
                          Gtk.DirectionType.TAB_BACKWARD):

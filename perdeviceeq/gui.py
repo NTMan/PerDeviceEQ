@@ -298,6 +298,12 @@ class EqWindow(Adw.ApplicationWindow):
         self.taste_view = PeqView(self._on_taste_view_changed,
                                   compact=True,
                                   export_prefix="taste")
+        # Taste has no separate toolbar. Show its actions in the header
+        # only while the card actually displays a layer.
+        self.taste_card.add_header(self.taste_view.tools)
+        self.taste_view.tools.set_visible(False)
+        self.taste_view.connect("map", lambda v: v.tools.set_visible(True))
+        self.taste_view.connect("unmap", lambda v: v.tools.set_visible(False))
         self.taste_hint = Gtk.Label(
             label="No taste layer active. Pick or create one to "
                   "dial your EQ over every device.")
@@ -1347,11 +1353,7 @@ class EqWindow(Adw.ApplicationWindow):
         b.get_object("preamp_card_slot").append(card)
 
     def _build_bands_area(self):
-        """The editor's action strip inside the device card: the
-        measurement eye on the left, Import and the Auto-fit mode
-        on the right. The Bands caption died -- the channel tab
-        above already says it; Clear died -- six trash cans and
-        Ctrl+Z cover it."""
+        """Keep the measurement and graph actions above the trace."""
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,
                       spacing=6)
         self.meas_toggle = Gtk.ToggleButton()
@@ -1411,6 +1413,9 @@ class EqWindow(Adw.ApplicationWindow):
             "returns the scientific correction")
         self.refit_btn.connect("toggled", self._on_autofit_toggled)
         row.append(self.refit_btn)
+        row.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL,
+                                 margin_top=6, margin_bottom=6))
+        row.append(self.view.tools)
         self._device_body.insert_child_after(row, self.channel_row)
 
     def _on_autofit_toggled(self, btn):
@@ -1460,6 +1465,40 @@ class EqWindow(Adw.ApplicationWindow):
         add = Gio.SimpleAction.new("target-add", GLib.VariantType.new("s"))
         add.connect("activate", lambda _a, p: self._add_target(p.get_string()))
         self.add_action(add)
+        focus.connect_graph_copy(self, EqWindow._graph_copy_button)
+
+    def _under_pointer(self):
+        # Also hit-test an insensitive plot. During a fit the pointer may
+        # be over Correction while Taste still holds the keyboard focus.
+        seat = self.get_display().get_default_seat()
+        pointer = seat.get_pointer() if seat else None
+        surface = self.get_surface()
+        if surface and pointer:
+            inside, x, y, _ = surface.get_device_position(pointer)
+            if inside:
+                dx, dy = self.get_surface_transform()
+                return self.pick(x - dx, y - dy, Gtk.PickFlags.INSENSITIVE)
+        return None
+
+    def _graph_copy_button(self):
+        """Pointing at an EQ must not take focus or start a band edit."""
+        editors = ((self.device_card, self.view), (self.taste_card, self.taste_view))
+        shown = [(card, view) for card, view in editors
+                 if card.get_expanded() and view.graph.get_mapped()]
+        hit = self._under_pointer()
+        for card, view in shown:
+            if hit and hit.is_ancestor(card):
+                if not view.is_sensitive():
+                    return None
+                if hit == view.graph or hit == view.tools or hit.is_ancestor(view.tools):
+                    return view.copy_button
+        current = self.get_focus()
+        for card, view in shown:
+            if current and current.is_ancestor(card):
+                return view.copy_button
+        if len(shown) == 1:
+            return shown[0][1].copy_button
+        return None
 
     _WP_RESTART_CMD = "systemctl --user restart wireplumber"
 

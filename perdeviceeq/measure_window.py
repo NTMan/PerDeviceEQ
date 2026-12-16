@@ -34,7 +34,7 @@ from gi.repository import (Gtk, GLib, Gdk, Gio, GObject, Adw,
 from . import config, measure_build       # noqa: E402
 from . import curve_view as cv                      # noqa: E402
 from . import curve_export, impulse_view, take_plots           # noqa: E402
-from . import impulse_navigation
+from . import graph_clipboard, impulse_navigation
 from . import pw_backend
 from . import chantabs                               # noqa: E402
 from . import inmeter                                # noqa: E402
@@ -43,6 +43,7 @@ from . import knee_run                               # noqa: E402
 from . import level_run                              # noqa: E402
 from . import eq                                     # noqa: E402
 from . import debug
+from .focus import connect_graph_copy, shortcut_blocked
 from .gain_scale import GainScale
 from .history_controls import add_history_buttons
 from .mic_inputs import MicInputs
@@ -195,13 +196,6 @@ def _ctrl_down(gesture):
     modifier every file manager already taught the hand."""
     return bool(gesture.get_current_event_state()
                 & Gdk.ModifierType.CONTROL_MASK)
-
-
-def _shortcut_blocked(window):
-    focus = window.get_focus()
-    return (window.get_visible_dialog() is not None or
-            isinstance(focus, (Gtk.Editable, Gtk.TextView)) or
-            (focus is not None and focus.get_ancestor(Gtk.Popover) is not None))
 
 
 SPEAKER_NAMES = {
@@ -667,7 +661,7 @@ class MeasureWindow(Adw.Window):
     def _history_key(window, _args, name):
         # An entry with an empty undo stack can let the key bubble up.
         # Don't let a second Ctrl+Z undo a routing edit behind it.
-        if _shortcut_blocked(window):
+        if shortcut_blocked(window):
             return False
         return window.activate_action("measure." + name, None)
 
@@ -2936,20 +2930,7 @@ class MeasureWindow(Adw.Window):
         copy.connect("clicked", lambda b: self._copy_canvas(painter(), b))
         bar.append(copy)
 
-        # A local shortcut sees only its own row or expanded window.
-        def copy_key(widget, _args):
-            root = widget.get_root()
-            if (not root or _shortcut_blocked(root) or
-                    not copy.is_sensitive() or not copy.is_visible()):
-                return False
-            copy.emit("clicked")
-            return True
-
-        shortcuts = Gtk.ShortcutController()
-        shortcuts.add_shortcut(Gtk.Shortcut.new(
-            Gtk.ShortcutTrigger.parse_string("<Control>c"),
-            Gtk.CallbackAction.new(copy_key)))
-        scope.add_controller(shortcuts)
+        connect_graph_copy(scope, lambda _: copy)
         save = Gtk.MenuButton(icon_name="document-save-symbolic",
                               css_classes=["flat"], tooltip_text="Save graph or data")
         pop = Gtk.Popover()
@@ -2977,43 +2958,12 @@ class MeasureWindow(Adw.Window):
         return bar
 
     def _copy_canvas(self, plot, btn=None):
-        """The picture into the clipboard, in both languages at
-        once: the vector for an editor that speaks it and the
-        raster for everything else. Whoever pastes picks -- we do
-        not have to guess. Drawn again at export size by the same
-        painter, so nothing is a screenshot and nothing is
-        stretched."""
         if plot is None:
             return
         try:
-            svg = curve_export.svg_bytes(plot)
-            png = curve_export.png_bytes(plot)
+            graph_clipboard.copy(self.get_clipboard(), plot, btn)
         except Exception as exc:
             self._error("Could not copy the graph. %s" % exc)
-            return
-        parts = [Gdk.ContentProvider.new_for_bytes(
-                     "image/svg+xml", GLib.Bytes.new(svg)),
-                 Gdk.ContentProvider.new_for_bytes(
-                     "image/png", GLib.Bytes.new(png))]
-        try:
-            # a GdkTexture as well: GTK takers ask for the object,
-            # not for bytes, and the bytes alone would leave them
-            # with an empty paste
-            val = GObject.Value(
-                Gdk.Texture,
-                Gdk.Texture.new_from_bytes(GLib.Bytes.new(png)))
-            parts.append(Gdk.ContentProvider.new_for_value(val))
-        except Exception:
-            pass
-        self.get_clipboard().set_content(
-            Gdk.ContentProvider.new_union(parts))
-        if btn is not None:
-            btn.set_icon_name("object-select-symbolic")
-            GLib.timeout_add(1500, self._copy_settled, btn)
-
-    def _copy_settled(self, btn):
-        btn.set_icon_name("edit-copy-symbolic")
-        return False
 
     def _save_canvas(self, subject, plot, ext, parent):
         # Resolve the subject before opening the chooser. A channel switch

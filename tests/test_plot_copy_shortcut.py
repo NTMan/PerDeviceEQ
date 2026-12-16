@@ -1,10 +1,12 @@
-"""Ctrl+C follows the focused row or its independent graph window."""
+"""Ctrl+C copies an EQ or measurement plot without editing it."""
 import pytest
 
 pytest.importorskip("gi")
 import test_canvas_history as history
 from test_decay import _block
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, GLib, Gtk
+from test_measure_header import _until
+from perdeviceeq import graph_clipboard, gui
 
 win, rig, ready = history.win, history.rig, history.ready
 
@@ -67,3 +69,79 @@ def test_copy_yields_to_unavailable_plots_text_and_dialogs(ready, monkeypatch):
     dialog.present(m)
     assert not _copy(row)
     dialog.force_close()
+
+
+def test_main_copies_the_pointed_eq_without_editing_or_moving_focus(win, monkeypatch):
+    win.device_card.set_expanded(True)
+    win.taste_card.set_expanded(True)
+    win._on_taste_new()
+    win._land_save()
+    win.present()
+    device, taste = win.view, win.taste_view
+    _until(lambda: device.graph.get_mapped() and taste.tools.get_mapped())
+    before = (device.get_bands(), taste.get_bands(), win._history.peek(False))
+    for view in (device, taste):
+        assert view.graph.get_parent() == view
+        assert view.copy_button.get_mapped() and view.save_button.get_mapped()
+        assert view.copy_button.get_focusable() and view.save_button.get_focusable()
+    calls = []
+    monkeypatch.setattr(graph_clipboard, "copy", lambda _, v, b: calls.append((v, b)))
+    hit = None
+    monkeypatch.setattr(win, "_under_pointer", lambda: hit)
+    win.bypass_row.grab_focus()
+    assert not _copy(win)  # two open graphs, neither chosen
+    for target, other in ((taste, device), (device, taste)):
+        other.save_button.grab_focus()
+        hit = target.graph
+        assert _copy(win)
+        assert calls.pop() == (target, target.copy_button)
+        assert win.get_focus() == other.save_button
+        hit = None
+        assert _copy(win)
+        assert calls.pop() == (other, other.copy_button)
+        hit = target.graph
+        target.set_sensitive(False)
+        assert not _copy(win)
+        target.set_sensitive(True)
+    device._balance_spin.grab_focus()
+    device._balance_spin.select_region(0, -1)
+    assert not _copy(win)
+    assert not calls
+    assert (device.get_bands(), taste.get_bands(), win._history.peek(False)) == before
+
+
+def test_main_copy_works_with_just_one_graph_and_leaves_default_clean(win, monkeypatch):
+    win._load_profile(gui.CLEAN_ID)
+    win.device_card.set_expanded(True)
+    win.taste_card.set_expanded(True)
+    win.present()
+    _until(win.view.graph.get_mapped)
+    assert not win.taste_view.tools.get_mapped()  # no active layer
+    monkeypatch.setattr(win, "_under_pointer", lambda: None)
+    win.bypass_row.grab_focus()
+    assert _copy(win)
+    for mime in ("image/png", "image/svg+xml"):
+        assert win.get_clipboard().get_formats().contain_mime_type(mime)
+    assert win.current_pid == gui.CLEAN_ID and not win.view.get_bands()
+    assert not win.lookup_action("undo").get_enabled()
+    win.device_card.set_expanded(False)
+    assert not _copy(win)
+    win._on_taste_new()
+    _until(win.taste_view.tools.get_mapped)
+    assert _copy(win)
+    assert win.taste_view.copy_button.get_icon_name() == "object-select-symbolic"
+    win.taste_card.set_expanded(False)
+    assert not _copy(win)
+    _until(lambda: not win.taste_view.tools.get_mapped())
+
+
+def test_repeated_copy_restarts_the_same_buttons_feedback():
+    button = Gtk.Button(icon_name="edit-copy-symbolic")
+    graph_clipboard.flash(button, "edit-copy-symbolic")
+    first = button._graph_timer
+    graph_clipboard.flash(button, "edit-copy-symbolic")
+    assert button.get_icon_name() == "object-select-symbolic"
+    context = GLib.MainContext.default()
+    assert context.find_source_by_id(first) is None
+    context.find_source_by_id(button._graph_timer).set_ready_time(0)
+    _until(lambda: button.get_icon_name() == "edit-copy-symbolic")
