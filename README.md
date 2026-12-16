@@ -366,14 +366,28 @@ profile is playing. The **Auto** button above the graph re-fits after you
 add or remove takes later, and the Correction card's header line says how far
 the fit can be trusted and whether it is stale.
 
-### What a take confesses
+### Reading the take plots
 
-A take records more than the response. It confesses the second and third
-harmonic, the total harmonic distortion and the noise the room and the
-chain contributed; they are drawn under the response in the takes list
-and summarised in the panel's header as `THD@1k`. Where a harmonic falls
-outside the sweep the pen stops instead of guessing, and the graph says
-*no harmonic evidence* over that region.
+Use **Take plots** to switch all rows together. The channel's mean
+frequency response stays above the list. Expand a take to adjust its
+view independently.
+
+- **Response** shows the second and third harmonics, total harmonic
+  distortion and noise below the response. The header shows `THD@1k`.
+  Harmonic traces stop where the harmonic falls outside the sweep.
+- **Impulse** places the peak at 0 ms. Choose signed **Amplitude** or
+  magnitude in **dB** relative to the peak. **Full** shows the whole saved
+  impulse response.
+- **Decay** shows each 1/12-octave band's level relative to its own level
+  at 0 ms. These values are independent of any absolute SPL calibration.
+  **Rise** sets how long the leading edge of the analysis window
+  takes to open. A longer rise can make a short impulse look longer.
+  **Time** sets the span. **Depth** (30, 45 or 60 dB) changes only the
+  display scale. The expanded window offers **Map** and **Waterfall**.
+
+Copy or save the graph as SVG or PNG. **Data (CSV)** exports the response
+grid, every original signed sample of the impulse even when zoomed in,
+or all calculated decay slices, including values below the display range.
 
 ### What the rig can still follow
 

@@ -131,6 +131,9 @@ listener, headroom that never lies.
   - Each new take keeps its linear impulse before windowing, its time
     origin, sample rate and sweep settings in the profile and in the
     command-line result. Older takes still fit without an impulse.
+  - Measure shows each take's response, impulse and cumulative spectral
+    decay. An expanded take offers both a decay map and a waterfall.
+    Graphs can be copied or saved as SVG or PNG and the data saved as CSV.
   - When a sweep fails after a new rung was accepted, Measure saves
     the partial map as one undoable edit and reports both steps in a
     dialog. The recording level stays unchanged. Stop cancels the run.
@@ -298,9 +301,8 @@ Check noise, deep nulls and changes of microphone gain there.
 
 ### Measurement time and decay
 
-- Add waterfall and cumulative spectral decay views. Compare decay
-  across driver types after matching level and frequency response,
-  and check how much changes with seating and the measurement rig.
+- Compare decay across driver types after matching level and frequency
+  response. Check how much changes with seating and the measurement rig.
 - Keep the 131072-sample exponential sweep at 48 kHz as the reference.
   Time a complete session, including waits and repeats. Check any
   shorter protocol against the reference for magnitude, distortion,
