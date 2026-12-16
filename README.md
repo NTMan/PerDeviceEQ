@@ -392,9 +392,12 @@ sample on the focused graph, or ten with `Shift`. Click again or press
 `Esc` to release it. The wheel scrolls the page.
 
 An expanded take opens at the same pinned time. You can then move its
-cursor independently. Use the wheel to zoom around the pointer, or use
-the `+` and `-` buttons or keys. Click or drag in the overview strip to
-move the visible interval. The arrow keys pan while the strip has focus.
+cursor independently. Scroll over the graph or **Full impulse** to move
+along the recording. Scroll down for later samples and up for earlier
+ones. Hold `Ctrl` while scrolling to zoom around the pointer on the
+graph. On the overview strip, `Ctrl` + wheel works like the `+` and `-`
+buttons or keys. Click or drag in the strip to move the visible interval.
+The arrow keys pan while the strip has focus.
 Choose a preset under **Range** to reset the interval. With the pin
 released, `Esc` closes the expanded window.
 

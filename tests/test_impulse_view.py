@@ -159,6 +159,24 @@ def test_pin_and_snapshot_survive_redraw_zoom_and_export():
     assert ce.svg_bytes(saved) == img
 
 
+def test_pan_moves_hover_but_keeps_pin_and_width_at_both_ends():
+    cairo = pytest.importorskip("cairo")
+    p = iv.Plot(_block(np.ones(17760), 960), span=1)
+    cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 500, 200))
+    p.draw(None, cr, 500, 200)
+    assert p.set_cursor(260, 100) and p.cursor.ms == 2.
+    assert p.pan(1)
+    assert (p.lo, p.hi) == pytest.approx((.2, 6.2))
+    assert p.index() == 960 + round(3.2 * 48)
+    assert p.click(260, 100)
+    pinned = p.cursor.ms
+    assert p.pan(1000) and (p.lo, p.hi) == (344., 350.)
+    assert not p.pan(1)
+    assert p.pan(-1000) and (p.lo, p.hi) == (-20., -14.)
+    assert not p.pan(-1)
+    assert p.cursor.ms == pinned and p.cursor.locked and p.index() is None
+
+
 def test_repeated_wheel_steps_after_hitting_the_right_edge():
     cairo = pytest.importorskip("cairo")
     p = iv.Plot(_block(np.ones(17760), 960), expanded=True)

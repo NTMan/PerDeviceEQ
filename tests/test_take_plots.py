@@ -221,6 +221,48 @@ def test_impulse_time_is_shared_only_in_the_list(ready):
     assert m.parent.store.get("b") == before
 
 
+def test_expanded_impulse_wheel_pans_and_ctrl_zooms(ready, monkeypatch):
+    import cairo
+
+    m = ready
+    history._record(m, 1, _block())
+    m._take_plots.view.set_active(1)
+    key = ("take", "FL", 1)
+    m._open_big(key)
+    _, area, chart = m._big[key]
+    cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 500, 200))
+    chart.plot.draw(None, cr, 500, 200)
+    assert chart.plot.click(112, 100) and chart.plot.cursor.ms == 0.
+    chart.plot.set_cursor(260, 100)
+
+    def scroll(widget, dy, state=0):
+        wheel = next(c for c in widget.observe_controllers()
+                     if isinstance(c, Gtk.EventControllerScroll))
+        monkeypatch.setattr(wheel, "get_current_event_state",
+                            lambda: Gdk.ModifierType(state))
+        return wheel.emit("scroll", 0., dy)
+
+    for widget in (area, chart.strip):
+        assert scroll(widget, 1)
+        assert chart.controls.interval == pytest.approx((.05, 1.55))
+        assert scroll(widget, -1)
+        assert chart.controls.interval == pytest.approx((-.25, 1.25))
+        assert scroll(widget, -1, Gdk.ModifierType.CONTROL_MASK)
+        # The detail follows the pointer at 0.5 ms, the strip the pin at 0.
+        expected = (.125, .875) if widget == area else (-.125, .625)
+        assert chart.controls.interval == pytest.approx(expected)
+        assert scroll(widget, 1, Gdk.ModifierType.CONTROL_MASK)
+        assert chart.controls.interval == pytest.approx((-.25, 1.25))
+        assert chart.plot.cursor.locked and chart.plot.cursor.ms == 0.
+        assert not scroll(widget, 1, Gdk.ModifierType.ALT_MASK)
+    chart.controls.span.set_selected(impulse_view.FULL)
+    assert scroll(area, 1) and scroll(chart.strip, -1)
+    assert chart.controls.interval is None and chart.plot.span == impulse_view.FULL
+    assert _row(m).plot.span == 0
+    chart.controls.view.set_active(0)
+    assert not scroll(area, 1)
+
+
 def test_impulse_file_chooser_keeps_interval_and_pin(ready, monkeypatch, tmp_path):
     m = ready
     history._record(m, 1, _block(echo_ms=5))

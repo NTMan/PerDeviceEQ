@@ -11,7 +11,7 @@ from . import impulse_view
 def make_strip():
     strip = Gtk.DrawingArea(hexpand=True, focusable=True,
                             height_request=impulse_view.STRIP_HEIGHT,
-                            tooltip_text="Click or drag to move the visible interval")
+                            tooltip_text="Scroll or drag to move. Ctrl+scroll to zoom.")
     strip.update_property([Gtk.AccessibleProperty.LABEL], ["Full impulse"])
     return strip
 
@@ -50,8 +50,8 @@ def _key(controller, key, _code, state, ref):
         step = -step
     plot = canvas.plot
     if controller.get_widget() == canvas.strip:
-        plot.center((plot.lo + plot.hi) / 2 + step * .2 * (plot.hi - plot.lo))
-        canvas.controls.range_changed(plot)
+        if plot.pan(step):
+            canvas.controls.range_changed(plot)
     else:
         plot.step(step)
         canvas.controls.redraw()
@@ -79,12 +79,23 @@ def connect(canvas):
         if chart:
             _zoom(chart, factor)
 
-    def scroll(_ctrl, _dx, dy):
+    def scroll(ctrl, _dx, dy):
         chart = current()
-        if chart and dy and chart.plot.zoom_at_pointer(.5 if dy < 0 else 2):
-            chart.controls.range_changed(chart.plot)
+        if not chart or not dy:
+            return False
+        plot = chart.plot
+        state = ctrl.get_current_event_state() & Gtk.accelerator_get_default_mod_mask()
+        if state == Gdk.ModifierType.CONTROL_MASK:
+            factor = .5 if dy < 0 else 2
+            # The overview has a fixed time axis. Zoom there like the buttons.
+            if ctrl.get_widget() == chart.strip or not plot.zoom_at_pointer(factor):
+                plot.zoom(factor)
+        elif state:
+            return False
+        elif not plot.pan(dy):
             return True
-        return False
+        chart.controls.range_changed(plot)
+        return True
 
     def begin(gesture, x, _y):
         nonlocal start
@@ -114,10 +125,11 @@ def connect(canvas):
 
     canvas.controls.zoom_in.connect("clicked", clicked, .5)
     canvas.controls.zoom_out.connect("clicked", clicked, 2)
-    wheel = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL
-                                         | Gtk.EventControllerScrollFlags.DISCRETE)
-    wheel.connect("scroll", scroll)
-    canvas.area.add_controller(wheel)
+    for widget in (canvas.area, canvas.strip):
+        wheel = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL
+                                              | Gtk.EventControllerScrollFlags.DISCRETE)
+        wheel.connect("scroll", scroll)
+        widget.add_controller(wheel)
     start = 0.
     drag = Gtk.GestureDrag(button=1)
     drag.connect("drag-begin", begin)

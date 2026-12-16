@@ -141,6 +141,17 @@ class Plot:
         width = self.hi - self.lo
         self._window(ms - width / 2, width)
 
+    def pan(self, steps):
+        """Move by a fifth of the visible interval per wheel or arrow step."""
+        if (not steps or (steps < 0 and self.lo <= self.start)
+                or (steps > 0 and self.hi >= self.end)):
+            return False
+        width = self.hi - self.lo
+        self._window(self.lo + steps * width / 5, width)
+        # A stationary pointer reads the new sample. A pin stays at its time.
+        self.set_cursor(*self._pointer)
+        return True
+
     def _limits(self):
         # The rightmost edge of Full is one sample past the recording.
         first = math.ceil(self.lo * self.rate - 1e-8)
