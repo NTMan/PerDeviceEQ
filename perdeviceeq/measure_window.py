@@ -34,7 +34,7 @@ from gi.repository import (Gtk, GLib, Gdk, Gio, GObject, Adw,
 from . import config, measure_build       # noqa: E402
 from . import curve_view as cv                      # noqa: E402
 from . import graph_save, impulse_view, take_plots           # noqa: E402
-from . import graph_clipboard, impulse_navigation
+from . import graph_clipboard, impulse_navigation, take_picker
 from . import pw_backend
 from . import chantabs                               # noqa: E402
 from . import inmeter                                # noqa: E402
@@ -2905,7 +2905,7 @@ class MeasureWindow(Adw.Window):
         folded = (canvas.controls is self._take_plots
                   and not self._page["takes_rev"].get_reveal_child())
         canvas.bind(plot, getattr(rec, "linear_ir", None), session.get("sweep"),
-                    defer=folded)
+                    record=rec, defer=folded)
 
     def _plot_actions(self, subject, canvas=None, *, scope, large=False):
         """Keep the controls out of the graph and reachable by keyboard."""
@@ -2960,6 +2960,10 @@ class MeasureWindow(Adw.Window):
         if isinstance(plot, impulse_view.Plot):
             plot = plot.snapshot()
         parts = self._export_parts(subject)
+        labels = getattr(plot, "labels", None)
+        if labels and len(labels) == 2:
+            parts = (take_picker.short_label(labels[0], 76), "vs",
+                     take_picker.short_label(labels[1], 76))
         if not isinstance(plot, cv.Plot):
             parts += plot.export_parts()
         graph_save.save(parent, plot, "pdeq", parts, ext)
@@ -3059,35 +3063,33 @@ class MeasureWindow(Adw.Window):
         held = self._big.get(subject)
         if held is not None:
             canvas = held[2]
-            if canvas.controls:
-                canvas.controls.follow(self._take_plots)
-                canvas.refresh()
+            canvas.controls.follow(self._take_plots)
+            self._show_detail(held[0], canvas, subject)
             held[0].present()
             return
-        plot = self._big_plot(subject)
-        if plot is None:
-            return
         canvas = take_plots.Canvas(self._decay_worker)
+        canvas.selector = take_picker.Selector(self._refresh_big)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
                       margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
-        if subject[0] == "take":
-            canvas.controls = take_plots.Controls(canvas.refresh, self._take_plots)
-            box.append(canvas.controls.widget)
+        canvas.controls = take_plots.Controls(canvas.refresh, self._take_plots,
+                                             canvas.selector)
+        box.append(canvas.controls.widget)
         box.append(canvas.widget)
-        if canvas.controls:
-            canvas.strip = impulse_navigation.make_strip()
-            box.append(canvas.strip)
+        canvas.strip = impulse_navigation.make_strip()
+        box.append(canvas.strip)
         head = Adw.HeaderBar()
         win = Adw.Window()
-        canvas.actions = self._plot_actions(lambda: subject, canvas, scope=win,
-                                             large=True)
+        selector = canvas.selector
+        canvas.actions = self._plot_actions(lambda: selector.subject, canvas,
+                                           scope=win, large=True)
         head.pack_end(canvas.actions)
-        self._bind_canvas(canvas, subject, plot)
+        if not self._show_detail(win, canvas, subject):
+            win.destroy()
+            return
         self._wire_cursor(canvas)
         view = Adw.ToolbarView()
         view.add_top_bar(head)
         view.set_content(box)
-        win.set_title(self._big_title(subject))
         win.set_default_size(1000, 680)
         app = self.get_application()
         if app is not None:
@@ -3117,18 +3119,31 @@ class MeasureWindow(Adw.Window):
             held[2].cancel()
         return False
 
-    def _refresh_big(self):
-        """After every rebuild the large windows ask again. A
-        subject that has disappeared -- take deleted, channel gone
-        -- closes its window: there is nothing left to show."""
-        for subject, (win, area, canvas) in list(self._big.items()):
-            plot = self._big_plot(subject)
-            if plot is None:
-                win.close()
+    def _show_detail(self, win, canvas, initial=None):
+        selector = canvas.selector
+        if not selector.refresh(self, initial):
+            return False
+        subject = selector.subject
+        plot = self._big_plot(subject)
+        if plot is None:
+            return False
+        # The mean has no time-domain samples. Keep the take menu usable.
+        mean = subject[0] == "face"
+        if mean:
+            canvas.controls.view.set_active(0)
+        canvas.controls.view.set_sensitive(not mean)
+        win.set_title(self._big_title(subject))
+        self._bind_canvas(canvas, subject, plot)
+        return True
+
+    def _refresh_big(self, changed=None):
+        # The original row owns its window. The menus choose the displayed
+        # records independently in each open window, including after Undo.
+        for win, area, canvas in list(self._big.values()):
+            if changed is not None and changed is not canvas.selector:
                 continue
-            self._bind_canvas(canvas, subject, plot)
-            win.set_title(self._big_title(subject))
-            area.queue_draw()
+            if not self._show_detail(win, canvas):
+                win.close()
 
     def _wire_cursor(self, canvas):
         """Resolve the current painter after a refresh or a view switch."""

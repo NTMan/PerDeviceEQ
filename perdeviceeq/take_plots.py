@@ -6,7 +6,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk
 
-from . import decay, decay_view, impulse_view
+from . import decay, decay_view, impulse_view, response_pair
 
 
 RISES = (.25, 1., 2.)
@@ -31,14 +31,14 @@ def _group(labels, initial):
 class Controls:
     """One set of controls for all rows, a private copy for a detail view."""
 
-    def __init__(self, changed, source=None):
+    def __init__(self, changed, source=None, selector=None):
         self.widget = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
                               margin_top=6, margin_bottom=6, margin_start=12,
                               margin_end=12)
         top = Adw.WrapBox(child_spacing=12, line_spacing=6)
         heading = Gtk.Label(label="Take plots", css_classes=["heading"],
                             xalign=0, hexpand=True)
-        top.append(heading)
+        top.append(selector.widget if selector else heading)
         self.view = _group(["Response", "Impulse", "Decay"], 0)
         self.view.update_property([Gtk.AccessibleProperty.LABEL], ["Take plots"])
         self.widget.append(top)
@@ -245,7 +245,8 @@ class Canvas:
     def __init__(self, worker, controls=None):
         self.worker = worker
         self.controls = controls
-        self.strip = None
+        self.strip = self.selector = None
+        self.record = None
         self.area = Gtk.DrawingArea(hexpand=True, vexpand=True)
         self.message = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER,
                                  css_classes=["dim-label"])
@@ -254,10 +255,11 @@ class Canvas:
         self.widget.add_child(self.message)
         self.plot = self.pending = self.data = self.key = None
 
-    def bind(self, response, block=None, sweep=None, *, defer=False):
+    def bind(self, response, block=None, sweep=None, *, record=None, defer=False):
         if self.controls:
             self.controls._charts.add(self)
         self.response, self.block, self.sweep = response, block, sweep
+        self.record = record
         if not defer:
             self.refresh()
 
@@ -299,17 +301,33 @@ class Canvas:
         }[mode]])
         if mode != "decay":
             self.cancel()
+        if self.selector:
+            self.selector.pair.set_visible(self.record is not None and mode != "decay")
+        other = self.selector.second if self.selector else None
         if mode == "response":
-            self._show(self.response)
+            if other is None:
+                self._show(self.response)
+            else:
+                try:
+                    self._show(response_pair.Plot(self.record, other, self.selector.labels))
+                except (TypeError, ValueError, OverflowError):
+                    self._show(None, "Cannot compare these frequency responses")
         elif not isinstance(self.block, dict):
             self.cancel()
             self._show(None, "No impulse recorded for this take")
         elif mode == "impulse":
+            comparison = None
+            if other is not None:
+                if not other.linear_ir:
+                    self._show(None, "No impulse recorded for the comparison take")
+                    return
+                comparison = other.linear_ir, self.selector.labels
             try:
                 self._show(impulse_view.Plot(
                     self.block, controls.span.get_selected(),
                     bool(controls.scale.get_active()), cursor=controls.cursor,
-                    interval=controls.interval, expanded=self.strip is not None))
+                    interval=controls.interval, expanded=self.strip is not None,
+                    comparison=comparison))
             except ValueError as exc:
                 self._show(None, f"Impulse unavailable · {exc}")
         else:

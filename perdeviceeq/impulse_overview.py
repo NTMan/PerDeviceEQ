@@ -37,7 +37,8 @@ class Overview:
         fraction = min(1., max(0., (x - cv.ML) / trace_width(w)))
         return self.lo + fraction * (self.hi - self.lo)
 
-    def draw(self, cr, w, h, lo, hi, mark=None, last=None):
+    def draw(self, cr, w, h, lo, hi, mark=None, last=None, *,
+             paired=False, other_last=None):
         left, top = cv.ML, 24
         width, height = trace_width(w), max(1, h - top - cv.MB)
         right, bottom = left + width, top + height
@@ -58,7 +59,7 @@ class Overview:
         cr.set_font_size(11 if w >= 800 else 9)
         lo, hi = max(lo, self.lo), min(hi, self.hi)
         if w >= 240:
-            label("Full impulse", 2, 14)
+            label("Full impulse · A" if paired else "Full impulse", 2, 14)
         label("%.3f … %.3f ms" % (lo, hi), right, 14, 1.)
         cr.set_source_rgba(.5, .5, .5, .10)
         cr.rectangle(left, top, width, height)
@@ -95,16 +96,20 @@ class Overview:
         cr.set_line_width(1.8)
         cr.stroke()
         if mark is not None and self.lo <= mark < self.hi:
-            cr.set_source_rgb(.9, .43, .08)
+            cr.set_source_rgb(*(C_LAST if paired else cv.C_COMPARE[:3]))
             cr.move_to(x_of(mark), top)
             cr.line_to(x_of(mark), bottom)
             cr.stroke()
-        if last is not None:
-            # Keep the pin and the threshold visible even at the same time.
-            x = x_of(last)
-            cr.set_source_rgb(*C_LAST)
-            cr.move_to(x - 5, top)
-            cr.line_to(x + 5, top)
-            cr.line_to(x, top + 8)
+        # Opposite edges keep both markers visible at coincident times.
+        markers = ((last, top, 8, cv.C_RESPONSE[:3] if paired else C_LAST),
+                   (other_last, bottom, -8, cv.C_COMPARE[:3]))
+        for time, edge, offset, color in markers:
+            if time is None or not self.lo <= time < self.hi:
+                continue
+            x = x_of(time)
+            cr.set_source_rgb(*color)
+            cr.move_to(x - 5, edge)
+            cr.line_to(x + 5, edge)
+            cr.line_to(x, edge + offset)
             cr.fill()
         cr.restore()

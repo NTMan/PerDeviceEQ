@@ -44,6 +44,8 @@ CROSS_DASH = (3.0, 3.0)                 # the crosshair is dashed
 NEAR_PX = 14.0                          # how close counts as ON a line
 
 C_RESPONSE = (0.22, 0.52, 0.90, 1.00)
+C_COMPARE = (0.90, 0.43, 0.08, 1.00)
+COMPARE_DASH = (7., 4.)
 C_GHOST = (0.45, 0.45, 0.45, 0.90)
 C_BAD = (0.87, 0.23, 0.23, 1.00)
 C_H2 = (0.76, 0.13, 0.13, 0.85)
@@ -67,6 +69,41 @@ def show_text(cr, text):
         cr.fill()
     else:
         cr.show_text(text)
+
+
+def label_font(cr, name):
+    """Cairo's toy text API has no glyph fallback for user profile names."""
+    if name.isascii():
+        return
+    original = cr.get_font_face()
+    for family in (None, "Noto Sans", "DejaVu Sans", "Noto Sans CJK SC"):
+        if family:
+            cr.select_font_face(family)
+        glyphs = cr.get_scaled_font().text_to_glyphs(0, 0, name, False)
+        if all(glyph[0] for glyph in glyphs):
+            return
+    cr.set_font_face(original)
+
+
+def fit_label(cr, name, width):
+    """Keep the start of the profile name and the channel/take at the end."""
+    if cr.text_extents(name).x_advance <= width:
+        return name
+    best = ""
+    lo, hi = 0, len(name) - 1
+    while lo <= hi:
+        keep = (lo + hi) // 2
+        text = name[:keep // 2] + "..." + name[len(name) - (keep + 1) // 2:]
+        if cr.text_extents(text).x_advance <= width:
+            best, lo = text, keep + 1
+        else:
+            hi = keep - 1
+    return best
+
+
+def csv_label(name):
+    """Prevent a profile name from becoming a formula in a spreadsheet."""
+    return "'" + name if name.lstrip().startswith(("=", "+", "-", "@")) else name
 
 
 def stride_idx(n, cap=240):

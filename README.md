@@ -388,6 +388,18 @@ Expand a take to adjust its view independently.
   **Time** sets the span. **Depth** (30, 45 or 60 dB) changes only the
   display scale. The expanded window offers **Map** and **Waterfall**.
 
+In an expanded window choose a channel and take from the first menu.
+**Compare** adds a second take from this or another saved profile without
+switching playback. Each window keeps its own selection. **Mean** shows
+the channel's mean response alone.
+
+The solid line is the first take, the dashed line the second. **Response**
+compares the recorded fundamentals without EQ, microphone calibration or
+level matching. A change in gain can shift a whole curve. **Impulse**
+aligns the peaks and scales each take by its own absolute peak, preserving
+polarity. **Last above** uses the same threshold for both. CSV keeps
+the original sample grids and labels each series A or B.
+
 In **Impulse**, point at one take to read the same time from the peak
 across the list. Each row shows its nearest sample if the recording
 covers that time. Click to pin the cursor. The arrow keys move it by one

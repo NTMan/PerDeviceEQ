@@ -1,4 +1,4 @@
-"""Time-domain view of one saved take, independent of GTK and of the fit."""
+"""Time-domain view of saved takes, independent of GTK and of the fit."""
 import contextlib
 from copy import copy
 import csv
@@ -65,7 +65,7 @@ class Plot:
     """Zero is the recorded origin. Only the vertical scale is normalised."""
 
     def __init__(self, block, span=0, log=False, *, cursor=None,
-                 interval=None, expanded=False):
+                 interval=None, expanded=False, comparison=None):
         samples = mc.linear_ir_samples(block)
         if samples is None:
             raise ValueError("missing or unreadable linear impulse")
@@ -98,6 +98,14 @@ class Plot:
         rel = samples.astype(float) / self.peak
         self.values = (20 * np.log10(np.maximum(np.abs(rel), 1e-5))
                        if log else 100 * rel)
+        # A owns the viewport. B shares only the time under the pointer,
+        # keeping its own recorded origin, sample clock and signed values.
+        self.other = self.labels = None
+        if comparison is not None:
+            partner, labels = comparison
+            self.labels = tuple(labels)
+            self.other = Plot(partner, FULL, log, cursor=self.cursor)
+        self._top = _TOP + (18 if self.other else 0)
 
     def _sample(self, i):
         raw = float(self.samples[i])
@@ -113,6 +121,8 @@ class Plot:
         """
         if percent == self.threshold:
             return
+        if self.other:
+            self.other.set_threshold(percent)
         self.threshold, self.last_index = percent, None
         if percent is not None:
             tail = np.abs(self.samples[self.zero:].astype(float)) / self.peak
@@ -136,8 +146,17 @@ class Plot:
         """All samples, regardless of zoom. Digital zero has no finite dB."""
         out = io.StringIO()
         writer = csv.writer(out, lineterminator="\n")
-        writer.writerow(("sample_from_peak", "time_ms", "raw", "pct",
-                         "db_peak"))
+        columns = ("sample_from_peak", "time_ms", "raw", "pct", "db_peak")
+        if self.other:
+            # One record per actual sample. Aligning by row would suggest
+            # the same instant even on two different sample clocks.
+            writer.writerow(("series", "label", "sample_rate_hz", *columns))
+            for key, name, plot in zip("AB", self.labels, (self, self.other)):
+                name = cv.csv_label(name)
+                writer.writerows((key, name, plot.fs, *plot._sample(i))
+                                 for i in range(len(plot.samples)))
+            return out.getvalue().encode("utf-8")
+        writer.writerow(columns)
         writer.writerows(self._sample(i) for i in range(len(self.samples)))
         return out.getvalue().encode("ascii")
 
@@ -214,7 +233,7 @@ class Plot:
             return None
         w, h = self._size
         width = trace_width(w)
-        if cv.ML <= x <= cv.ML + width and _TOP <= y <= h - cv.MB:
+        if cv.ML <= x <= cv.ML + width and self._top <= y <= h - cv.MB:
             f = (x - cv.ML) / width
             return self.lo + f * (self.hi - self.lo)
         return None
@@ -254,6 +273,9 @@ class Plot:
         """The file chooser may outlive this view. Share the immutable data."""
         plot = copy(self)
         plot.cursor = copy(self.cursor)
+        if self.other:
+            plot.other = copy(self.other)
+            plot.other.cursor = plot.cursor
         return plot
 
     @contextlib.contextmanager
@@ -266,9 +288,12 @@ class Plot:
 
     def draw_strip(self, _area, cr, w, h):
         mark = self.cursor.ms if self.cursor.locked else None
-        self.overview.draw(cr, w, h, self.lo, self.hi, mark, self.last_ms)
+        self.overview.draw(cr, w, h, self.lo, self.hi, mark, self.last_ms,
+                           paired=self.other is not None,
+                           other_last=self.other.last_ms if self.other else None)
 
-    def _draw_threshold(self, cr, left, right, bottom, origin, scale, y_of):
+    def _draw_threshold(self, cr, left, right, bottom, origin, scale, y_of,
+                        trace, color):
         """Draw guides in display units and mark the original signed sample."""
         pct = self.threshold
         levels = (20 * math.log10(pct / 100),) if self.log else (-pct, pct)
@@ -276,28 +301,29 @@ class Plot:
         cr.set_source_rgba(*C_LAST, .7)
         cr.set_dash((5, 4))
         cr.set_line_width(1)
-        for level in levels:
-            y = y_of(level)
-            if _TOP <= y <= bottom:
-                cr.move_to(left, y)
-                cr.line_to(right, y)
-                cr.stroke()
-        t = self.last_ms
+        if trace is self:
+            for level in levels:
+                y = y_of(level)
+                if self._top <= y <= bottom:
+                    cr.move_to(left, y)
+                    cr.line_to(right, y)
+                    cr.stroke()
+        t = trace.last_ms
         if t is not None and self.lo <= t <= self.hi:
             x = origin + t * scale
-            y = y_of(self.values[self.last_index])
-            cr.set_source_rgb(*C_LAST)
+            y = y_of(trace.values[trace.last_index])
+            cr.set_source_rgb(*color)
             cr.set_line_width(1.5)
-            cr.move_to(x, _TOP)
+            cr.move_to(x, self._top)
             cr.line_to(x, bottom)
             cr.stroke()
             cr.set_dash(())
-            if _TOP <= y <= bottom:
+            if self._top <= y <= bottom:
                 cr.arc(x, y, 5, 0, math.tau)
                 cr.stroke()
             else:
                 # The actual sample can be far beyond the selected Y range.
-                edge, offset = (_TOP, 8) if y < _TOP else (bottom, -8)
+                edge, offset = (self._top, 8) if y < self._top else (bottom, -8)
                 cr.move_to(x, edge)
                 cr.line_to(x - 5, edge + offset)
                 cr.line_to(x + 5, edge + offset)
@@ -319,7 +345,7 @@ class Plot:
             self.draw_strip(None, cr, w, STRIP_HEIGHT)
             cr.restore()
             h -= STRIP_HEIGHT + 6
-        left, top = cv.ML, _TOP
+        left, top = cv.ML, self._top
         width, height = trace_width(w), max(1, h - top - cv.MB)
         bottom = top + height
         scale = width / (self.hi - self.lo)
@@ -369,56 +395,106 @@ class Plot:
                 unit = "%" if v == self.amplitude or self.amplitude >= 1 else ""
             label("%g%s" % (v, unit), left - 5, y + 3, 1.)
 
-        start = max(0, self.zero + math.floor(self.lo * self.rate))
-        stop = min(len(self.samples),
-                   self.zero + math.ceil(self.hi * self.rate) + 1)
-        indices = start + _envelope(self.values[start:stop], width)
-        xs = origin + (indices - self.zero) * (scale / self.rate)
-        ys = y_of(self.values[indices])
+        traces = [(self, cv.C_RESPONSE)]
+        if self.other:
+            traces.append((self.other, cv.C_COMPARE))
         cr.save()
         cr.rectangle(left - 1, top, width + 2, height)
         cr.clip()
-        cr.set_source_rgba(*cv.C_RESPONSE)
+        for trace, color in traces:
+            self._trace(cr, trace, color, origin, scale, y_of, width)
+        cr.restore()
+
+        # Keep each readout above the graph, including both last samples
+        # when the cursor is pinned or a marker lies outside the viewport.
+        visible = self.index() is not None and (self.cursor.locked or not self._exporting)
+        for row, (trace, color) in enumerate(traces):
+            last_color = color[:3] if self.other else C_LAST
+            baseline = 14 + 18 * row
+            room, start = w, 2
+            cr.save()
+            cr.rectangle(left - 1, top, width + 2, height)
+            cr.clip()
+            last = None
+            if self.threshold is not None:
+                last = self._draw_threshold(cr, left, left + width, bottom,
+                                            origin, scale, y_of, trace, last_color)
+                room -= cr.text_extents(last).x_advance + 30
+            if self.other:
+                start = min(.43 * w, room * .55)
+                room -= start
+            unit = "dB re peak" if self.log else "% of peak"
+            info = "%g kHz  ·  %s" % (trace.rate, unit)
+            if visible:
+                i = trace.index()
+                if i is None:
+                    info = "Outside recording"
+                else:
+                    x = origin + (i - trace.zero) * scale / trace.rate
+                    cr.set_source_rgba(*color)
+                    cr.set_line_width(1.6 if scale >= trace.rate else 1.)
+                    info = self._mark(cr, trace, i, x, y_of(trace.values[i]), room, bottom)
+            cr.restore()
+            if self.other:
+                cr.save()
+                cr.set_source_rgba(*color)
+                cr.set_line_width(2)
+                if row:
+                    cr.set_dash(cv.COMPARE_DASH)
+                cr.move_to(2, baseline - 4)
+                cr.line_to(31, baseline - 4)
+                cr.stroke()
+                name = "AB"[row] + "   " + self.labels[row]
+                cv.label_font(cr, name)
+                label(cv.fit_label(cr, name, start - cv.ML - 9), cv.ML, baseline)
+                cr.restore()
+                info = cv.fit_label(cr, info, room)
+            label(info, start, baseline)
+            if last and cr.text_extents(info).x_advance <= room:
+                label(last, left + width, baseline, 1., last_color)
+        cr.restore()
+
+    def _trace(self, cr, trace, color, origin, scale, y_of, width):
+        # Clip each recording separately. No zero padding or resampling.
+        start = max(0, trace.zero + math.floor(self.lo * trace.rate))
+        stop = min(len(trace.samples), trace.zero + math.ceil(self.hi * trace.rate) + 1)
+        if start >= stop:
+            return
+        indices = start + _envelope(trace.values[start:stop], width)
+        xs = origin + (indices - trace.zero) * (scale / trace.rate)
+        ys = y_of(trace.values[indices])
+        cr.save()
+        cr.set_source_rgba(*color)
         cr.set_line_width(1.6 if len(xs) <= width else 1.)
+        if trace is self.other:
+            cr.set_dash(cv.COMPARE_DASH)
         for x, y in zip(xs, ys):
             cr.line_to(x, y)
         cr.stroke()
-        if scale / self.rate > 8 or len(xs) == 1:
+        if scale / trace.rate > 8 or len(xs) == 1:
             for x, y in zip(xs, ys):
                 cr.arc(x, y, 1.9, 0, math.tau)
                 cr.fill()
-
-        # Leave the trace uncovered, including the peak at the pointer.
-        info = "%g kHz  ·  %s" % (self.rate, "dB re peak" if self.log
-                                   else "% of peak")
-        last, room = None, w
-        if self.threshold is not None:
-            last = self._draw_threshold(cr, left, left + width, bottom,
-                                        origin, scale, y_of)
-            room -= cr.text_extents(last).x_advance + 30
-        i = self.index()
-        if i is not None and (self.cursor.locked or not self._exporting):
-            x = origin + (i - self.zero) * scale / self.rate
-            info = self._mark(cr, i, x, y_of(self.values[i]), room, bottom)
-        cr.restore()
-        label(info, 2, 14)
-        if last and cr.text_extents(info).x_advance <= room:
-            label(last, left + width, 14, 1., C_LAST)
         cr.restore()
 
-    def _mark(self, cr, i, x, y, w, bottom):
-        if self.cursor.locked:
-            cr.set_source_rgb(.9, .43, .08)
-        else:
-            cr.set_dash(cv.CROSS_DASH)
-        cr.move_to(x, _TOP)
-        cr.line_to(x, bottom)
-        cr.stroke()
+    def _mark(self, cr, trace, i, x, y, w, bottom):
+        if trace is self:
+            if self.cursor.locked:
+                cr.set_source_rgb(*(C_LAST if self.other else cv.C_COMPARE[:3]))
+            else:
+                cr.set_dash(cv.CROSS_DASH)
+            cr.move_to(x, self._top)
+            cr.line_to(x, bottom)
+            cr.stroke()
+            if self.other:
+                cr.set_source_rgba(*cv.C_RESPONSE)
         cr.arc(x, y, 3.5, 0, math.tau)
         cr.fill()
-        offset, t, raw, pct, db = self._sample(i)
+        offset, t, raw, pct, db = trace._sample(i)
         fields = ["%.3f ms" % t, "%+.3g%%" % pct,
                   "%.1f dB" % db if db is not None else "−∞ dB"]
+        if self.other and w < 185:
+            return fields[0] + "  " + fields[2 if self.log else 1]
         if self.cursor.locked:
             fields.insert(0, "Pinned")
         if w >= 470:
