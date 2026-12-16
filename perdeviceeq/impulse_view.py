@@ -10,11 +10,13 @@ import numpy as np
 
 from . import curve_view as cv
 from . import measure_core as mc
+from .impulse_overview import Overview
 
 
 _SPANS = ((-.25, 1.25), (-1., 5.), (-5., 25.))
 FULL = len(_SPANS)
 CUSTOM = FULL + 1
+STRIP_HEIGHT = 110
 _TOP = 24
 
 
@@ -62,7 +64,8 @@ def _ticks(lo, hi, width, intervals):
 class Plot:
     """Zero is the recorded origin. Only the vertical scale is normalised."""
 
-    def __init__(self, block, span=0, log=False, *, cursor=None, interval=None):
+    def __init__(self, block, span=0, log=False, *, cursor=None,
+                 interval=None, expanded=False):
         samples = mc.linear_ir_samples(block)
         if samples is None:
             raise ValueError("missing or unreadable linear impulse")
@@ -72,6 +75,7 @@ class Plot:
         self.samples = samples
         self.fs, self.zero = block["fs"], block["zero"]
         self.span, self.log = span, log
+        self.overview = Overview(samples, self.zero, self.fs) if expanded else None
         self.cursor = cursor or Cursor()
         self._size = self.pointer = None
         self._exporting = False
@@ -202,9 +206,21 @@ class Plot:
         finally:
             self._exporting = previous
 
+    def draw_strip(self, _area, cr, w, h):
+        mark = self.cursor.ms if self.cursor.locked else None
+        self.overview.draw(cr, w, h, self.lo, self.hi, mark)
+
     def draw(self, _area, cr, w, h, *_):
         if not self._exporting:
             self._size = w, h
+        elif self.overview and h >= 2 * STRIP_HEIGHT:
+            # GTK gives the strip its own input surface. Pictures include
+            # both views with the same horizontal margins.
+            cr.save()
+            cr.translate(0, h - STRIP_HEIGHT)
+            self.draw_strip(None, cr, w, STRIP_HEIGHT)
+            cr.restore()
+            h -= STRIP_HEIGHT + 6
         left, top = cv.ML, _TOP
         width, height = max(1, w - left - 18), max(1, h - top - cv.MB)
         bottom = top + height
