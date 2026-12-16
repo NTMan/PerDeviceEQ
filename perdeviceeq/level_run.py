@@ -1358,7 +1358,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                  on_step=None,
                  stop_peak_dbfs=AUTO_PEAK_CEIL, step_db=MAP_STEP_DB,
                  max_rungs=None, have=None, gain_of=None,
-                 limit=None, set_gain=None, raw_path=None):
+                 limit=None, set_gain=None, raw_path=None, on_overlap_failure=None):
     """Climb from the level the search settled at, keeping what each
     rung bought -- the map of where this rig stops answering.
 
@@ -1389,6 +1389,8 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
     the gain the capture column stood at (sweep_record). With a limit,
     set_gain(cubic) can switch an analogue input and confirm readback
     before returning. Its owner restores the original gain on every exit.
+    on_overlap_failure(reason) explains a rejected gain check to the
+    caller. Only the verified rung and its stop code go into the map.
     """
     sweep = sweep or mc.default_sweep()
     freqs = mc.log_grid() if freqs is None else freqs
@@ -1448,27 +1450,43 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
 
     def match_range(row, peak, at, lower):
         nonlocal offset
+
+        def reject(reason):
+            if on_overlap_failure is not None:
+                on_overlap_failure(f"Could not verify {lower:.0%} microphone gain. {reason}")
+            return None
+
         limit.check(at)
         try:
             set_gain(lower)
-        except MeasureError:
+        except MeasureError as exc:
             # No overlap was played. End on the last verified rung;
             # the owner still restores and checks the original input.
-            return None
+            return reject(str(exc))
         limit.check(at)
         if on_level is not None:
             on_level(at, "overlap")
         try:
             _, new_peak, clipped, new = play_at(at, "overlap")
-        except _NoSweepRise:
-            return None
-        if (clipped or new.snr_db is None or not np.isfinite(new.snr_db)
-                or new.snr_db < mc.SNR_WARN_DB or new_peak >= peak - MAP_TOP_STEP_DB):
-            return None
+        except _NoSweepRise as exc:
+            return reject(str(exc))
+        if clipped:
+            return reject("The repeat clipped.")
+        if new.snr_db is None or not np.isfinite(new.snr_db):
+            return reject("The repeat had no usable SNR reading.")
+        if new.snr_db < mc.SNR_WARN_DB:
+            snr = f"{new.snr_db:.1f} dB," if round(new.snr_db, 1) < mc.SNR_WARN_DB else "just"
+            return reject(f"The repeat's SNR was {snr} below the {mc.SNR_WARN_DB:g} dB minimum.")
+        if new_peak >= peak - MAP_TOP_STEP_DB:
+            return reject(f"The peak must drop by more than {MAP_TOP_STEP_DB:g} dB "
+                          f"({peak:.2f} to {new_peak:.2f} dBFS).")
         new_row = sweep_record(at, new_peak, new, gain_of())
         measured = _overlap_offset(row, new_row, freqs, scatter)
-        if measured is None or measured < offset + MAP_TOP_STEP_DB:
-            return None
+        if measured is None:
+            return reject("The responses at the two gains could not be matched reliably.")
+        if measured < offset + MAP_TOP_STEP_DB:
+            return reject(f"The response must drop by at least {MAP_TOP_STEP_DB:g} dB "
+                          f"(measured {measured - offset:.2f} dB).")
         offset = measured
         # The peak predictor works in raw ADC units. Its old samples
         # belong to the previous input range.

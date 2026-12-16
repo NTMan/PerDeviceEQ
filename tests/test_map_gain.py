@@ -102,6 +102,31 @@ def test_failed_overlap_keeps_only_the_old_range(monkeypatch, fault):
     assert rig.levels[-1][0] == rig.levels[-2][0]
 
 
+@pytest.mark.parametrize("snr, reason", [(36.596, "36.6 dB"), (39.999, "just below"),
+                                         (None, "no usable SNR"),
+                                         (np.nan, "no usable SNR")])
+def test_overlap_snr_rejection_explains_the_stop_without_changing_the_map(
+        monkeypatch, snr, reason):
+    rig = Rig(monkeypatch)
+    failures = []
+
+    def record(*args):
+        result = rig.record(*args)
+        if rig.gain < .1:
+            result[-1].snr_db = snr
+        return result
+
+    monkeypatch.setattr(lr, "_play_rung", record)
+    rows = rig.walk(on_overlap_failure=failures.append)
+    assert len(failures) == 1 and reason in failures[0]
+    assert f"{rig.gain:.0%} microphone gain" in failures[0]
+    if snr is not None and np.isfinite(snr):
+        assert f"{lr.mc.SNR_WARN_DB:g} dB" in failures[0]
+    assert lr.map_state(rows) == (True, "overlap")
+    assert len(rig.levels) == len(rows) + 2
+    assert rows[-1]["capture_gain"][0] == .1 and "overlap_failure" not in rows[-1]
+
+
 def test_interrupted_overlap_keeps_the_verified_reading_only(monkeypatch):
     rig = Rig(monkeypatch)
 
@@ -214,20 +239,24 @@ def test_rebuild_after_a_range_pair_uses_only_its_lower_gain(monkeypatch, old_ma
 
 def test_stop_after_gain_write_never_starts_the_overlap(monkeypatch):
     rig = Rig(monkeypatch)
+    failures = []
     def cancel(value):
         rig.stopped = True
     rig.set_gain = cancel
     with pytest.raises(sweep_io.MeasureCancelled):
-        rig.walk()
+        rig.walk(on_overlap_failure=failures.append)
+    assert not failures
     assert len(set(rig.levels[1:])) == len(rig.levels) - 1
 
 
 def test_unconfirmed_write_keeps_the_last_rung_without_playing_a_probe(monkeypatch):
     rig = Rig(monkeypatch)
+    failures = []
     def failed(value):
         raise sweep_io.MeasureError("gain readback failed")
     rig.set_gain = failed
-    rows = rig.walk()
+    rows = rig.walk(on_overlap_failure=failures.append)
+    assert len(failures) == 1 and "gain readback failed" in failures[0]
     assert rows[-1]["stopped_by"] == "overlap"
     assert len(rig.levels) == len(rows) + 1
     assert all(g == .1 for _, g in rig.levels)

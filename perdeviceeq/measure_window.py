@@ -156,6 +156,19 @@ def _interrupted_map_report(target, probes, rows, interruption):
             "selected. Otherwise, select the last saved step to continue.")
 
 
+def _overlap_map_report(target, probes, rows, level, reason):
+    last = _walk_step(probes, rows)
+    top = rows[-1]["level"]
+    working = (f"Recording level {round(100 * level)}%" if level is not None
+               else "Recording level unchanged")
+    return (f"{target}: {working} · map to {top:.2%}",
+            f"{target} stopped at the gain check on step {last}.\n"
+            f"{reason}\n\nSaved through step {last} ({top:.2%} output). "
+            f"{working}.\n\nIf the earpiece and microphone stayed in place, "
+            "select the last saved step to retry. Otherwise, start over "
+            "with no row selected.")
+
+
 def _walk_callbacks(about_to, raw_path, first=0):
     """Use the step announced before capture for both the header and the WAV.
 
@@ -398,7 +411,7 @@ class MeasureWindow(Adw.Window):
         # job clears it as it starts. Born here because a reader must
         # never depend on some other job having run first.
         self._stop_asked = False
-        # WHY THE MAP WALK PRODUCED NOTHING, in the walk's own words.
+        # Why a seating or gain check stopped the walk.
         # It is two frames below the worker that reports, and a
         # refusal there is the one thing the hand has to be told, so
         # it is left here rather than threaded back through a return
@@ -5945,6 +5958,9 @@ class MeasureWindow(Adw.Window):
             changed = True  # a write may land even if readback fails
             self._assert_capture_gain(value)
 
+        def overlap_failed(reason):
+            self._walk_why = reason
+
         # headroom_map numbers only the new rungs. The canvas counts
         # search probes and kept rungs too. Repeats have named phases.
         probes = getattr(self, "_walk_probes", None) or []
@@ -5965,6 +5981,7 @@ class MeasureWindow(Adw.Window):
                 on_step=lambda rows: GLib.idle_add(self._map_live, rows),
                 have=have, limit=self._run_limit, raw_path=capture,
                 set_gain=set_gain if initial else None,
+                on_overlap_failure=overlap_failed,
                 should_stop=lambda: self._stop_asked,
                 gain_of=lambda: self._run_gain(col))
         except level_run.SeatingChanged as e:
@@ -6143,7 +6160,9 @@ class MeasureWindow(Adw.Window):
                 # can refuse while the level stands, and it can be the
                 # whole reason there is no level at all
                 result["word"] = said
-                if self._walk_why:
+                if self._walk_why and result["rungs"]:
+                    result["overlap_failure"] = self._walk_why
+                elif self._walk_why and not self._stop_asked:
                     result["word"] = "%s  (%s)" % (said, self._walk_why)
                     result["notice"] = (
                         "%s level map unchanged.\n\n%s\n\n"
@@ -6196,6 +6215,10 @@ class MeasureWindow(Adw.Window):
                         result["word"], notice = _interrupted_map_report(
                             self._run_target, self._walk_probes, result["rungs"],
                             result["interruption"])
+                    elif result.get("overlap_failure"):
+                        result["word"], notice = _overlap_map_report(
+                            self._run_target, self._walk_probes, result["rungs"],
+                            result["level"], result["overlap_failure"])
         self._run_source = self._run_cal = self._run_info = None
         self._walk_ch = None
         self._walk_probes = []

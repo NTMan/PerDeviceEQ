@@ -184,6 +184,61 @@ def test_failed_gain_check_shares_its_primary_step_number():
     assert "Saved through step 6" in status and "step 7" not in dialog
 
 
+@pytest.mark.parametrize("outcome", ["saved", "stop", "restore error", "save error"])
+def test_gain_check_notice_follows_restoration_and_save(monkeypatch, outcome):
+    win = _win()
+    win._run_target = "FR"
+    win._run_source = {}
+    win._run_gain_kind = "analog"
+    win._run_gains = [.1]
+    win._run_gain = lambda col: [.1, "hardware"]
+    win._run_limit = object()
+    win._walk_probes = [{"step": 2}]
+    win._hunt_level = lambda: mw.MeasureWindow._walk_map(win, lambda *a: None, .1, [])
+    rows = [{"level": v} for v in (.10, .13, .16, .18, .19, .21, .2214)]
+    rows[-1]["stopped_by"] = "overlap"
+    reason = "SNR 36.6 dB below 40 dB"
+    events, result = [], {}
+
+    def adjust(gain=None, restoring=False):
+        if restoring:
+            events.append("restore")
+            if outcome == "restore error":
+                raise mw.sweep_io.MeasureError(outcome)
+
+    def walk(*args, set_gain, on_overlap_failure, **kwargs):
+        set_gain(.03)
+        on_overlap_failure(reason)
+        return rows
+
+    def commit(report):
+        assert report["rungs"] == rows
+        if outcome == "save error":
+            raise OSError(outcome)
+        events.append("save")
+
+    monkeypatch.setattr(mw, "GLib", _Idle)
+    monkeypatch.setattr(level_run, "headroom_map", walk)
+    monkeypatch.setattr(level_run, "working_level", lambda *a: (.1629, "FR", "answer"))
+    win._assert_capture_gain = adjust
+    win._measure_done = result.update
+    win._commit_map = commit
+    win._error = events.append
+    mw.MeasureWindow._measure_worker(win)
+    win._stop_asked = outcome == "stop"  # Stop while the GTK callback is queued
+    word = _done(win, result)
+    if outcome == "saved":
+        assert events[:2] == ["restore", "save"] and len(events) == 3
+        assert "16%" in word and "22.14%" in word
+        for part in ("FR", "step 9", "22.14%", "16%", reason, "retry"):
+            assert part in events[2]
+        assert "unchanged" not in events[2] and "interrupted" not in events[2]
+    elif outcome == "stop":
+        assert events == ["restore"]
+    else:
+        assert events == ["restore", f"Measurement failed: {outcome}"]
+
+
 def test_a_run_that_walked_cleanly_says_its_level(monkeypatch):
     win = _win()
     monkeypatch.setattr(mw, "GLib", _Idle)
