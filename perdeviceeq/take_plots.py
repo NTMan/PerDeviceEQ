@@ -32,16 +32,24 @@ class Controls:
                               margin_top=6, margin_bottom=6, margin_start=12,
                               margin_end=12)
         top = Adw.WrapBox(child_spacing=12, line_spacing=6)
-        top.append(Gtk.Label(label="Take plots", css_classes=["heading"],
-                             xalign=0, hexpand=True))
+        heading = Gtk.Label(label="Take plots", css_classes=["heading"],
+                            xalign=0, hexpand=True)
+        top.append(heading)
         self.view = _group(["Response", "Impulse", "Decay"], 0)
-        top.append(self.view)
+        self.view.update_property([Gtk.AccessibleProperty.LABEL], ["Take plots"])
         self.widget.append(top)
 
-        impulse = Adw.WrapBox(child_spacing=12, line_spacing=6)
+        impulse = Adw.WrapBox(child_spacing=12 if source else 6, line_spacing=6)
         self.scale = _group(["Amplitude", "dB"], 0)
         self.scale.set_tooltip_text("Signed amplitude or magnitude relative to the peak")
-        impulse.append(self.scale)
+        # In the list, use the heading's slot for the scale selector.
+        # The view switch stays put and the three selectors fit below it.
+        if source:
+            impulse.append(self.scale)
+        else:
+            self.scale.set_hexpand(True)
+            top.append(self.scale)
+        top.append(self.view)
         self.widget.append(impulse)
         spectral = Adw.WrapBox(child_spacing=12, line_spacing=6)
         self.style = _group(["Map", "Waterfall"], 0) if source else None
@@ -75,7 +83,7 @@ class Controls:
                     callback()
 
         def choice(parent, label, names, index):
-            box = Gtk.Box(spacing=6)
+            box = Gtk.Box(spacing=3 if parent is impulse and not source else 6)
             dropdown = Gtk.DropDown.new_from_strings(names)
             dropdown.set_selected(index)
             dropdown.update_property([Gtk.AccessibleProperty.LABEL], [label])
@@ -85,7 +93,10 @@ class Controls:
             dropdown.connect("notify::selected", notify)
             return dropdown
 
-        self.span = choice(impulse, "Range", ["Peak", "−1 … 5 ms", "−5 … 25 ms", "Full"], 0)
+        self.span = choice(impulse, "Range" if source else "X",
+                           ["Peak", "−1…5 ms", "−5…25 ms", "Full"], 0)
+        self.span.update_property([Gtk.AccessibleProperty.LABEL], ["Time range"])
+        self.span.set_tooltip_text("Time range relative to the impulse peak")
         if source:
             zoom = Gtk.Box(css_classes=["linked"])
             self.zoom_out = Gtk.Button(icon_name="zoom-out-symbolic",
@@ -117,8 +128,14 @@ class Controls:
         self.depth.set_tooltip_text("Display range below each band's level at 0 ms")
         self.rise.set_tooltip_text("Duration of the leading half-Hann window")
 
+        inline_scale = None if source else self.scale
+
         def show_options(group, *_):
-            impulse.set_visible(group.get_active() == 1)
+            show_impulse = group.get_active() == 1
+            if inline_scale:
+                heading.set_visible(not show_impulse)
+                inline_scale.set_visible(show_impulse)
+            impulse.set_visible(show_impulse)
             spectral.set_visible(group.get_active() == 2)
 
         if source:

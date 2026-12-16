@@ -368,16 +368,17 @@ the fit can be trusted and whether it is stale.
 
 ### Reading the take plots
 
-Use **Take plots** to switch all rows together. The channel's mean
-frequency response stays above the list. Expand a take to adjust its
-view independently.
+The view switch above the list changes all take plots together.
+The channel's mean frequency response stays above the list.
+Expand a take to adjust its view independently.
 
 - **Response** shows the second and third harmonics, total harmonic
   distortion and noise below the response. The header shows `THD@1k`.
   Harmonic traces stop where the harmonic falls outside the sweep.
 - **Impulse** places the peak at 0 ms. Choose signed **Amplitude** or
-  magnitude in **dB** relative to the peak. **Full** shows the whole saved
-  impulse response. In **Amplitude**, set **Y** to ±2% to inspect small
+  magnitude in **dB** relative to the peak. Set the time interval with
+  **X** in the list or **Range** in an expanded window. **Full** shows the
+  whole recording. In **Amplitude**, set **Y** to ±2% to inspect small
   oscillations around zero. The cursor still reads the original sample
   even where the peak goes off the graph. Choose ±100% to see it again.
 - **Decay** shows each 1/12-octave band's level relative to its own level
