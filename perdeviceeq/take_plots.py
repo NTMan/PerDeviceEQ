@@ -13,6 +13,10 @@ RISES = (.25, 1., 2.)
 ENDS = (2, 4, 10, 20, 50, 100, 250)
 DEPTHS = (30, 45, 60)
 AMPLITUDES = (100, 50, 20, 10, 5, 3, 2, 1, .5, .2, .1)
+# Four wheel steps from 100 to 50 and from 20 to 10. Repeat the
+# same ratios in each decade and land on the presets in both directions.
+AMPLITUDE_STEPS = tuple(v / divisor for divisor in (1, 10, 100)
+                        for v in (100, 85, 70, 60, 50, 42, 36, 30, 25, 20, 17, 14, 12)) + (.1,)
 THRESHOLDS = (None, 15, 10, 5, 3, 2, 1, .75, .5, .25, .1, .05, .02, .01)
 
 
@@ -67,12 +71,12 @@ class Controls:
         def notify(widget, *_):
             controls = owner()
             if controls and not controls._syncing:
-                if widget in (controls.amplitude, controls.threshold):
-                    # Axis changes keep the time window, pointer and pin.
-                    for chart in controls._charts:
-                        if isinstance(chart.plot, impulse_view.Plot):
-                            controls.apply_axes(chart.plot)
-                    controls.redraw()
+                if widget == controls.amplitude:
+                    controls._select_amplitude(controls._amplitude_limit)
+                    controls._redraw_axes()
+                    return
+                if widget == controls.threshold:
+                    controls._redraw_axes()
                     return
                 if widget == controls.span:
                     controls.clear_interval()
@@ -106,6 +110,7 @@ class Controls:
             zoom.append(self.zoom_out)
             zoom.append(self.zoom_in)
             impulse.append(zoom)
+        self._amplitudes = AMPLITUDES
         self.amplitude = choice(impulse, "Y", [f"±{v:g}%" for v in AMPLITUDES], 0)
         self.amplitude.update_property([Gtk.AccessibleProperty.LABEL],
                                        ["Amplitude range as a percentage of the peak"])
@@ -154,7 +159,8 @@ class Controls:
         self.interval = None
         self.view.set_active(source.view.get_active())
         self.scale.set_active(source.scale.get_active())
-        for dropdown, other in ((self.span, source.span), (self.amplitude, source.amplitude),
+        self._select_amplitude(source._amplitude_limit)
+        for dropdown, other in ((self.span, source.span),
                                 (self.threshold, source.threshold), (self.rise, source.rise),
                                 (self.end, source.end), (self.depth, source.depth)):
             dropdown.set_selected(other.get_selected())
@@ -163,13 +169,39 @@ class Controls:
         self._syncing = False
 
     def apply_axes(self, plot):
-        plot.amplitude = AMPLITUDES[self.amplitude.get_selected()]
+        plot.amplitude = self._amplitude_limit
         plot.set_threshold(THRESHOLDS[self.threshold.get_selected()])
 
+    def _redraw_axes(self):
+        # Axis changes keep the time window, pointer and pin.
+        for chart in self._charts:
+            if isinstance(chart.plot, impulse_view.Plot):
+                self.apply_axes(chart.plot)
+        self.redraw()
+
+    @property
+    def _amplitude_limit(self):
+        return self._amplitudes[self.amplitude.get_selected()]
+
+    def _select_amplitude(self, value):
+        # Keep the Y menu short. Only the current intermediate value
+        # joins the presets, in place between its neighbours.
+        choices = AMPLITUDES
+        if value not in choices:
+            choices = tuple(sorted((*choices, value), reverse=True))
+        syncing, self._syncing = self._syncing, True
+        if self._amplitudes != choices:
+            self._amplitudes = choices
+            model = self.amplitude.get_model()
+            model.splice(0, model.get_n_items(), [f"±{v:g}%" for v in choices])
+        self.amplitude.set_selected(choices.index(value))
+        self._syncing = syncing
+
     def zoom_amplitude(self, dy):
-        index = self.amplitude.get_selected() + (1 if dy < 0 else -1)
-        if 0 <= index < len(AMPLITUDES):
-            self.amplitude.set_selected(index)
+        index = AMPLITUDE_STEPS.index(self._amplitude_limit) + (1 if dy < 0 else -1)
+        if 0 <= index < len(AMPLITUDE_STEPS):
+            self._select_amplitude(AMPLITUDE_STEPS[index])
+            self._redraw_axes()
 
     def clear_interval(self):
         self.interval = None

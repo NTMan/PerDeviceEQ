@@ -165,7 +165,7 @@ def connect(canvas):
             return False
         if ctrl.get_unit() == Gdk.ScrollUnit.SURFACE:
             dy /= 24
-        # Zoom changes a whole preset at a time, even on a touchpad.
+        # Accumulate small deltas until they make a full zoom step.
         if abs(dy) >= 1:
             reset_zoom(ctrl)
         else:

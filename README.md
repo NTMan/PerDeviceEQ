@@ -408,7 +408,10 @@ or **Full impulse** strip focused, press `Home` to place 0 ms at the
 left edge if the interval fits. Each wheel notch moves 1/48 of the
 visible interval. Scroll down for later samples and up for earlier ones.
 
-Use `Ctrl` + wheel on the **Amplitude** graph to adjust **Y**.
+Use `Ctrl` + wheel on the **Amplitude** graph for fine adjustments
+between **Y** presets. Four notches take you from ±100% to ±50%
+through ±85%, ±70% and ±60%. The menu adds only the current
+intermediate value. Pick a preset to jump straight to that scale.
 Hold `Shift` while scrolling to zoom in time around the pointer on
 the graph. On the overview strip, `Shift` + wheel works like the `+`
 and `-` buttons or keys. Click or drag in the strip to move the

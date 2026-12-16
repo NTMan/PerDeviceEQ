@@ -333,7 +333,7 @@ def test_surface_scroll_pans_by_pixels_and_accumulates_zoom(ready, monkeypatch):
     assert wheel.emit("scroll", 0., -12.)
     assert chart.plot.amplitude == 100
     assert wheel.emit("scroll", 0., -12.)
-    assert chart.plot.amplitude == 50 and chart.controls.interval == (0., 1.5)
+    assert chart.plot.amplitude == 85 and chart.controls.interval == (0., 1.5)
 
 
 def test_impulse_file_chooser_keeps_interval_and_pin(ready, monkeypatch, tmp_path):
@@ -363,7 +363,7 @@ def test_impulse_file_chooser_keeps_interval_and_pin(ready, monkeypatch, tmp_pat
 
 
 def test_amplitude_range_follows_rows_then_zooms_independently(ready, monkeypatch):
-    from perdeviceeq.take_plots import AMPLITUDES
+    from perdeviceeq.take_plots import AMPLITUDES, AMPLITUDE_STEPS
 
     m = ready
     history._record(m, 1, _block())
@@ -385,23 +385,54 @@ def test_amplitude_range_follows_rows_then_zooms_independently(ready, monkeypatc
     monkeypatch.setattr(wheel, "get_current_event_state",
                         lambda: Gdk.ModifierType.CONTROL_MASK)
     assert wheel.emit("scroll", 0., -1.)
-    assert chart.plot is plot and plot.amplitude == 1
+    assert chart.plot is plot and plot.amplitude == 1.7
+    assert chart.controls.amplitude.get_selected_item().get_string() == "±1.7%"
     assert plot.index() == 961 and chart.controls.interval == interval
     assert _row(m).plot.amplitude == 2
-    for _ in AMPLITUDES:
-        assert wheel.emit("scroll", 0., -1.)
-    assert plot.amplitude == AMPLITUDES[-1]
     chart.controls.scale.set_active(1)
     assert not chart.controls.amplitude.get_parent().get_visible()
     assert not wheel.emit("scroll", 0., 1.)
     chart.controls.scale.set_active(0)
     assert chart.controls.amplitude.get_parent().get_visible()
+    assert chart.plot.amplitude == 1.7
+    for _ in AMPLITUDE_STEPS:
+        assert wheel.emit("scroll", 0., -1.)
     assert chart.plot.amplitude == AMPLITUDES[-1]
-    for _ in AMPLITUDES:
+    for _ in AMPLITUDE_STEPS:
         assert wheel.emit("scroll", 0., 1.)
     assert chart.plot.amplitude == 100
     assert chart.plot.index() == 961 and chart.controls.interval == interval
     assert m.parent.store.get("b") == before
+
+
+def test_fine_amplitude_steps_keep_the_preset_menu_short(ready):
+    from perdeviceeq.take_plots import AMPLITUDES, AMPLITUDE_STEPS
+
+    chart = _expanded_impulse(ready)
+    c = chart.controls
+    menu = c.amplitude
+    presets = [f"±{v:g}%" for v in AMPLITUDES]
+
+    def labels():
+        return [item.get_string() for item in menu.get_model()]
+
+    for before, after in zip(AMPLITUDE_STEPS, AMPLITUDE_STEPS[1:]):
+        assert 1 < before / after <= 1.25
+        c.zoom_amplitude(-1)
+        assert chart.plot.amplitude == after
+        assert menu.get_selected_item().get_string() == f"±{after:g}%"
+        assert len(labels()) == len(presets) + (after not in AMPLITUDES)
+    for value in reversed(AMPLITUDE_STEPS[:-1]):
+        c.zoom_amplitude(1)
+        assert chart.plot.amplitude == value
+    assert labels() == presets
+    c.zoom_amplitude(-1)
+    assert labels()[:3] == ["±100%", "±85%", "±50%"]
+    menu.set_selected(labels().index("±2%"))
+    assert chart.plot.amplitude == 2 and labels() == presets
+    c.zoom_amplitude(-1)
+    ready._open_big(("take", "FL", 1))
+    assert chart.plot.amplitude == 100 and labels() == presets
 
 
 def test_last_above_follows_each_take_and_survives_view_changes(ready):
