@@ -174,6 +174,7 @@ def test_impulse_time_is_shared_only_in_the_list(ready):
                    for c in first.area.observe_controllers())
     assert not _key(first.area, Gdk.KEY_Right, Gdk.ModifierType.CONTROL_MASK)
     assert not _key(first.area, Gdk.KEY_plus)
+    assert not _key(first.area, Gdk.KEY_Home)
     assert _key(first.area, Gdk.KEY_Right, Gdk.ModifierType.SHIFT_MASK)
     assert first.plot.index() == 960 + 10 and second.plot.index() == 882 + 9
     assert _key(first.area, Gdk.KEY_Left)
@@ -221,17 +222,24 @@ def test_impulse_time_is_shared_only_in_the_list(ready):
     assert m.parent.store.get("b") == before
 
 
-def test_expanded_impulse_wheel_pans_and_shift_zooms_time(ready, monkeypatch):
+def _expanded_impulse(m):
     import cairo
 
-    m = ready
     history._record(m, 1, _block())
     m._take_plots.view.set_active(1)
     key = ("take", "FL", 1)
     m._open_big(key)
-    _, area, chart = m._big[key]
+    win, area, chart = m._big[key]
+    assert win.get_focus() == area
     cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 500, 200))
     chart.plot.draw(None, cr, 500, 200)
+    return chart
+
+
+def test_expanded_impulse_wheel_pans_and_shift_zooms_time(ready, monkeypatch):
+    m = ready
+    chart = _expanded_impulse(m)
+    area = chart.area
     assert chart.plot.click(112, 100) and chart.plot.cursor.ms == 0.
     chart.plot.set_cursor(260, 100)
 
@@ -244,7 +252,7 @@ def test_expanded_impulse_wheel_pans_and_shift_zooms_time(ready, monkeypatch):
 
     for widget in (area, chart.strip):
         assert scroll(widget, 1)
-        assert chart.controls.interval == pytest.approx((.05, 1.55))
+        assert chart.controls.interval == pytest.approx((-.21875, 1.28125))
         assert scroll(widget, -1)
         assert chart.controls.interval == pytest.approx((-.25, 1.25))
         assert scroll(widget, -1, Gdk.ModifierType.SHIFT_MASK)
@@ -255,6 +263,13 @@ def test_expanded_impulse_wheel_pans_and_shift_zooms_time(ready, monkeypatch):
         assert chart.controls.interval == pytest.approx((-.25, 1.25))
         assert chart.plot.cursor.locked and chart.plot.cursor.ms == 0.
         assert not scroll(widget, 1, Gdk.ModifierType.ALT_MASK)
+    for _ in range(8):
+        assert scroll(area, 1)
+    assert chart.controls.interval == (0., 1.5)
+    assert scroll(area, -.5)
+    assert chart.controls.interval == (-.015625, 1.484375)
+    assert _key(chart.strip, Gdk.KEY_Home)
+    assert chart.controls.interval == (0., 1.5)
     assert not scroll(chart.strip, -1, Gdk.ModifierType.CONTROL_MASK)
     assert chart.plot.amplitude == 100
     chart.controls.scale.set_active(1)
@@ -267,6 +282,58 @@ def test_expanded_impulse_wheel_pans_and_shift_zooms_time(ready, monkeypatch):
     assert _row(m).plot.span == 0
     chart.controls.view.set_active(0)
     assert not scroll(area, 1)
+
+
+def test_expanded_impulse_drag_preserves_pin_and_click_toggles_it(ready):
+    m = ready
+    chart = _expanded_impulse(m)
+    area = chart.area
+    drag = next(c for c in area.observe_controllers() if isinstance(c, Gtk.GestureDrag))
+    assert drag.get_button() == 1
+
+    def press():
+        drag.emit("drag-begin", 260., 100.)
+
+    press()
+    assert not chart.plot.cursor.locked
+    drag.emit("drag-end", 1., 0.)
+    assert chart.plot.cursor.locked and chart.plot.cursor.ms == .5
+    press()
+    drag.emit("drag-update", -37., 0.)
+    drag.emit("drag-update", -74., 0.)
+    # Absolute offset from the press, 74 of the trace's 444 pixels.
+    assert chart.controls.interval == (0., 1.5)
+    drag.emit("drag-end", 0., 0.)
+    assert chart.controls.interval == (-.25, 1.25)
+    assert chart.plot.cursor.locked and chart.plot.cursor.ms == .5
+    assert _key(area, Gdk.KEY_Home)
+    assert chart.controls.interval == (0., 1.5)
+    assert chart.plot.cursor.ms == .5
+    press()
+    drag.emit("drag-end", 0., 0.)
+    assert not chart.plot.cursor.locked
+    press()
+    drag.emit("drag-end", 9000., 0.)
+    assert chart.controls.interval == (-20., -18.5)
+    assert not chart.plot.cursor.locked and _row(m).plot.span == 0
+
+
+def test_surface_scroll_pans_by_pixels_and_accumulates_zoom(ready, monkeypatch):
+    chart = _expanded_impulse(ready)
+    wheel = next(c for c in chart.area.observe_controllers()
+                 if isinstance(c, Gtk.EventControllerScroll))
+    monkeypatch.setattr(wheel, "get_unit", lambda: Gdk.ScrollUnit.SURFACE)
+    state = Gdk.ModifierType(0)
+    monkeypatch.setattr(wheel, "get_current_event_state", lambda: state)
+    assert wheel.emit("scroll", 0., 74.)
+    assert chart.controls.interval == (0., 1.5)
+    state = Gdk.ModifierType.CONTROL_MASK
+    assert wheel.emit("scroll", 0., -12.)
+    wheel.emit("scroll-begin")
+    assert wheel.emit("scroll", 0., -12.)
+    assert chart.plot.amplitude == 100
+    assert wheel.emit("scroll", 0., -12.)
+    assert chart.plot.amplitude == 50 and chart.controls.interval == (0., 1.5)
 
 
 def test_impulse_file_chooser_keeps_interval_and_pin(ready, monkeypatch, tmp_path):

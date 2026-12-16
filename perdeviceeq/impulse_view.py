@@ -10,7 +10,7 @@ import numpy as np
 
 from . import curve_view as cv
 from . import measure_core as mc
-from .impulse_overview import C_LAST, Overview
+from .impulse_overview import C_LAST, Overview, trace_width
 
 
 _SPANS = ((-.25, 1.25), (-1., 5.), (-5., 25.))
@@ -164,16 +164,25 @@ class Plot:
         width = self.hi - self.lo
         self._window(ms - width / 2, width)
 
-    def pan(self, steps):
-        """Move by a fifth of the visible interval per wheel or arrow step."""
-        if (not steps or (steps < 0 and self.lo <= self.start)
-                or (steps > 0 and self.hi >= self.end)):
-            return False
+    def pan_to(self, left):
+        """Move the interval without moving a pin or changing its duration."""
         width = self.hi - self.lo
-        self._window(self.lo + steps * width / 5, width)
-        # A stationary pointer reads the new sample. A pin stays at its time.
+        left = max(self.start, min(left, self.end - width))
+        if abs(left - self.lo) < 1e-10:
+            return False
+        self._window(left, width)
         self.set_cursor(*self._pointer)
         return True
+
+    def pan(self, fraction):
+        return self.pan_to(self.lo + fraction * (self.hi - self.lo))
+
+    def drag(self, left, dx):
+        """Drag the trace with the pointer, using the original press as anchor."""
+        if not self._size:
+            return False
+        pixels = trace_width(self._size[0])
+        return self.pan_to(left - dx * (self.hi - self.lo) / pixels)
 
     def _limits(self):
         # The rightmost edge of Full is one sample past the recording.
@@ -200,19 +209,20 @@ class Plot:
         self.cursor.ms = min(last, max(first, offset + delta)) / self.rate
         self.cursor.locked = True
 
-    def _time_at(self, x, y):
+    def time_at(self, x, y):
         if x is None or self._size is None:
             return None
         w, h = self._size
-        if cv.ML <= x <= w - 18 and _TOP <= y <= h - cv.MB:
-            f = (x - cv.ML) / max(1, w - cv.ML - 18)
+        width = trace_width(w)
+        if cv.ML <= x <= cv.ML + width and _TOP <= y <= h - cv.MB:
+            f = (x - cv.ML) / width
             return self.lo + f * (self.hi - self.lo)
         return None
 
     def zoom_at_pointer(self, factor):
         # Re-evaluate the pixel after every wheel step. At the ends of the
         # recording the viewport may have shifted under a stationary mouse.
-        anchor = self._time_at(*self._pointer)
+        anchor = self.time_at(*self._pointer)
         if anchor is None:
             return False
         self.zoom(factor, anchor)
@@ -223,7 +233,7 @@ class Plot:
         self._pointer = x, y
         if self.cursor.locked:
             return False
-        ms = self._time_at(x, y)
+        ms = self.time_at(x, y)
         if ms is not None:
             first, last = self._limits()
             ms = min(last, max(first, round(ms * self.rate))) / self.rate
@@ -233,7 +243,7 @@ class Plot:
         return True
 
     def click(self, x, y):
-        if self._time_at(x, y) is None:
+        if self.time_at(x, y) is None:
             return False
         was_locked = self.cursor.release()
         self.set_cursor(x, y)
@@ -310,7 +320,7 @@ class Plot:
             cr.restore()
             h -= STRIP_HEIGHT + 6
         left, top = cv.ML, _TOP
-        width, height = max(1, w - left - 18), max(1, h - top - cv.MB)
+        width, height = trace_width(w), max(1, h - top - cv.MB)
         bottom = top + height
         scale = width / (self.hi - self.lo)
         origin = left - self.lo * scale

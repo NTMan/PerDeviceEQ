@@ -9,7 +9,8 @@ from . import curve_view as cv
 C_LAST = (.62, .28, .76)
 
 
-def _width(w):
+def trace_width(w):
+    """Keep the overview, detail and pointer on the same horizontal axis."""
     return max(1, int(w) - cv.ML - 18)
 
 
@@ -33,12 +34,12 @@ class Overview:
         self._db = 20 * np.log10(np.maximum(magnitude / magnitude.max(), 1e-5))
 
     def time_at(self, x, w):
-        fraction = min(1., max(0., (x - cv.ML) / _width(w)))
+        fraction = min(1., max(0., (x - cv.ML) / trace_width(w)))
         return self.lo + fraction * (self.hi - self.lo)
 
     def draw(self, cr, w, h, lo, hi, mark=None, last=None):
         left, top = cv.ML, 24
-        width, height = _width(w), max(1, h - top - cv.MB)
+        width, height = trace_width(w), max(1, h - top - cv.MB)
         right, bottom = left + width, top + height
         scale = width / (self.hi - self.lo)
 

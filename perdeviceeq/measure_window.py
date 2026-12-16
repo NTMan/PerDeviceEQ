@@ -3164,6 +3164,8 @@ class MeasureWindow(Adw.Window):
         win.add_controller(keys)
         win.connect("close-request", self._on_big_close, subject)
         self._big[subject] = (win, canvas.area, canvas)
+        if isinstance(canvas.plot, impulse_view.Plot):
+            win.set_focus(canvas.area)
         win.present()
 
     def _on_big_key(self, _c, keyval, _code, _state, win, subject):
@@ -3212,7 +3214,9 @@ class MeasureWindow(Adw.Window):
         def pressed(gesture, _n, x, y):
             current = chart()
             plot = current.plot if current else None
-            if isinstance(plot, impulse_view.Plot) and plot.click(x, y):
+            # Expanded impulses distinguish a click from a pan on release.
+            if (isinstance(plot, impulse_view.Plot) and not current.strip
+                    and plot.click(x, y)):
                 current.area.grab_focus()
                 gesture.set_state(Gtk.EventSequenceState.CLAIMED)
                 current.controls.redraw()

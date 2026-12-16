@@ -401,14 +401,17 @@ the sample. A triangle on **Full impulse** shows its time even when it
 falls outside the view. A later slow wave or noise can also exceed the
 threshold, so this time alone cannot tell you when ringing stops.
 
-An expanded take opens at the same pinned time. You can then move its
-cursor independently. Scroll over the graph or **Full impulse** to move
-along the recording. Scroll down for later samples and up for earlier
-ones. Hold `Shift` while scrolling to zoom in time around the pointer on
-the graph. Use `Ctrl` + wheel on the **Amplitude** graph to adjust **Y**.
-On the overview strip, `Shift` + wheel works like the `+` and `-`
-buttons or keys. Click or drag in the strip to move the visible interval.
-The arrow keys pan while the strip has focus.
+An expanded take opens at the same pinned time. Drag the graph with
+the left mouse button to pan without moving the pin. With the graph
+or **Full impulse** strip focused, press `Home` to place 0 ms at the
+left edge if the interval fits. Each wheel notch moves 1/48 of the
+visible interval. Scroll down for later samples and up for earlier ones.
+
+Use `Ctrl` + wheel on the **Amplitude** graph to adjust **Y**.
+Hold `Shift` while scrolling to zoom in time around the pointer on
+the graph. On the overview strip, `Shift` + wheel works like the `+`
+and `-` buttons or keys. Click or drag in the strip to move the
+visible interval. The arrow keys pan while the strip has focus.
 Choose a preset under **Range** to reset the interval. With the pin
 released, `Esc` closes the expanded window.
 
