@@ -1402,7 +1402,14 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
     if not name:
         raise ValueError("the moratorium needs the sink's node name")
     if limit is not None:
-        limit.check(max(r["level"] for r in have) if have else start_volume)
+        top = max(have, key=lambda r: r["level"]) if have else None
+        limit.check(top["level"] if top else start_volume)
+        if (top and top.get("stopped_by") == "interrupted"
+                and top["level"] >= limit.maximum):
+            # A seating check alone would turn a partial map into a
+            # finished one without measuring the missing step.
+            raise RefusalError("The last saved step is already at the Sweep Limit. "
+                               "The partial map is unchanged.")
     outdir = tempfile.mkdtemp(prefix="pdeq-map-")
     wav = write_sweep_files(outdir, sweep, pre, post)
     duration = pre + sweep.duration_s + post
@@ -1535,6 +1542,9 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             # agree with itself, or the new rungs and the old ones are
             # about two different rigs.
             top = max(rungs, key=lambda r: r["level"])
+            # Continuing an interrupted map keeps its last reading.
+            # Only the new end of the walk can carry a stop reason.
+            top.pop("stopped_by", None)
             # the map's one scale, kept on its base (sweep_record)
             base_sc = next((r["scatter_db"] for r in
                             sorted(rungs, key=lambda r: r["level"])

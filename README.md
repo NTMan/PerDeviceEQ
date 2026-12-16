@@ -351,8 +351,11 @@ the failed step and the last saved step. The partial map leaves the
 recording level unchanged. **Undo** restores the previous map.
 Pressing **Stop** discards the current run.
 
-- **Same position.** Select the last saved rung and press the level
-  button to remeasure that rung and continue.
+- **Same position.** Select the red dashed **Retry** row, press the
+  level button and choose **Play and resume**. If step 14 failed,
+  Measure replays step 13 to check the setup, keeps its original
+  reading and continues with step 14. The row marks the next step
+  even after reopening the profile. It adds no data to the map.
 - **Earpiece reseated or microphone moved.** Start over with no row
   selected. Click a selected row again to clear it, then press the
   level button and choose **Play and replace the map**.

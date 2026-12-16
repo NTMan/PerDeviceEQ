@@ -147,6 +147,8 @@ listener, headroom that never lies.
   - When a sweep fails after a new rung was accepted, Measure saves
     the partial map as one undoable edit and reports both steps in a
     dialog. The recording level stays unchanged. Stop cancels the run.
+    A red dashed Retry row lets the user keep every saved rung and
+    resume after a seating check. The row exists only on the canvas.
   - A fresh map uses the higher peak of its two base sweeps for the
     next step. A clipped base or failed seating check stops the walk.
   - On resume the replay checks both level and response shape. A

@@ -294,13 +294,61 @@ def test_failed_sweep_reports_only_saved_steps(ready, monkeypatch, outcome):
     assert "step 6 (15.00%)" in messages[0] and "Saved through step 5 (12.00%)" in messages[0]
     _, mark, tip = m._ladder_verdict(m._map_rungs())
     assert mark == "interrupted"
+    assert "Retry" in messages[0] and "Retry" in tip
     assert "no row selected" in messages[0] and "no row selected" in tip
     saved = deepcopy(w.store.get("b"))
     assert level_run.map_state(saved["passport"]["FL"]["rungs"]) == (False, "interrupted")
     w._undo()
     assert w.store.get("b") == original
+    assert not any(row[0] == "retry" for row in m._ladder_rows())
     w._redo()
     assert w.store.get("b") == saved and len(messages) == 1
+    assert m._ladder_rows()[0][:4] == ("retry", 6, None, None)
+
+
+def test_retry_selects_the_first_missing_step_without_spending_the_last(ready, monkeypatch):
+    import cairo
+
+    m, w = ready, ready.parent
+    mag = [0.] * len(m.session.freqs)
+    m._run_target, m._run_output, m._run_col = "FL", "FL", 0
+    m._walk_settled = .1897
+    m._walk_probes = [dict(step=i, level=.1 + .02 * i, mag_db=mag) for i in range(1, 5)]
+    levels = [.1197, .1507, .1897, .2048, .2211, .2388, .2578, .2784, .3006]
+    rows = [dict(level=v, mag_db=mag) for v in levels]
+    rows[-1]["stopped_by"] = "interrupted"
+    m._measure_done(dict(rungs=rows, level=None, error=None))
+    saved = deepcopy(w.store.get("b"))
+    assert saved["passport"]["FL"]["rungs"] == rows
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 500, 500)
+    m._draw_ladder(None, cairo.Context(surface), 500, 500)
+    assert m._ladder_geom[0][0][:4] == ("retry", 14, None, None)
+    assert "No data" in m._ladder_tips[8]
+    m._on_ladder_pick(None, 1, 100, 18)
+    assert m._pick_rung() == len(rows) and m._pick_step() is None
+    assert "step 14" in m.relevel_btn.get_tooltip_text()
+    m._confirm_loud(lambda: pytest.fail("unexpected playback"), level_only=True)
+    dialog = m.get_visible_dialog()
+    assert dialog.get_response_label("go") == "Play and resume"
+    assert "replay step 13" in dialog.get_body() and "replace" not in dialog.get_body()
+    dialog.close()
+    assert w.store.get("b") == saved
+
+    m._run_target, m._run_col = "FL", 0
+    m._arm_walk(True)
+    m._busy = True
+    assert m._ladder_rows()[0][:2] == ("rung", 13)
+    assert m._walk_probes == saved["passport"]["FL"]["probes"]
+    assert m._walk_settled == .1897
+    calls = []
+    monkeypatch.setattr(m, "_walk_map", lambda announce, start, have, raw:
+                        calls.append((start, have)))
+    m._hunt_level()
+    assert calls == [(.3006, rows)]
+    m._stop_asked = True
+    m._measure_done(dict(rungs=None, level=None, error=None))
+    assert m._ladder_rows()[0][:2] == ("retry", 14)
+    assert w.store.get("b") == saved
 
 
 def test_failed_delete_keeps_the_live_take(ready, monkeypatch):

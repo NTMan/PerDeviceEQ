@@ -154,7 +154,9 @@ def _interrupted_map_report(target, probes, rows, interruption):
             f"{target} stopped at {failed} ({100 * at:.2f}%).\n"
             f"{reason}\n\n{saved}. Use Undo to revert this change.\n\n"
             "If the earpiece or microphone moved, start over with no row "
-            "selected. Otherwise, select the last saved step to continue.")
+            "selected. Otherwise, select the red Retry row and press the "
+            f"level button. Measure will replay step {last} to check the setup "
+            "and keep all saved steps.")
 
 
 def _overlap_map_report(target, probes, rows, level, reason):
@@ -968,6 +970,11 @@ class MeasureWindow(Adw.Window):
         k = self._pick_rung()
         if k is not None:
             got = self._map_rungs()
+            if got and k == len(got):
+                btn.set_tooltip_text(
+                    f"Continue with step {self._map_pick}. Keep all saved steps "
+                    f"and replay step {self._map_pick - 1} to check the setup.")
+                return
             btn.set_tooltip_text(
                 "Remeasure the rung at %d%% and all higher rungs. "
                 "Keep the original search result and %d lower rung(s). "
@@ -1273,9 +1280,8 @@ class MeasureWindow(Adw.Window):
 
     def _ladder_rows(self):
         """Every row of the canvas, top to bottom, as
-        (kind, slot, level, row, label, note). kind is "rung", "probe"
-        or "announce"; row is the step reading, None where the line
-        has nothing to say yet. Rungs are numbered after the last
+        (kind, slot, level, row, label, note). A "retry" has a slot
+        but no level or reading. Rungs are numbered after the last
         probe, in level order, so the sequence is the command's.
         """
         rungs = self._map_rungs()
@@ -1327,6 +1333,14 @@ class MeasureWindow(Adw.Window):
             while at < len(out) and out[at][2] > lv:
                 at += 1
             out.insert(at, row)
+        elif (rungs and rungs[-1].get("stopped_by") == "interrupted"
+              and not (here and self._walk_live)):
+            # Only the canvas has this extra slot. Its rung index is
+            # len(rungs), so a rebuild keeps the entire measured prefix.
+            # A gain check may have failed on the last saved step. The
+            # walk decides the next level after checking the seating.
+            slot = first + len(rungs) + 1
+            out.insert(0, ("retry", slot, None, None, f"Next ({slot})", "Retry"))
         n_up = len(out)
         self._ladder_split = n_up    # the rule goes after this many rows
         # THE SEARCH IS READ AGAINST ITSELF: each probe against the
@@ -1478,8 +1492,15 @@ class MeasureWindow(Adw.Window):
                 cr.restore()
             else:
                 cr.show_text(label)
-            if kind == "announce":
-                cr.set_source_rgba(0.20, 0.45, 0.85, 0.9)
+            if kind in ("announce", "retry"):
+                if kind == "retry":
+                    cr.set_source_rgba(0.85, 0.16, 0.18, 0.35 if gone else 1.0)
+                    self._ladder_tips[y] = (
+                        f"Interrupted. No data for step {slot}.\n"
+                        f"Select this row to keep all steps through {slot - 1} "
+                        "and continue after a seating check.")
+                else:
+                    cr.set_source_rgba(0.20, 0.45, 0.85, 0.9)
                 cr.set_dash([4.0, 3.0])
                 cr.set_line_width(1.2)
                 cr.move_to(ml, mid)
@@ -1594,8 +1615,8 @@ class MeasureWindow(Adw.Window):
             top = 100 * rungs[-1]["level"]
             return (f"partial to {top:.0f}%", "interrupted",
                     f"Measurement interrupted. Saved through {top:.2f}%.\n"
-                    "If nothing moved, select the last saved step to remeasure it "
-                    "and continue.\nAfter repositioning, start over with no row selected.")
+                    "If nothing moved, select the red Retry row to keep all saved "
+                    "steps and continue.\nAfter repositioning, start over with no row selected.")
         if len(rungs) < 2:
             if rungs and rungs[-1].get("stopped_by") == "overlap":
                 return ("gain unverified", "overlap",
@@ -1639,8 +1660,8 @@ class MeasureWindow(Adw.Window):
         return slot - self._ladder_first() - 1
 
     def _pick_rung(self):
-        """The chosen slot as a rung index, or None when nothing is
-        chosen or a probe is."""
+        """Number of rungs to keep, including all of them for Retry.
+        None means no selection or a search probe."""
         pick = self._map_pick
         if pick is None or pick <= self._ladder_first():
             return None
@@ -1686,7 +1707,7 @@ class MeasureWindow(Adw.Window):
                 return
             top += LADDER_RULE_H
         idx = int((y - top) // LADDER_ROW_H)
-        if not 0 <= idx < len(rows) or rows[idx][0] not in ("rung", "probe"):
+        if not 0 <= idx < len(rows) or rows[idx][0] not in ("rung", "probe", "retry"):
             return
         slot = rows[idx][1]
         if slot is None:
@@ -6661,13 +6682,19 @@ class MeasureWindow(Adw.Window):
         k = self._pick_rung() if level_only else None
         st = self._pick_step() if level_only else None
         warning = ""
-        if got and k is not None and len(got) - k > 0:
+        if got and k is not None and k <= len(got):
             warning = self._rebuild_gain_warning(got, k, None)
-            body += (
-                "\n\nRebuilding from %d%% replaces the top %d rung(s) "
-                "and keeps the original search result and %d lower rung(s)."
-                % (round(100.0 * got[k]["level"]), len(got) - k, k))
-            go = "Play and rebuild"
+            if k == len(got):
+                body += (
+                    f"\n\nKeep all saved steps. Measure will replay step {self._map_pick - 1} "
+                    f"to check the setup before continuing with step {self._map_pick}.")
+                go = "Play and resume"
+            else:
+                body += (
+                    "\n\nRebuilding from %d%% replaces the top %d rung(s) "
+                    "and keeps the original search result and %d lower rung(s)."
+                    % (round(100.0 * got[k]["level"]), len(got) - k, k))
+                go = "Play and rebuild"
         elif st is not None:
             warning = self._rebuild_gain_warning(got, None, st)
             body += (

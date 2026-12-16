@@ -143,6 +143,12 @@ def test_interrupted_overlap_keeps_the_verified_reading_only(monkeypatch):
     assert exc.kind == "overlap" and round(exc.level, 4) == top["level"]
     assert top["capture_gain"][0] == .1 and "overlap_gain" not in top
     assert lr.map_state(exc.rungs) == (False, "interrupted")
+    monkeypatch.setattr(lr, "_play_rung", rig.record)
+    phases = []
+    resumed = rig.walk(have=exc.rungs, on_level=lambda v, what: phases.append((v, what)))
+    assert phases[:2] == [(top["level"], "seating"), (top["level"], "overlap")]
+    assert "overlap_gain" in resumed[len(exc.rungs) - 1]
+    assert "overlap_gain" not in top
 
 
 def test_first_failed_new_rung_cannot_truncate_a_rebuild(monkeypatch):
@@ -161,6 +167,27 @@ def test_first_failed_new_rung_cannot_truncate_a_rebuild(monkeypatch):
         rig.walk(have=kept)
     assert not isinstance(caught.value, lr.MapInterrupted)
     assert "stopped_by" not in kept[-1]
+
+
+def test_resume_moves_the_stop_reason_only_after_a_new_reading(monkeypatch):
+    rig = Rig(monkeypatch)
+    kept = rig.walk()[:-2]
+    top = kept[-1]
+    top["stopped_by"] = "interrupted"
+    rig.gain = .1
+    rig.levels.clear()
+    events = []
+    with pytest.raises(sweep_io.RefusalError, match="Sweep Limit"):
+        rig.walk(have=kept, cap=top["level"])
+    assert not rig.levels
+    rows = rig.walk(have=kept, on_level=lambda v, what: events.append(what))
+    assert events[:2] == ["seating", 1]
+    assert rig.levels[0] == (top["level"], top["capture_gain"][0])
+    assert rig.levels[1][0] > top["level"]
+    assert rows[:len(kept) - 1] == kept[:-1]
+    assert rows[len(kept) - 1] == {k: v for k, v in top.items() if k != "stopped_by"}
+    assert lr.map_state(kept) == (False, "interrupted")
+    assert lr.map_state(rows) == (True, "limit")
 
 
 def test_rebuild_uses_the_kept_range_and_preserves_its_reference(monkeypatch):
