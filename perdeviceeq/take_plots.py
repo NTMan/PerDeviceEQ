@@ -4,7 +4,7 @@ import weakref
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 from . import decay, decay_view, impulse_view, response_pair
 
@@ -133,6 +133,20 @@ class Controls:
         self.depth.set_tooltip_text("Display range below each band's level at 0 ms")
         self.rise.set_tooltip_text("Duration of the leading half-Hann window")
 
+        if selector:
+            self.selection = decay_view.Selection()
+            row = self.slice_row = Gtk.Box(spacing=6, hexpand=True, visible=False)
+            self.slice = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 1)
+            self.slice.set_draw_value(False)
+            self.slice.set_hexpand(True)
+            self.slice.set_size_request(95, -1)
+            self.slice.update_property([Gtk.AccessibleProperty.LABEL], ["Waterfall slice"])
+            self.slice_time = Gtk.Label(width_chars=8, xalign=1)
+            row.append(Gtk.Label(label="Slice"))
+            row.append(self.slice)
+            row.append(self.slice_time)
+            spectral.append(row)
+
         inline_scale = None if source else self.scale
 
         def show_options(group, *_):
@@ -239,13 +253,41 @@ class Controls:
         return ("response", "impulse", "decay")[self.view.get_active()]
 
 
+def _detail_data(first, second):
+    return decay.with_floor(*first), decay.with_floor(*second) if second else None
+
+
+def _slice_moved(scale, ref):
+    chart = ref()
+    if chart and isinstance(chart.plot, decay_view.Detail):
+        chart.plot.select_slice(round(scale.get_value()))
+        chart.redraw_decay()
+
+
+def _decay_key(_controller, key, _code, state, ref):
+    chart = ref()
+    if not chart or not isinstance(chart.plot, decay_view.Detail):
+        return False
+    if state & Gtk.accelerator_get_default_mod_mask():
+        return False
+    step = {Gdk.KEY_Left: (-1, 0), Gdk.KEY_Right: (1, 0),
+            Gdk.KEY_Up: (0, 1), Gdk.KEY_Down: (0, -1)}
+    if key not in step:
+        return False
+    chart.plot.step(*step[key])
+    chart.redraw_decay()
+    return True
+
+
 class Canvas:
     """Keep the original response ready. Only Decay schedules FFT work."""
 
-    def __init__(self, worker, controls=None):
+    def __init__(self, worker, controls, *, selector=None):
         self.worker = worker
-        self.controls = controls
-        self.strip = self.selector = None
+        self.selector = selector
+        self.strip = None
+        # Rows share the page controls. An expanded view owns a copy.
+        self.controls = Controls(self.refresh, controls, selector) if selector else controls
         self.record = None
         self.area = Gtk.DrawingArea(hexpand=True, vexpand=True)
         self.message = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER,
@@ -254,6 +296,12 @@ class Canvas:
         self.widget.add_child(self.area)
         self.widget.add_child(self.message)
         self.plot = self.pending = self.data = self.key = None
+        if selector:
+            ref = weakref.ref(self)
+            self._slice_handler = self.controls.slice.connect("value-changed", _slice_moved, ref)
+            keys = Gtk.EventControllerKey()
+            keys.connect("key-pressed", _decay_key, ref)
+            self.area.add_controller(keys)
 
     def bind(self, response, block=None, sweep=None, *, record=None, defer=False):
         if self.controls:
@@ -268,14 +316,31 @@ class Canvas:
             self.pending.cancel()
             self.pending = None
 
+    def redraw_decay(self):
+        c = self.controls
+        if self.plot.waterfall:
+            with c.slice.handler_block(self._slice_handler):
+                c.slice.set_range(0, len(self.plot.times) - 1)
+                c.slice.set_value(self.plot.slice_index)
+                c.slice_time.set_text(f"{self.plot.selection.ms:.4g} ms")
+        self.area.queue_draw()
+
     def _show(self, plot, message=""):
         self.plot = plot
         impulse = isinstance(plot, impulse_view.Plot)
-        self.area.set_focusable(impulse)
+        detail = isinstance(plot, decay_view.Detail)
+        self.area.set_focusable(impulse or detail)
+        if self.selector:
+            self.controls.slice_row.set_visible(detail and plot.waterfall)
         if impulse:
             self.controls.apply_axes(plot)
             self.area.update_property([Gtk.AccessibleProperty.DESCRIPTION], [
                 "Click to pin or release. Arrows move by one sample, Shift by ten."])
+        elif detail:
+            self.area.update_property([Gtk.AccessibleProperty.DESCRIPTION], [
+                "Click to pin or release. Left and right change time, up and down "
+                "change frequency. Noise is estimated from the last 100 ms."])
+            self.redraw_decay()
         else:
             self.area.reset_property(Gtk.AccessibleProperty.DESCRIPTION)
         if self.strip:
@@ -301,8 +366,6 @@ class Canvas:
         }[mode]])
         if mode != "decay":
             self.cancel()
-        if self.selector:
-            self.selector.pair.set_visible(self.record is not None and mode != "decay")
         other = self.selector.second if self.selector else None
         if mode == "response":
             if other is None:
@@ -344,16 +407,39 @@ class Canvas:
         c = self.controls
         rise, end = RISES[c.rise.get_selected()], ENDS[c.end.get_selected()]
         args = (self.block, sweep.get("f_start"), sweep.get("f_end"), rise, end)
+        compute = decay.bands
+        if self.selector:
+            compute = _detail_data
+            partner = self.selector.second
+            second = None
+            if partner is not None:
+                block = partner.linear_ir
+                other = self.selector.sweep
+                if not isinstance(block, dict):
+                    self.cancel()
+                    self._show(None, "No impulse recorded for the comparison take")
+                    return
+                if not isinstance(other, dict) or other.get("fs") != block.get("fs"):
+                    self.cancel()
+                    self._show(None, "Comparison unavailable · missing or mismatched sweep")
+                    return
+                second = (block, other.get("f_start"), other.get("f_end"), rise, end)
+            args = (args, second)
         if self.key != args:
             self.cancel()
             self.key, self.data = args, None
         if self.data is not None:
             waterfall = bool(c.style and c.style.get_active())
-            self._show(decay_view.Plot(*self.data, rise, DEPTHS[c.depth.get_selected()],
-                                       waterfall))
+            depth = DEPTHS[c.depth.get_selected()]
+            if self.selector:
+                first, second = self.data
+                self._show(decay_view.Detail(first, rise, depth, waterfall,
+                                             self.selector.labels, second, c.selection))
+            else:
+                self._show(decay_view.Plot(*self.data, rise, depth, waterfall))
         elif self.pending is None:
             self._show(None, "Computing spectral decay…")
-            self.pending = self.worker.submit(decay.bands, *args)
+            self.pending = self.worker.submit(compute, *args)
             self.pending.add_done_callback(lambda job: GLib.idle_add(self._finished, job))
 
     def _finished(self, job):

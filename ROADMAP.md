@@ -134,6 +134,11 @@ listener, headroom that never lies.
   - Measure shows each take's response, impulse and cumulative spectral
     decay. An expanded take offers both a decay map and a waterfall.
     Graphs can be copied or saved as SVG or PNG and the data saved as CSV.
+  - Expanded windows compare recorded responses and peak-aligned
+    impulses across profiles without changing playback. Select a band
+    on a map or waterfall to compare decay with each take's estimated
+    background. The estimate uses the last 100 ms of the impulse and
+    accounts for the decreasing length of the analysis window.
   - Impulse rows share a cursor by time from the peak. Each expanded
     window has its own cursor, zoom and full recording overview.
     Pictures keep the selected interval and pin. CSV keeps every sample.

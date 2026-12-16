@@ -33,7 +33,7 @@ from gi.repository import (Gtk, GLib, Gdk, Gio, GObject, Adw,
 
 from . import config, measure_build       # noqa: E402
 from . import curve_view as cv                      # noqa: E402
-from . import graph_save, impulse_view, take_plots           # noqa: E402
+from . import decay_view, graph_save, impulse_view, take_plots  # noqa: E402
 from . import graph_clipboard, impulse_navigation, take_picker
 from . import pw_backend
 from . import chantabs                               # noqa: E402
@@ -2957,7 +2957,7 @@ class MeasureWindow(Adw.Window):
         # while it is open must not substitute a different measurement.
         if plot is None:
             return
-        if isinstance(plot, impulse_view.Plot):
+        if isinstance(plot, (impulse_view.Plot, decay_view.Detail)):
             plot = plot.snapshot()
         parts = self._export_parts(subject)
         labels = getattr(plot, "labels", None)
@@ -3067,19 +3067,16 @@ class MeasureWindow(Adw.Window):
             self._show_detail(held[0], canvas, subject)
             held[0].present()
             return
-        canvas = take_plots.Canvas(self._decay_worker)
-        canvas.selector = take_picker.Selector(self._refresh_big)
+        selector = take_picker.Selector(self._refresh_big)
+        canvas = take_plots.Canvas(self._decay_worker, self._take_plots, selector=selector)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
                       margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
-        canvas.controls = take_plots.Controls(canvas.refresh, self._take_plots,
-                                             canvas.selector)
         box.append(canvas.controls.widget)
         box.append(canvas.widget)
         canvas.strip = impulse_navigation.make_strip()
         box.append(canvas.strip)
         head = Adw.HeaderBar()
         win = Adw.Window()
-        selector = canvas.selector
         canvas.actions = self._plot_actions(lambda: selector.subject, canvas,
                                            scope=win, large=True)
         head.pack_end(canvas.actions)
@@ -3107,6 +3104,12 @@ class MeasureWindow(Adw.Window):
     def _on_big_key(self, _c, keyval, _code, _state, win, subject):
         if keyval == Gdk.KEY_Escape:
             held = self._big.get(subject)
+            if held and isinstance(held[2].plot, decay_view.Detail):
+                selection = held[2].plot.selection
+                if selection.locked:
+                    selection.locked = False
+                    held[2].redraw_decay()
+                    return True
             if held and impulse_navigation.release(held[2]):
                 return True
             win.close()
@@ -3157,6 +3160,8 @@ class MeasureWindow(Adw.Window):
             if plot is not None and plot.set_cursor(x, y):
                 if isinstance(plot, impulse_view.Plot):
                     current.controls.redraw()
+                elif isinstance(plot, decay_view.Detail):
+                    current.redraw_decay()
                 else:
                     controller.get_widget().queue_draw()
 
@@ -3169,6 +3174,10 @@ class MeasureWindow(Adw.Window):
                 current.area.grab_focus()
                 gesture.set_state(Gtk.EventSequenceState.CLAIMED)
                 current.controls.redraw()
+            elif isinstance(plot, decay_view.Detail) and plot.click(x, y):
+                current.area.grab_focus()
+                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+                current.redraw_decay()
             elif isinstance(plot, cv.Plot) and plot.state.hit(
                     plot.pick_at(x, y), _ctrl_down(gesture)):
                 gesture.set_state(Gtk.EventSequenceState.CLAIMED)

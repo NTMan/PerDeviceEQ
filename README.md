@@ -400,6 +400,21 @@ aligns the peaks and scales each take by its own absolute peak, preserving
 polarity. **Last above** uses the same threshold for both. CSV keeps
 the original sample grids and labels each series A or B.
 
+In expanded **Decay**, the map or waterfall shows A. Point to a frequency
+to plot its decay below for both takes. Use **Slice** to select a time
+on the waterfall, or point at the lower graph. Click to pin. Left and
+right step through time, up and down through frequency. Click again or
+press `Esc` to release. Shading marks the interval during which the
+peak is still inside the analysis window.
+
+**Total** includes noise. The dotted **Noise est.** lines use the last
+100 ms of each impulse, scaled by the squared window weights for each
+slice. A shorter window collects less noise. Both values use the same
+band's level at 0 ms in that take. A late echo or tone can raise the
+estimate. Overlap with the dotted line alone cannot establish a decay
+time. If the tail cannot resolve a band, its estimate is unavailable.
+The expanded CSV includes both values for each band and time.
+
 In **Impulse**, point at one take to read the same time from the peak
 across the list. Each row shows its nearest sample if the recording
 covers that time. Click to pin the cursor. The arrow keys move it by one
