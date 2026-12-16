@@ -24,6 +24,8 @@ named, so a pen that stops reads as "no evidence" instead of "no
 distortion".
 """
 import contextlib
+import csv
+import io
 import math
 
 import numpy as np
@@ -443,6 +445,20 @@ class Plot:
         self._rect = None
         self.hits = []
         self.ev_hi = evidence_hi(self.freqs, self.curves)
+
+    def csv_bytes(self):
+        """Export the displayed levels on the full analysis grid.
+
+        The red off-mean overlay is a second pen on the take itself.
+        Missing harmonic evidence stays blank, even above Nyquist.
+        """
+        lines = [c for c in self.curves if c.legend and c.values is not None]
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(["frequency_hz", *(c.name + "_db" for c in lines)])
+        for row in zip(self.freqs, *(c.values for c in lines)):
+            writer.writerow([v if math.isfinite(v) else "" for v in row])
+        return out.getvalue().encode()
 
     def at_cursor(self):
         """(curve, value) of the line the pointer is standing on,

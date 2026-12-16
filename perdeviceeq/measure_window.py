@@ -1797,24 +1797,19 @@ class MeasureWindow(Adw.Window):
         header.add_css_class("caption")
         header.set_hexpand(True)
         trow.append(header)
+        actions = self._plot_actions(
+            lambda: ("face", self._key_of(self._selected_ch)))
+        trow.append(actions)
         chev = Gtk.Button(css_classes=["flat"], valign=Gtk.Align.CENTER,
                           visible=False)
         chev.update_property([Gtk.AccessibleProperty.LABEL], ["Takes"])
         chev.connect("clicked", self._on_takes_face)
         trow.append(chev)
         face.append(trow)
-        # the face follows the channel tabs, so its button asks
-        # which channel is on screen at the moment it is pressed
-        graph_box = self._zoomed(
-            graph, lambda: ("face", self._key_of(self._selected_ch)),
-            "Open this graph in its own window")
-        # the gate lives on the WRAPPER now: hiding the canvas
-        # inside it left the overlay visible and the face blank
-        graph_box.set_visible(False)
-        graph_box.set_margin_start(12)
-        graph_box.set_margin_end(12)
-        graph_box.set_margin_bottom(6)
-        face.append(graph_box)
+        graph.set_margin_start(12)
+        graph.set_margin_end(12)
+        graph.set_margin_bottom(6)
+        face.append(graph)
         # the legend's hands: hover lights a name, a click pins
         # it. A hit CLAIMS the sequence so the face's own click
         # (which folds the takes) does not fire underneath.
@@ -1849,7 +1844,7 @@ class MeasureWindow(Adw.Window):
         self._face = None
         self._win = (-80.0, 0.0)
         self._page = {"title": title, "header": header,
-                      "graph": graph, "graph_box": graph_box,
+                      "graph": graph, "actions": actions,
                       "plot": None,
                       "canvases": [graph],
                       "takes_list": lb,
@@ -2101,6 +2096,10 @@ class MeasureWindow(Adw.Window):
                 "%.1f octaves of trustworthy band. Reseat and "
                 "remeasure." % driver[1])
         head.append(lbl)
+        subject = ("take", self._key_of(ch), rec.id)
+        head.append(self._plot_actions(lambda: subject))
+        head.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL,
+                                  margin_top=6, margin_bottom=6))
         rm = Gtk.Button()
         rm.add_css_class("flat")
         rm.set_child(Gtk.Image.new_from_icon_name("user-trash-symbolic"))
@@ -2128,9 +2127,7 @@ class MeasureWindow(Adw.Window):
         curve.set_draw_func(plot.draw)
         self._wire_cursor(curve, {"plot": plot})
         self._page["canvases"].append(curve)
-        body.append(self._zoomed(
-            curve, ("take", self._key_of(ch), rec.id),
-            "Open this take in its own window"))
+        body.append(curve)
 
         # wrap in an explicit row: add_row auto-wraps a bare widget in a
         # GtkListBoxRow, and then remove() cannot drop it, so rows pile up
@@ -2808,7 +2805,8 @@ class MeasureWindow(Adw.Window):
         area = self._page["graph"]
         if not takes or self._face is None:
             self._page["plot"] = None
-            self._page["graph_box"].set_visible(False)
+            area.set_visible(False)
+            self._page["actions"].set_visible(False)
             self._refresh_big()
             return
         freqs, curves, band = self._face
@@ -2817,7 +2815,8 @@ class MeasureWindow(Adw.Window):
                        dim_outside=(self.fit_lo, self.fit_hi))
         self._page["plot"] = plot
         area.set_draw_func(plot.draw)
-        self._page["graph_box"].set_visible(True)
+        area.set_visible(True)
+        self._page["actions"].set_visible(True)
         area.queue_draw()
         self._refresh_big()
 
@@ -2852,50 +2851,37 @@ class MeasureWindow(Adw.Window):
         return " \u00b7 <small>THD@1k %s%s%%</small>" % (
             "\u2264" if clamped else "", word)
 
-    def _zoomed(self, area, subject, tip):
-        """Every canvas wears a corner button that opens it large.
-        Not a gesture: the click on a take canvas already pins a
-        line and a press on the equalizer graph already builds a
-        band, so magnification gets a hand of its own -- and a
-        double click was declined as a source of mis-clicks. The
-        button hides until the pointer arrives, so the picture
-        stays clean."""
-        ov = Gtk.Overlay()
-        ov.set_child(area)
-        bar = Gtk.Box(spacing=6)
-        bar.set_halign(Gtk.Align.END)
-        bar.set_valign(Gtk.Align.START)
-        bar.set_margin_top(6)
-        bar.set_margin_end(6)
-        bar.set_visible(False)
+    def _plot_actions(self, subject, *, large=False):
+        """Keep the controls out of the graph and reachable by keyboard."""
+        bar = Gtk.Box(spacing=3, valign=Gtk.Align.CENTER, halign=Gtk.Align.END)
+        copy = Gtk.Button(icon_name="edit-copy-symbolic", css_classes=["flat"],
+                          tooltip_text="Copy this picture to the clipboard")
+        copy.connect("clicked", lambda b: self._copy_canvas(subject(), b))
+        bar.append(copy)
+        save = Gtk.MenuButton(icon_name="document-save-symbolic",
+                              css_classes=["flat"], tooltip_text="Save graph or data")
+        pop = Gtk.Popover()
+        formats = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        pop.set_child(formats)
+        save.set_popover(pop)
 
-        def now():
-            return subject() if callable(subject) else subject
+        def choose(button, ext):
+            pop.popdown()
+            self._save_canvas(subject(), ext, bar.get_root())
 
-        copy = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
-        copy.set_tooltip_text("Copy this picture to the clipboard")
-        copy.connect("clicked",
-                     lambda b: self._copy_canvas(now(), b))
-        save = Gtk.Button.new_from_icon_name(
-            "document-save-symbolic")
-        save.set_tooltip_text("Save this picture as a file")
-        save.connect("clicked",
-                     lambda b: self._save_canvas(now(), b))
-        big = Gtk.Button.new_from_icon_name(
-            "view-fullscreen-symbolic")
-        big.set_tooltip_text(tip)
-        big.connect("clicked", lambda _b: self._open_big(now()))
-        for btn in (copy, save, big):
-            btn.add_css_class("osd")
-            btn.add_css_class("circular")
-            btn.set_can_focus(False)
-            bar.append(btn)
-        ov.add_overlay(bar)
-        mo = Gtk.EventControllerMotion()
-        mo.connect("enter", lambda *_a: bar.set_visible(True))
-        mo.connect("leave", lambda *_a: bar.set_visible(False))
-        ov.add_controller(mo)
-        return ov
+        for label, ext in (("Vector (SVG)", "svg"), ("Image (PNG)", "png"),
+                           ("Data (CSV)", "csv")):
+            item = Gtk.Button(label=label, css_classes=["flat"])
+            item.connect("clicked", choose, ext)
+            formats.append(item)
+        bar.append(save)
+        if not large:
+            big = Gtk.Button(icon_name="view-fullscreen-symbolic",
+                             css_classes=["flat"],
+                             tooltip_text="Open this graph in its own window")
+            big.connect("clicked", lambda _b: self._open_big(subject()))
+            bar.append(big)
+        return bar
 
     def _copy_canvas(self, subject, btn=None):
         """The picture into the clipboard, in both languages at
@@ -2910,7 +2896,8 @@ class MeasureWindow(Adw.Window):
         try:
             svg = curve_export.svg_bytes(plot)
             png = curve_export.png_bytes(plot)
-        except Exception:
+        except Exception as exc:
+            self._error("Could not copy the graph. %s" % exc)
             return
         parts = [Gdk.ContentProvider.new_for_bytes(
                      "image/svg+xml", GLib.Bytes.new(svg)),
@@ -2936,47 +2923,37 @@ class MeasureWindow(Adw.Window):
         btn.set_icon_name("edit-copy-symbolic")
         return False
 
-    def _save_canvas(self, subject, btn=None):
-        """The picture as a FILE, because a git-backed site wants
-        the image on disk beside the article and a plain relative
-        link in the markdown. The link itself is not ours to write:
-        it is relative to a document root this app knows nothing
-        about. The NAME is ours, so it is generated and, once the
-        file is written, placed in the clipboard ready to paste."""
+    def _save_canvas(self, subject, ext, parent):
+        # Resolve the subject before opening the chooser. A channel switch
+        # while it is open must not substitute a different measurement.
         plot = self._big_plot(subject)
         if plot is None:
             return
-        dlg = Gtk.FileDialog()
-        dlg.set_title("Save this picture")
+        dlg = Gtk.FileDialog(title="Save graph or data")
         dlg.set_initial_name(curve_export.export_name(
-            "pdeq", self._export_parts(subject)))
+            "pdeq", self._export_parts(subject), ext=ext))
 
         def done(dialog, res):
             try:
                 gfile = dialog.save_finish(res)
-                path = gfile.get_path() if gfile else None
-                if not path:
-                    return
-                # the extension decides the language: .png for a
-                # raster, anything else takes the vector
-                data = (curve_export.png_bytes(plot)
-                        if path.lower().endswith(".png")
-                        else curve_export.svg_bytes(plot))
-                with open(path, "wb") as fh:
-                    fh.write(data)
-            except Exception:
+            except GLib.Error as exc:
+                if not exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self._error(str(exc))
+                return
+            if not gfile:
                 return
             try:
-                self.get_clipboard().set_content(
-                    Gdk.ContentProvider.new_for_value(
-                        GObject.Value(str, os.path.basename(path))))
-            except Exception:
-                pass
-            if btn is not None:
-                btn.set_icon_name("object-select-symbolic")
-                GLib.timeout_add(1500, self._save_settled, btn)
+                name = gfile.get_basename()
+                data = curve_export.file_bytes(plot, name)
+                gfile.replace_contents(data, None, False, Gio.FileCreateFlags.NONE, None)
+            except Exception as exc:
+                self._error("Could not save the graph. %s" % exc)
+                return
+            # Keep the exported name ready to paste into a document.
+            self.get_clipboard().set_content(
+                Gdk.ContentProvider.new_for_value(GObject.Value(str, name)))
 
-        dlg.save(self, None, done)
+        dlg.save(parent, None, done)
 
     def _export_parts(self, subject):
         """Whose device, which channel, which canvas -- the
@@ -2993,10 +2970,6 @@ class MeasureWindow(Adw.Window):
             n = ids.index(subject[2]) + 1 if subject[2] in ids else 0
             what = "take%d" % n
         return (self.name_row.get_text(), ch, what)
-
-    def _save_settled(self, btn):
-        btn.set_icon_name("document-save-symbolic")
-        return False
 
     def _channel_view(self, ch):
         """Everything any canvas of this channel needs: its takes,
@@ -3098,17 +3071,7 @@ class MeasureWindow(Adw.Window):
         box.set_margin_end(6)
         box.append(area)
         head = Adw.HeaderBar()
-        cbtn = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
-        cbtn.set_tooltip_text("Copy this picture to the clipboard")
-        cbtn.connect("clicked",
-                     lambda b: self._copy_canvas(subject, b))
-        head.pack_end(cbtn)
-        sbtn = Gtk.Button.new_from_icon_name(
-            "document-save-symbolic")
-        sbtn.set_tooltip_text("Save this picture as a file")
-        sbtn.connect("clicked",
-                     lambda b: self._save_canvas(subject, b))
-        head.pack_end(sbtn)
+        head.pack_end(self._plot_actions(lambda: subject, large=True))
         view = Adw.ToolbarView()
         view.add_top_bar(head)
         view.set_content(box)

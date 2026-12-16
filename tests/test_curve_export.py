@@ -155,3 +155,20 @@ def test_a_painter_without_quiet_is_still_exportable():
     png = ce.png_bytes(p, w=40, h=20, scale=1)
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
     assert p.drew == [(40, 20)]
+
+
+def test_data_file_keeps_grid_and_gaps_but_not_ink_overlays():
+    import csv
+    plot = _plot()
+    plot.curves.append(cv.Curve("off mean", plot.curves[0].values,
+                                cv.C_BAD, legend=False))
+    rows = list(csv.reader(ce.file_bytes(plot, "take.CSV").decode().splitlines()))
+    assert rows[0] == ["frequency_hz", "take_db", "THD_db", "noise_db"]
+    assert len(rows) == len(FREQS) + 1
+    assert float(rows[150][2]) == -88.
+    assert rows[151][2] == ""
+    assert float(rows[-1][0]) == FREQS[-1]
+    assert ce.file_bytes(plot, "take.png").startswith(b"\x89PNG")
+    assert b"<svg" in ce.file_bytes(plot, "take.svg")
+    with pytest.raises(ValueError):
+        ce.file_bytes(plot, "take.jpg")

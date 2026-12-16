@@ -113,3 +113,15 @@ def png_bytes(plot, w=EXPORT_W, h=EXPORT_H, scale=RASTER_SCALE):
     buf = io.BytesIO()
     surf.write_to_png(buf)
     return buf.getvalue()
+
+
+def file_bytes(plot, name):
+    """Honour an extension edited in the chooser, including .png."""
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ext == "csv":
+        return plot.csv_bytes()
+    if ext == "svg":
+        return svg_bytes(plot)
+    if ext == "png":
+        return png_bytes(plot)
+    raise ValueError("Choose a .svg, .png or .csv file name.")

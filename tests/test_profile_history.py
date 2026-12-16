@@ -955,6 +955,7 @@ def test_measure_takes_chevron(win):
     page = m._page
     button, rev = page["chevron"], page["takes_rev"]
     assert not button.get_visible()
+    assert not page["graph"].get_visible() and not page["actions"].get_visible()
     m._on_takes_face()
     assert rev.get_reveal_child()
 
@@ -967,11 +968,14 @@ def test_measure_takes_chevron(win):
     assert button.has_css_class("flat") and button.get_focusable()
     assert button.get_icon_name() == "pan-up-symbolic"
     assert button.get_tooltip_text() == "Collapse Takes"
+    assert page["graph"].get_visible() and page["actions"].get_visible()
     button.emit("clicked")
     assert not rev.get_reveal_child()
     assert button.get_icon_name() == "pan-down-symbolic"
     assert button.get_tooltip_text() == "Expand Takes"
-    assert page["graph_box"].get_visible()
+    assert page["graph"].get_visible() and page["actions"].get_visible()
+    assert not page["graph"].is_ancestor(rev)
+    assert not page["actions"].is_ancestor(rev)
     m._rebuild_page()
     assert not rev.get_reveal_child()
     m._on_takes_face()
@@ -980,6 +984,7 @@ def test_measure_takes_chevron(win):
     m.session.discard("FL", 1)
     m._rebuild_page()
     assert not button.get_visible()
+    assert not page["graph"].get_visible() and not page["actions"].get_visible()
     _close_measure(m)
 
 
