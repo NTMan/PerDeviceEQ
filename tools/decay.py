@@ -24,57 +24,8 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from perdeviceeq import measure_core as mc, refit  # noqa: E402
-
-
-def slices(block, times_ms, rise_ms=1.):
-    """Return actual gate times, FFT frequencies and linear magnitudes.
-
-    Keep the phase of each take separate. Never roll the head around
-    to replace missing tail samples, or interpret them as silence.
-    """
-    ir = mc.linear_ir_samples(block)
-    if ir is None:
-        raise ValueError("missing or unreadable linear impulse")
-    fs, zero = block["fs"], block["zero"]
-    pre, post = block.get("pre"), block.get("post")
-    if (type(pre) is not int or pre != zero or type(post) is not int
-            or post != len(ir) - zero):
-        raise ValueError("incomplete impulse window")
-    if not np.any(ir):
-        raise ValueError("silent impulse")
-    times = np.asarray(times_ms, dtype=float)
-    if (times.ndim != 1 or not times.size or times[0] != 0
-            or not np.isfinite(times).all() or times.min() < 0
-            or times.max() >= post * 1000 / fs):
-        raise ValueError("start at zero and stay inside the impulse")
-    if not np.isfinite(rise_ms) or not 0 < rise_ms <= zero * 1000 / fs:
-        raise ValueError("rise must fit before the origin")
-    rise = round(rise_ms * fs / 1000)
-    steps = np.rint(times * fs / 1000).astype(int)
-    fall = max(1, post // 5)
-    if not rise or np.any(np.diff(steps) <= 0) or steps[-1] >= post - fall:
-        raise ValueError("use distinct samples before the end taper")
-    x = ir.astype(float)
-    x[-fall:] *= .5 + .5 * np.cos(np.pi * (np.arange(fall) + 1) / fall)
-    ramp = .5 - .5 * np.cos(np.pi * np.arange(rise) / rise)
-    # Use one transform length for all slices. Padding interpolates the
-    # frequency grid only. It never extends the measured time range.
-    n = 1 << (len(x) - 1).bit_length()
-    mag = []
-    for end in zero + steps:
-        tail = x[end - rise:].copy()
-        tail[:rise] *= ramp
-        mag.append(np.abs(np.fft.rfft(tail, n)))
-    return steps * (1000. / fs), np.fft.rfftfreq(n, 1. / fs), np.array(mag)
-
-
-def relative_db(mag):
-    """Keep nulls in the reference undefined and floor ratios at -240 dB."""
-    ref = mag[0]
-    ratio = np.full(mag.shape, np.nan)
-    np.divide(mag, ref, out=ratio, where=ref > ref.max() * 1e-12)
-    return 20 * np.log10(np.maximum(ratio, 1e-12))
+from perdeviceeq import refit  # noqa: E402
+from perdeviceeq.decay import relative_db, slices  # noqa: E402
 
 
 def main(argv=None):
