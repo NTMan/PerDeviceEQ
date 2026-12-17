@@ -530,10 +530,13 @@ rungs. Even the first rung reuses the original search result.
 Selecting a search probe resumes the search from that step.
 
 Measure repeats the highest rung you keep and checks both level and
-response shape. If the check fails, a dialog lists the affected bands
-and the saved map stays unchanged. A narrow resonance can still shift
-undetected. If you moved the earpiece or microphone, clear the selection
-and start over.
+response shape. A dip can move within a third of an octave without
+changing the band's median much. Measure also checks for a rise or fall
+across at least 1/12 octave after removing the overall level shift.
+Each point must exceed both 1 dB and three times the scatter at that
+frequency. If the check fails, the dialog lists the affected bands or
+the frequency of the largest local change. The saved map stays unchanged.
+If you moved the earpiece or microphone, clear the selection and start over.
 
 What the editor does with that map:
 

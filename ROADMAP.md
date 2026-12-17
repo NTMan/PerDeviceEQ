@@ -151,9 +151,10 @@ listener, headroom that never lies.
     resume after a seating check. The row exists only on the canvas.
   - A fresh map uses the higher peak of its two base sweeps for the
     next step. A clipped base or failed seating check stops the walk.
-  - On resume the replay checks both level and response shape. A
-    mismatch leaves the saved map intact and opens a dialog listing
-    the affected bands.
+  - On resume the replay checks both level and response shape. It
+    also catches local changes that a third-octave median can miss.
+    A mismatch leaves the saved map intact and opens a dialog naming
+    the affected bands or the frequency of the largest local change.
   - A level map can lower analogue input gain within the Sweep Limit.
     One repeat at unchanged output measures the gain difference. The
     pair shares a row. A rebuild just above it resumes at the lower

@@ -2100,6 +2100,67 @@ def test_rebuild_checks_shape_under_a_common_level_shift():
     level_run._check_seating(base, replay, scatter=scatter, replay_margin=margin * 0)
 
 
+def test_retry_stops_at_a_shifted_notch_before_playing_the_next_step(monkeypatch):
+    # Hane FL, step 8. The two sides of the moving dip pulled the
+    # signed median of the 63–80 Hz band back below 1 dB.
+    freqs = mc.log_grid()
+    n = len(freqs)
+    # Replay minus kept response, rounded to hundredths around the dip.
+    delta = np.full(n, -.01)
+    delta[152:187] = [
+        .79, .86, .93, 1.01, 1.08, 1.17, 1.25, 1.34, 1.44, 1.53,
+        1.61, 1.65, 1.62, 1.50, 1.32, 1.07, .77, .43, .04, -.38,
+        -.81, -1.19, -1.48, -1.68, -1.78, -1.82, -1.80, -1.74, -1.63,
+        -1.49, -1.31, -1.13, -.94, -.79, -.66]
+    kept = [{"level": .20, "peak_dbfs": -20., "scatter_db": [.05] * n},
+            {"level": .3077, "peak_dbfs": -8., "mag_db": [0.] * n,
+             "heard_offset_db": -60., "stopped_by": "interrupted"}]
+    played, published = [], []
+
+    def replay(back, name, sink, source, wav, duration, channels,
+               sweep, fr, analyze, v, play_map, limit=None):
+        played.append(v)
+        return None, -8., False, _Got(delta)
+
+    _fake_backend(monkeypatch, replay)
+    with pytest.raises(level_run.SeatingChanged, match=r"shape.*1\.81 dB.*71\.8 Hz"):
+        level_run.headroom_map("sink", {}, 1, .2, have=kept, freqs=freqs,
+                               max_rungs=3, on_step=published.append)
+    assert played == [.3077]
+    assert not published
+    assert kept[-1]["stopped_by"] == "interrupted"
+
+
+@pytest.mark.parametrize("ppo", [48, 96, 192])
+def test_local_seating_change_needs_a_continuous_reliable_band(ppo):
+    n = len(mc.log_grid(ppo=ppo))
+    base = {"mag_db": [0.] * n, "heard_offset_db": -40.}
+    sc = [.02] * n
+    replay = np.full(n, .75)
+    # Straddle a third-octave boundary. Uniform drift is removed first.
+    width = ppo // 12
+    mid = 2 * ppo
+    band = slice(mid - width // 2, mid + width // 2)
+    replay[band] += 1.25
+    with pytest.raises(level_run.SeatingChanged, match=r"shape.*1\.25 dB"):
+        level_run._check_seating(base, replay, ppo=ppo, scatter=sc)
+
+    margin = np.full(n, 40.)
+    margin[mid] = 5.
+    level_run._check_seating(base, replay, ppo=ppo, scatter=sc, replay_margin=margin)
+    level_run._check_seating(dict(base, floor_db=(-margin).tolist()), replay,
+                             ppo=ppo, scatter=sc)
+    for noisy in (.5, None):
+        local = sc.copy()
+        local[mid] = noisy
+        level_run._check_seating(base, replay, ppo=ppo, scatter=local)
+    replay[mid] -= 2.5
+    level_run._check_seating(base, replay, ppo=ppo, scatter=sc)
+    replay[band] = .75
+    replay[mid] -= 8.
+    level_run._check_seating(base, replay, ppo=ppo, scatter=sc)
+
+
 def test_the_running_median_is_the_loop_it_replaced():
     """A third-octave median bin by bin -- a Python loop over 958 bins
     calling np.median on a slice -- ran eleven thousand times on every

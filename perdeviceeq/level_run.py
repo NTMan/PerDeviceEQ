@@ -900,14 +900,32 @@ def _ppo_of(freqs):
     return max(1, int(round(1.0 / math.log2(f[1] / f[0]))))
 
 
+def _local_seating_peak(shape, valid, scatter, ppo, k):
+    """Strongest change sustained in one direction over 1/12 octave.
+
+    A moving notch can raise one side of a third and lower the other.
+    Look across band boundaries. Every bin in a run must clear its own
+    scatter and the smallest loss we would report on the map.
+    """
+    width = max(3, round(ppo / 12))
+    changed = valid & (np.abs(shape) > np.maximum(WORTH_A_LINE_DB, k * scatter))
+    direction = np.where(changed, np.sign(shape), 0)
+    edges = np.flatnonzero(np.diff(direction, prepend=0, append=0))
+    peaks = []
+    for lo, hi in zip(edges, edges[1:]):
+        if hi - lo >= width and direction[lo]:
+            peaks.append(lo + np.argmax(np.abs(shape[lo:hi])))
+    return max(peaks, key=lambda i: abs(shape[i]), default=None)
+
+
 def _check_seating(base, again, k=SEATING_K, ppo=None, scatter=None,
-                   replay_margin=None):
+                   replay_margin=None, freqs=None):
     """Compare the highest kept rung with its replay at the same level.
 
     Keep the full-step check for absolute drift. After removing the
     common level shift, a smaller change of shape can already look like
     a reportable loss across the join. Check that on frequencies heard
-    in both sweeps. Both checks use the base pair's scatter by band.
+    in both sweeps, first by thirds and then for local changes.
     """
     old = base.get("mag_db") or []
     sc = base.get("scatter_db") or scatter
@@ -919,23 +937,29 @@ def _check_seating(base, again, k=SEATING_K, ppo=None, scatter=None,
     own = _nan_array(sc[:n])
     marg = margin_of(base, n)[:n]
     heard = np.isfinite(marg) & (marg >= HEARD_OVER_NOISE_DB)
-    ppo = ppo or mc.GRID_PPO
-    bands = disagreement(diff, heard, own, ppo, k, floor=MIN_READABLE_STEP)
-    what = "The response"
-    if not bands:
-        valid = heard & np.isfinite(diff) & np.isfinite(own)
-        if replay_margin is not None:
-            margin = replay_margin[:n]
-            valid &= np.isfinite(margin) & (margin >= HEARD_OVER_NOISE_DB)
-        if not valid.any():
-            return
-        shape = diff - np.median(diff[valid])
-        bands = disagreement(shape, valid, own, ppo, k, floor=WORTH_A_LINE_DB)
-        what = "The response shape"
-    if bands:
+    ppo = ppo or (_ppo_of(freqs) if freqs is not None else mc.GRID_PPO)
+
+    def check_thirds(what, delta, mask, floor):
+        bands = disagreement(delta, mask, own, ppo, k, floor=floor)
+        if bands:
+            raise SeatingChanged(
+                "%s changed by up to %.2f dB in %s."
+                % (what, max(abs(b[2]) for b in bands), band_words(bands)))
+
+    check_thirds("The response", diff, heard, MIN_READABLE_STEP)
+    valid = heard & np.isfinite(diff) & np.isfinite(own)
+    if replay_margin is not None:
+        margin = replay_margin[:n]
+        valid &= np.isfinite(margin) & (margin >= HEARD_OVER_NOISE_DB)
+    if not valid.any():
+        return
+    shape = diff - np.median(diff[valid])
+    check_thirds("The response shape", shape, valid, WORTH_A_LINE_DB)
+    peak = _local_seating_peak(shape, valid, own, ppo, k)
+    if peak is not None:
+        hz = freqs[peak] if freqs is not None else mc.GRID_F_LO * 2 ** (peak / ppo)
         raise SeatingChanged(
-            "%s changed by up to %.2f dB in %s."
-            % (what, max(abs(b[2]) for b in bands), band_words(bands)))
+            f"The response shape changed by {abs(shape[peak]):.2f} dB at {hz:.1f} Hz.")
 
 
 def sweep_record(v, peak_db, got, capture_gain=None):
@@ -1597,7 +1621,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
                                 or again.snr_db < mc.SNR_WARN_DB):
                 raise RefusalError("Cannot verify seating at the saved microphone gain.")
             ref = _map_record(v, replay_peak, again, gain_of() if adaptive else None, offset)
-            _check_seating(top, np.asarray(again.mag_db) + offset, ppo=_ppo_of(freqs),
+            _check_seating(top, np.asarray(again.mag_db) + offset, freqs=freqs,
                            scatter=base_sc, replay_margin=margin_of(ref))
             if use_overlap:
                 exact = [(v, replay_peak)]
