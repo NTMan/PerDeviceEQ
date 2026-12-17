@@ -21,6 +21,28 @@ TOL_DB = 0.5
 
 
 @pytest.mark.parametrize("rate", [44100, 48000, 96000])
+def test_zero_block_counts_only_consecutive_exact_zeros(rate):
+    n = math.ceil(.002 * rate)
+    x = np.random.default_rng(42).normal(0, 1e-8, 10 * n)
+    x[:n - 1] = 0
+    x[2*n:3*n] = 0
+    x[2*n + 1] = 1e-20
+    assert mc.sweep_zero_block(x, rate) is None
+    x[4*n:5*n] = -0.
+    x[6*n:] = 0
+    assert mc.sweep_zero_block(x, rate) == (4*n, n)
+
+
+def test_zero_block_skips_quantized_fade_and_keeps_looking():
+    x = np.round(mc.default_sweep().signal * 300)
+    assert np.all(x[:96] == 0)
+    assert mc.sweep_zero_block(x, FS) is None
+    x[12345:12345 + 1024] = 0
+    assert mc.sweep_zero_block(x, FS) == (12345, 1024)
+    assert mc.sweep_zero_block(np.zeros_like(x), FS) is None
+
+
+@pytest.mark.parametrize("rate", [44100, 48000, 96000])
 @pytest.mark.parametrize("duration", [156 / FS, 256 / FS, 512 / FS, 1024 / FS, 2048 / FS])
 def test_gap_in_a_noisy_sweep_with_dc(rate, duration):
     x = mc.default_sweep(rate).signal.copy()

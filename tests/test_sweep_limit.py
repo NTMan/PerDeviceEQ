@@ -353,6 +353,20 @@ def test_interrupted_sweep_stops_the_walk(rig, missing):
     assert rig.levels == [.15] and rig.stops == 1
 
 
+def test_zero_block_in_the_final_fade_keeps_the_previous_rung(rig):
+    x = lr.mc.default_sweep().signal
+    clean = np.pad(.01 * x, (96000, 24000))
+    bad = clean.copy()
+    bad[-24000-1024:-24000] = 0
+    rig.capture = iter([clean, clean, bad]).__next__
+    with pytest.raises(lr.MapInterrupted, match="1024 consecutive zero samples") as caught:
+        lr.headroom_map("sink", {}, 1, .12, limit=guard(.5))
+    partial = caught.value.rungs
+    assert len(partial) == 1 and partial[0]["level"] == .12
+    assert lr.map_state(partial) == (False, "interrupted")
+    assert len(rig.levels) == rig.stops == 3
+
+
 def test_missing_samples_without_a_quiet_gap_stop_before_overlap(rig):
     x = lr.mc.default_sweep().signal
     # The FR capture skipped about 60 samples near 1.2 kHz. Both
@@ -449,6 +463,21 @@ def test_filtered_splice_in_the_bass(rate, when):
                                   np.pad(x, (rate, 0)), sw)
     assert f"{when:.3f} s into the sweep" in str(caught.value)
     assert f"{1 + when:.3f} s into the recording" in str(caught.value)
+
+
+@pytest.mark.parametrize("rate, offset", [(44100, 0), (48000, 137),
+                                          (48000, -1200), (96000, -1024)])
+def test_zero_block_reports_only_the_missing_audio_inside_the_sweep(rate, offset):
+    sw = lr.mc.default_sweep(rate)
+    start = offset if offset >= 0 else sw.n_samples + offset
+    chan = np.pad(sw.signal, (rate, rate))
+    chan[rate + start:rate + start + 1024] = 0
+    with pytest.raises(io.RefusalError, match="Possible interruption") as caught:
+        io.require_complete_sweep(SimpleNamespace(delay_ms=1000), chan, sw)
+    reason = str(caught.value)
+    assert f"{start / rate:.3f} s into the sweep" in reason
+    assert f"{1 + start / rate:.3f} s into the recording" in reason
+    assert f"1024 consecutive zero samples ({1024000 / rate:.2f} ms)" in reason
 
 
 def test_short_gap_ignores_quantization_in_the_stop_band():

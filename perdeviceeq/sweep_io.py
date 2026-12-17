@@ -206,6 +206,19 @@ def require_complete_sweep(take, chan, sweep):
         raise RefusalError("The recording ended before the sweep finished. "
                            "Check the output latency.")
     active = chan[start:end]
+
+    def interrupted(pos, detail=""):
+        raise RefusalError("Possible interruption %.3f s into the sweep "
+                           "(%.3f s into the recording). %s"
+                           "Check the audio path and retry."
+                           % (pos / sweep.fs, (start + pos) / sweep.fs, detail))
+
+    block = mc.sweep_zero_block(active, sweep.fs)
+    if block is not None:
+        pos, count = block
+        interrupted(pos, f"{count} consecutive zero samples "
+                         f"({1000 * count / sweep.fs:.2f} ms). ")
+
     score, pos = mc.sweep_gap_score(active, sweep.fs, fullscale=FULLSCALE)
     if score >= mc.SWEEP_GAP_DB:
         # The dropout detector removes DC. A flat top at full scale
@@ -220,10 +233,7 @@ def require_complete_sweep(take, chan, sweep):
         if pos is None:
             pos = mc.sweep_bass_jump(active, sweep)
     if pos is not None:
-        raise RefusalError("Possible interruption %.3f s into the sweep "
-                           "(%.3f s into the recording). "
-                           "Check the audio path and retry."
-                           % (pos / sweep.fs, (start + pos) / sweep.fs))
+        interrupted(pos)
     return active
 
 

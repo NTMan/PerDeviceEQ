@@ -1480,8 +1480,8 @@ def test_debug_retries_keep_each_refused_capture(shim_state, tmp_path,
 
         monkeypatch.setattr(ms, "run_take", capture)
         refused = {}
-        for attempt, gap in enumerate((50880, 60000), 1):
-            with pytest.raises(ms.RefusalError, match="Possible interruption") as exc:
+        for attempt, gap in enumerate((50880, 137), 1):
+            with pytest.raises(ms.RefusalError, match="1024 consecutive zero samples") as exc:
                 session.take("FL", analyze=0)
             path = folder / f"rejected-001-FL-take01-raw-{attempt:02d}.wav"
             assert str(path) in capsys.readouterr().err

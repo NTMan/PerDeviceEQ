@@ -340,11 +340,13 @@ frequencies. A weak signal can stop the run. A sweep leaking from the
 other earpiece can still pass. Check **Sweep via** and **Record via**
 before starting.
 
-If Measure detects a deep dropout or an isolated sharp jump in the
-waveform, it stops the run and discards that sweep. The message gives
-the approximate time from the start of the sweep and from the start of
-the recording. Small clicks and interruptions masked by room sound
-can still get through.
+If Measure detects a deep dropout, an isolated sharp jump or a block
+of digital silence, it stops the run and discards that sweep. The
+message gives the approximate time from the start of the sweep and
+from the start of the recording. For a block of exact zeros lasting
+at least 2 ms within the sweep, it also gives the sample count and
+duration. The check allows for quiet fades rounded to zero. Small
+clicks and interruptions masked by room sound can still get through.
 
 If a sweep fails after Measure accepts a new rung, the dialog shows
 the failed step and the last saved step. The partial map leaves the

@@ -395,6 +395,12 @@ def band_rms(seg, fs, hp_hz=SNR_HP_HZ):
 NOISE_GUARD_MS = 50.
 
 
+def _zero_runs(x, minimum):
+    """Half-open intervals of consecutive exact zeros in one channel."""
+    edges = np.flatnonzero(np.diff(np.r_[False, x == 0, False])).reshape(-1, 2)
+    return edges[edges[:, 1] - edges[:, 0] >= minimum]
+
+
 def _pre_sweep_noise(recording, peak, sweep):
     """Measure the microphone power spectrum before the aligned sweep.
 
@@ -411,8 +417,7 @@ def _pre_sweep_noise(recording, peak, sweep):
     x = np.asarray(recording[max(0, stop - 8 * hop):stop], float)
     # A muted stretch cannot stand in for microphone noise. Only use
     # complete segments after the last run of at least 10 ms of zeros.
-    edges = np.flatnonzero(np.diff(np.r_[False, x == 0, False])).reshape(-1, 2)
-    gaps = edges[edges[:, 1] - edges[:, 0] >= round(.01 * fs)]
+    gaps = _zero_runs(x, round(.01 * fs))
     if len(gaps):
         x = x[gaps[-1, 1]:]
     n = len(x) // hop * hop
@@ -512,6 +517,25 @@ def sweep_matches(active, sweep):
             width = fs / len(y)
             low, high = max(low, freq - width), min(high, freq + width)
     return hits if low > high else 0
+
+
+def sweep_zero_block(active, fs):
+    """Start and length of the first digital gap in an aligned mono sweep.
+
+    A capture can lose a whole block even in a fade where the RMS test
+    has no two flanks to compare. Count only zeros inside the sweep.
+    """
+    flank = max(1, round(.00025 * fs))
+    for start, stop in _zero_runs(active, math.ceil(.002 * fs)):
+        # A quantized fade or subwoofer stop band can end with only
+        # 0 and +/- one LSB. Look for more than one nonzero magnitude
+        # next to the gap, even if only one side is available.
+        near = np.concatenate((active[max(0, start - flank):start],
+                               active[stop:stop + flank]))
+        levels = np.abs(near[near != 0])
+        if levels.size and np.ptp(levels) > 0:
+            return int(start), int(stop - start)
+    return None
 
 
 def sweep_gap_score(active, fs, *, fullscale=None):
