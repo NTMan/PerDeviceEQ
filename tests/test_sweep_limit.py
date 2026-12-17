@@ -184,6 +184,49 @@ def test_louder_repeat_consumes_capture_headroom(rig):
     assert rows[0]["peak_dbfs"] == pytest.approx(-.42, abs=.01)
 
 
+def test_bass_burst_clipping_a_rung_preserves_only_clean_steps(rig):
+    # Hane FL step 8. The tone stays in sync while a low-frequency
+    # transient pushes its peaks into clipping.
+    sweep = lr.mc.default_sweep()
+    base = np.pad(.29 * sweep.signal, (96000, 24000))
+    clean = [base * 10 ** (db / 20) for db in (0, 0, 6, 12)]
+    bad = base * 10 ** (14 / 20)
+    start = 96000 + round(1.9 * sweep.fs)
+    t = np.arange(round(.12 * sweep.fs)) / sweep.fs
+    bad[start:start + len(t)] += .65 * np.hanning(len(t)) * np.sin(2 * np.pi * 40 * t)
+    np.clip(bad, -1, 1, out=bad)
+    rig.capture = iter([*clean, bad]).__next__
+    steps, published = [], []
+    with pytest.raises(lr.MapInterrupted, match=r"clipped 1\.9.*3\.9.*recording") as caught:
+        lr.headroom_map("sink", {}, 1, .1866, limit=guard(.7),
+                        gain_of=lambda: [.1, "analog"],
+                        set_gain=lambda _: pytest.fail("unexpected overlap"),
+                        on_step=steps.append,
+                        on_rung=lambda i, *_: published.append(i))
+    error = caught.value
+    assert error.kind == "rung" and error.level == rig.levels[-1]
+    assert len(error.rungs) == 3 and lr.map_state(error.rungs) == (False, "interrupted")
+    assert error.rungs[-1]["level"] == round(rig.levels[-2], 4)
+    assert published == [len(rows) for rows in steps] == [1, 2, 3]
+    assert "stopped_by" not in steps[-1][-1]
+    assert len(rig.levels) == rig.stops == 5
+
+
+def test_clip_after_sweep_on_first_retry_keeps_partial_map(rig):
+    clean = np.pad(.1 * lr.mc.default_sweep().signal, (96000, 24000))
+    bad = clean.copy()
+    bad[-1000] = -1.
+    rig.capture = iter([clean, clean, clean, bad]).__next__
+    old = lr.headroom_map("sink", {}, 1, .12, limit=guard(), max_rungs=1)
+    old[0]["stopped_by"] = "interrupted"
+    with pytest.raises(io.RefusalError, match=r"clipped .* into the recording") as caught:
+        lr.headroom_map("sink", {}, 1, .12, limit=guard(), have=old)
+    assert "into the sweep" not in str(caught.value)
+    assert not isinstance(caught.value, lr.MapInterrupted)
+    assert len(old) == 1 and lr.map_state(old) == (False, "interrupted")
+    assert len(rig.levels) == rig.stops == 4
+
+
 def test_failed_seating_check_cannot_authorise_a_louder_sweep(rig):
     old = [{"level": .10, "peak_dbfs": -25.}]
     x = np.pad(lr.mc.default_sweep().signal, (48000, 48000))

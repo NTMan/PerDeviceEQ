@@ -348,6 +348,10 @@ at least 2 ms within the sweep, it also gives the sample count and
 duration. The check allows for quiet fades rounded to zero. Small
 clicks and interruptions masked by room sound can still get through.
 
+If the recording clips on a new rung, Measure reports the overload
+and discards that rung. A clean rung still ends the map normally
+when there is too little recording headroom for another step.
+
 If a sweep fails after Measure accepts a new rung, the dialog shows
 the failed step and the last saved step. The partial map leaves the
 recording level unchanged. **Undo** restores the previous map.

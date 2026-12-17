@@ -1440,9 +1440,24 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
 
     def play_at(at, kind="rung"):
         try:
-            return _play_rung(back, name, sink, source, wav, duration, channels,
-                              sweep, freqs, analyze, at, play_map, limit,
-                              **_capture_args(raw_path, kind, at))
+            chan, peak, clipped, got = _play_rung(
+                back, name, sink, source, wav, duration, channels,
+                sweep, freqs, analyze, at, play_map, limit,
+                **_capture_args(raw_path, kind, at))
+            # Only a clean reading can establish a capture ceiling.
+            # Reject an overload before publishing the row or using
+            # its peak to choose the next step.
+            if kind == "rung" and clipped:
+                if not rungs:
+                    raise RefusalError("The base sweep clipped. Check microphone gain.")
+                first = int(np.argmax(np.abs(chan) >= FULLSCALE))
+                pos = first - round(got.delay_ms * sweep.fs / 1000)
+                when = f"{first / sweep.fs:.3f} s into the recording"
+                if 0 <= pos < sweep.n_samples:
+                    when = f"{pos / sweep.fs:.3f} s into the sweep ({when})"
+                raise RefusalError(f"The recording clipped {when}. "
+                                   "Check for sudden noise or excessive microphone gain.")
+            return chan, peak, clipped, got
         except (RefusalError, MeasureError, OSError) as exc:
             # match_range handles a quiet repeat as a range boundary.
             # A failed seating check or first new sweep must leave the
@@ -1622,7 +1637,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             # step played at the wrong volume.
             if on_level is not None:
                 on_level(v, i + 1)
-            chan, peak_db, clipped, got = play_at(v)
+            chan, peak_db, _, got = play_at(v)
 
             # THE FIRST RUNG IS PLAYED TWICE, and the pair is the
             # map's own measure of how much two sweeps of one rig
@@ -1634,8 +1649,6 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             # are an answer about its response. One sweep more, and
             # the two come apart.
             if i == 0 and not have:
-                if clipped:
-                    raise RefusalError("The base sweep clipped. Check microphone gain.")
                 if should_stop is not None and should_stop():
                     stopped = "asked"
                     break
@@ -1770,10 +1783,7 @@ def headroom_map(sink, source, channels, start_volume, sink_name=None,
             # against the base, so a bigger step is a bigger ask.
             # the peak follows the level one for one, so the walk
             # knows before it plays where a step would land
-            if clipped:
-                stopped = "capture"
-                v = None
-            elif not adaptive or i + 1 < max_rungs:
+            if not adaptive or i + 1 < max_rungs:
                 v = advance(rung, peak_db, v, len(rungs))
             elif adaptive and v >= limit.maximum:
                 stopped = "limit"
