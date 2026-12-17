@@ -449,10 +449,16 @@ def estimate_snr(recording, peak_index, sweep, guard_ms=NOISE_GUARD_MS,
     """
     rec = np.asarray(recording, dtype=float)
     fs = sweep.fs
-    n_noise = peak_index - int(guard_ms * fs / 1000)
-    if n_noise < int(min_noise_ms * fs / 1000):
+    stop = peak_index - int(guard_ms * fs / 1000)
+    lead = rec[:max(0, stop)]
+    if lead.size and lead[0] == 0:
+        # The jump from start-up padding to a DC offset rings through
+        # the high-pass. Keep every live sample, including early bursts.
+        # argmax returns 0 for an entirely silent digital loopback.
+        lead = lead[np.argmax(lead != 0):]
+    if lead.size < max(1, int(min_noise_ms * fs / 1000)):
         return None, None, None
-    noise = band_rms(rec[:n_noise], fs)
+    noise = band_rms(lead, fs)
     s1 = min(len(rec), peak_index + sweep.n_samples)
     sig = band_rms(rec[peak_index:s1], fs)
     sig_db = 20 * math.log10(sig) if sig > 0 else float("-inf")

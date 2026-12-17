@@ -237,6 +237,43 @@ def test_dc_and_drift_are_not_noise(sweep):
     assert got == pytest.approx(clean, abs=1.0)
 
 
+@pytest.mark.parametrize("rate,padding", [(44100, 512), (48000, 1024), (96000, 256)])
+def test_snr_ignores_startup_padding_before_a_mic_offset(rate, padding):
+    sw = mc.default_sweep(rate)
+    rng = np.random.default_rng(42)
+    # M62 starts with digital zeros, then the live input sits off zero.
+    lead = rng.normal(.038, .0002, 2 * rate)
+    rec = np.r_[lead, sw.signal + .038]
+    ref = mc.estimate_snr(rec, len(lead), sw)
+    padded = np.pad(rec, (padding, 0))
+    got = mc.estimate_snr(padded, padding + len(lead), sw)
+    assert got == pytest.approx(ref)
+    np.testing.assert_array_equal(padded, np.pad(rec, (padding, 0)))
+
+
+def test_snr_keeps_early_noise_even_before_an_internal_gap(sweep):
+    lead = np.random.default_rng(2).normal(0, .0001, 2 * FS)
+    lead[FS // 2:FS // 2 + 1024] = 0
+    lead[FS // 4:FS // 4 + 128] += .2
+    rec = np.r_[np.zeros(1024), lead, sweep.signal]
+    _, _, noise = mc.estimate_snr(rec, 1024 + len(lead), sweep)
+    live = lead[:-int(mc.NOISE_GUARD_MS * FS / 1000)]
+    assert noise == pytest.approx(20 * math.log10(mc.band_rms(live, FS)))
+
+
+def test_snr_requires_enough_background_after_padding_and_guard(sweep):
+    x = np.random.default_rng(3).normal(0, .0001, FS // 10)
+
+    def estimate(live):
+        lead = np.r_[np.zeros(1024), live, np.ones(FS // 20)]
+        return mc.estimate_snr(np.r_[lead, sweep.signal], len(lead), sweep)
+
+    assert estimate(x[:-1]) == (None, None, None)
+    assert estimate(x)[2] == pytest.approx(20 * math.log10(mc.band_rms(x, FS)))
+    # A digitally silent loopback has no transition to a live input.
+    assert estimate(np.zeros_like(x))[0] == math.inf
+
+
 # --- mic calibration ------------------------------------------------------
 
 def test_earthworks_ecf(tmp_path):
